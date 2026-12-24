@@ -173,8 +173,8 @@
 (defun interpret-directive (stream d)
   "Dispatch one parsed directive by its control character and modifiers."
   (case (format-directive/char d)
-    (#\A (format-write stream d (next-argument d) nil))
-    (#\S (format-write stream d (next-argument d) t))
+    (#\A (format-object stream d nil))
+    (#\S (format-object stream d t))
     (#\W (let ((x (next-argument d)))
            (let ((*print-pretty* (or (format-directive/colon d) *print-pretty*))
                  (*print-level* (if (format-directive/at d) nil *print-level*))
@@ -220,6 +220,20 @@
     (unless left (write-string string stream))
     (dotimes (i padding) (write-char padchar stream))
     (when left (write-string string stream))))
+
+(defun resolved-parameters (d)
+  "The parameters of directive D with V and # replaced by their values.  They come before the argument
+the directive formats, so callers must take that one afterwards."
+  (mapcar (lambda (p) (cond ((eq p :v) (next-argument d)) ((eq p :count) (length *format-arguments*)) (t p)))
+          (format-directive/parameters d)))
+
+(defun format-object (stream d escape)
+  "Write the next argument for ~A, or for ~S if ESCAPE."
+  (let* ((parameters (resolved-parameters d)) (object (next-argument d)))
+    (format-write stream
+                  (make-directive (format-directive/char d) parameters (format-directive/colon d)
+                                  (format-directive/at d) (format-directive/start d) (format-directive/end d))
+                  object escape)))
 
 (defun format-write (stream d object escape)
   "Render OBJECT for ~A or ~S with optional padding and special handling of NIL."
@@ -388,9 +402,9 @@
 
 (defun format-fixed (stream d)
   "Format the next argument according to the fixed-point ~F parameters."
-  (let ((x (next-argument d))
-        (w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (k (format-parameter-value d 2 0))
-        (overflow (format-parameter-value d 3 nil)) (pad (format-parameter-value d 4 #\Space)))
+  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (k (format-parameter-value d 2 0))
+         (overflow (format-parameter-value d 3 nil)) (pad (format-parameter-value d 4 #\Space))
+         (x (next-argument d)))
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let ((x (if (floatp x) x (to-single x))))
@@ -428,10 +442,10 @@
 
 (defun format-exponential (stream d)
   "Interpret ~E field and exponent parameters and emit exponential notation."
-  (let ((x (next-argument d))
-        (w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
-        (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
-        (marker (format-parameter-value d 6 nil)))
+  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
+         (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
+         (marker (format-parameter-value d 6 nil))
+         (x (next-argument d)))
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let ((x (if (floatp x) x (to-single x))))
@@ -469,10 +483,10 @@
 
 (defun format-general (stream d)
   "Select fixed or exponential output for ~G based on the decimal exponent and precision."
-  (let ((x (next-argument d))
-        (w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
-        (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
-        (marker (format-parameter-value d 6 nil)))
+  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
+         (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
+         (marker (format-parameter-value d 6 nil))
+         (x (next-argument d)))
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let* ((x (if (floatp x) x (to-single x)))
@@ -492,8 +506,8 @@
 
 (defun format-dollars (stream d)
   "Write a monetary field with the requested fractional digits, minimum integer digits and sign placement."
-  (let* ((x (next-argument d))
-         (digits (format-parameter-value d 0 2)) (n (format-parameter-value d 1 1)) (w (format-parameter-value d 2 0)) (pad (format-parameter-value d 3 #\Space)))
+  (let* ((digits (format-parameter-value d 0 2)) (n (format-parameter-value d 1 1)) (w (format-parameter-value d 2 0)) (pad (format-parameter-value d 3 #\Space))
+         (x (next-argument d)))
     (if (not (realp x))
         (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
         (let* ((sign (cond ((minusp x) "-") ((format-directive/at d) "+") (t "")))
@@ -581,9 +595,8 @@
 
 (defun format-iteration (stream d)
   "Repeat a clause over arguments or sublists, observing the iteration bound and escape directives."
-  (let* ((body (first (format-directive/clauses d)))
-         (body (if (and (null body) t) (let ((control (next-argument d))) (parse-format control)) body))
-         (limit (format-parameter-value d 0 nil))
+  (let* ((limit (format-parameter-value d 0 nil))
+         (body (or (first (format-directive/clauses d)) (parse-format (next-argument d))))
          (at-least-once (format-directive/colon (format-directive/close d)))
          (count 0))
     (flet ((run-body (arguments)
@@ -676,9 +689,8 @@
                      (intern (string-upcase (subseq name (if (and (< (+ colon 1) (length name)) (char= (char name (+ colon 1)) #\:)) (+ colon 2) (+ colon 1))))
                              (string-upcase (subseq name 0 colon)))
                      (intern (string-upcase name) "COMMON-LISP-USER")))
-         (argument (next-argument d))
-         (parameters (mapcar (lambda (p) (cond ((eq p :v) (next-argument d)) ((eq p :count) (length *format-arguments*)) (t p)))
-                             (format-directive/parameters d))))
+         (parameters (resolved-parameters d))
+         (argument (next-argument d)))
     (apply (fdefinition symbol) stream argument (format-directive/colon d) (format-directive/at d) parameters)))
 
 ;;; the pretty-printing directives (pprint.lisp does the work)

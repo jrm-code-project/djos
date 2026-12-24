@@ -278,6 +278,33 @@ macro's name or a lambda expression. Functions typed at the listener are interpr
 compiled to be shown, but stays interpreted, and each time uses some code memory that is not
 reclaimed. A closure made inside other interpreted code has no machine code to show.
 
+**Single-stepping.** `(step (f 1 2))` runs the call one source expression at a time, on the
+compiled code, and returns its values (DECISIONS.md D196). `(step-function 'f 1 2)` does the same
+for a function and its arguments. Each stop shows the value just computed, the
+function and the expression about to run, the machine instruction, and the registers in hexadecimal with
+the Lisp object each one holds, if any:
+
+```
+(+ a b) => 6
+TT +DB: (let ((sum (+ a b))) (when (> sum 3) (print (callee sum))) ...)
+; =>    DB  (mov (@ (- :rbp 56)) :rax)
+  RAX 000000000000000C 6                      RCX 000000000000000A 5
+  ...
+step>
+```
+
+- `:s` goes to the next expression, also inside a function called; `:n` runs calls without stopping;
+  `:o` runs until the function returns; `:c` runs to the end. `:i` and `:j` go one instruction, into
+  or over calls. An empty line repeats the last of these.
+- `:r` shows the stop again, `:v` the arguments and locals, `:b` the calls being stepped and `:dis` the
+  function's code. `:a` aborts and `:help` lists the commands. Anything else is evaluated.
+- Expressions are known for interpreted functions, which are compiled to be stepped, and for functions
+  compiled with `(declare (optimize (debug 3)))` or after `(declaim (optimize (debug 3)))`. A function
+  without them is stepped by instructions if you name it, and otherwise run without stopping, along with
+  whatever it calls. `:s` does go through `apply` and generic functions to the function or method.
+- An interpreted function made inside other interpreted code cannot be stepped.
+- From the debugger, `:step` continues a stopped program under the stepper (below).
+
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the nesting level, condition type and thread above the error message. The number
 in the `1] ` prompt increases for nested errors.
@@ -291,6 +318,11 @@ in the `1] ` prompt increases for nested errors.
 - `:env` inspects the frame's variables (see **Lexical environments** below).
 - `:restart` runs the selected call again with its original closure and arguments.
   Side effects from the first attempt are not undone.
+- `:step` takes the `CONTINUE` restart, after `(break)` or Ctrl-C, and single-steps from there;
+  `:step n` does so with restart n, such as a `USE-VALUE`. `:step :restart` calls the function again
+  under the stepper, with its original arguments, as `:restart` does. Each steps the selected frame,
+  or, if you have not selected one, the innermost function that records its source. Interpreted code
+  cannot be stepped from the middle: there `:step :restart` steps the form you typed from the beginning.
 - `:return form` (or `:r form`) evaluates the form in the debugger and sends
   its values to the selected frame's caller. For example, after `:frame 3`,
   `:return (values 42 t)` makes frame 3 return two values. The form does

@@ -15,6 +15,7 @@
   (results nil)                         ; the function's values, once it returns
   (finished nil)                        ; true once the function returned or failed
   (failure nil)                         ; the error that ended it, if one did
+  (stepper nil)                         ; the STEPPER the debugger's :STEP started in it (D196)
   (block 0)                             ; the kernel's thread block (a fixnum address)
   (id -1))                              ; its thread id there
 
@@ -313,7 +314,7 @@ untried alternative, or signal AMB-EXHAUSTED. Use WITH-AMB to bound a search."
 (defun %run-interrupts ()
   "Called only by the interrupt stub with delivery masked. Re-arm before calling out so that
 a non-local exit cannot strand the rest of the queue."
-  (let ((block (current-thread-block)))
+  (let ((block (current-thread-block)) (*interrupted-frame* (%stack-word (%frame-pointer))))
     (let dispatch ()
       (let ((function
               (%with-kernel-lock

@@ -143,7 +143,48 @@ sequence wrapper for a single form."
 nodes for the call."
   (mapcar (lambda (a) (convert a env)) forms))
 
+(defun written-forms (name lambda-list forms)
+  "An EQ table of the conses in a function's LAMBDA-LIST and FORMS as written.  The implicit block of a
+function called NAME is left out: nobody wrote it."
+  (let ((table (make-hash-table :test #'eq))
+        (block-name (if (consp name) (second name) name)))
+    (labels ((walk (x)
+               (when (and (consp x) (not (gethash x table)))
+                 (setf (gethash x table) t)
+                 (walk (car x))
+                 (walk (cdr x)))))
+      (walk lambda-list)
+      (walk (let ((form (first forms)))
+              (if (and name (consp form) (null (rest forms)) (eq (first form) 'block)
+                       (eq (second form) block-name))
+                  (cddr form)
+                  forms))))
+    table))
+
+(defconstant +source-text-limit+ 240 "The most characters kept of an expression's source text.")
+
+(defun source-text (form)
+  "FORM as the stepper shows it: abbreviated, on one line, in the package its symbols were read in."
+  (let ((text (handler-case
+                  (let ((*print-pretty* nil) (*print-case* :downcase) (*print-length* 12) (*print-level* 8)
+                        (*print-circle* nil) (*print-readably* nil) (*print-base* 10) (*print-radix* nil)
+                        (*print-escape* t) (*print-gensym* nil))
+                    (substitute #\Space #\Newline (prin1-to-string form)))
+                (error () "#<unprintable source>"))))
+    (if (> (length text) +source-text-limit+)
+        (concatenate 'string (subseq text 0 (- +source-text-limit+ 3)) "...")
+        text)))
+
 (defun convert (form env)
+  "Translate one source expression into IR in ENV, noting its text on the node if the function records
+its source and the expression was written there.  The innermost expression keeps a node to itself."
+  (let ((node (convert-form form env)))
+    (when (and *source-forms* (consp form) (gethash form *source-forms*)
+               (null (node/source node)) (not (immutable-leaf? node)))
+      (setf (node/source node) (source-text form)))
+    node))
+
+(defun convert-form (form env)
   "Translate one source expression into IR in ENV, distinguishing literals, variables, immediate
 lambda applications and operator forms."
   (cond ((null form) +nil-node+)
@@ -1094,6 +1135,9 @@ than through a heap closure; capture and exit analysis happens after conversion.
                                      (when supplied `((,supplied (if ,cell t nil)))))))
                           keys)
                   aux)))
-          (setf (fn/body fn)
-                (convert `(let* ,bindings (declare ,@decls) ,@forms) env)))))
+          (let ((*source-forms* (or *source-forms*
+                                    (and (not raw) (or *source-policy* (records-source? decls))
+                                         (written-forms name lambda-list forms)))))
+            (setf (fn/body fn)
+                  (convert `(let* ,bindings (declare ,@decls) ,@forms) env))))))
     (make-closure-node fn)))

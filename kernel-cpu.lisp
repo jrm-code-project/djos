@@ -252,6 +252,10 @@ calls, with the address of its frame and the thread's block.")
   "Static root slot 16 (D135): the function (no arguments) that runs the interrupts posted to the
 running Lisp thread.")
 
+(defparameter *step-slot* (static-root-address :step)
+  "Static root slot 17 (D196): the function a single-stepped thread stops in, with the address of the
+frame :STEP-ENTRY made.")
+
 (defconstant +interrupt-vector+ #xF3
   "VEC_IPI_INTERRUPT (D135): the target CPU delivers an interrupt posted to its running thread.")
 

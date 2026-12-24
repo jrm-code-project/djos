@@ -1201,9 +1201,17 @@ the accessing form."
   "Evaluate FORM through the runtime timing facility and return its values."
   `(time-thunk (lambda () ,form)))
 
-(defmacro step (form)
-  "Evaluate FORM unchanged; this runtime does not provide single stepping."
-  form)
+(defmacro step (form &environment env)
+  "Evaluate FORM under the single stepper (stepper.lisp, D196) and return its values."
+  `(step-form ',form
+              (lambda () (declare (optimize (debug 3))) ,form)
+              ;; a call inside other interpreted code, which cannot be compiled alone, is stepped
+              ;; from the function called on
+              ,(if (and (consp form) (symbolp (car form))
+                        (not (special-operator-p (car form)))
+                        (not (macro-function (car form) env)))
+                   `(lambda () (list (function ,(car form)) ,@(cdr form)))
+                   nil)))
 
 (defmacro trace (&rest names)
   "Request tracing of the named functions, or query the traced functions when none are supplied."

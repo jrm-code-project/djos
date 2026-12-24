@@ -260,7 +260,7 @@ registers in between.")
 (defconstant +tcb-interrupt-pending-offset+ #x108)
 (defconstant +tcb-interrupt-queue-offset+ #x110)
 (defconstant +tcb-interrupted-state-offset+ #x118)
-(defconstant +thread-header-bytes+ #x130)
+(defconstant +thread-header-bytes+ #x180)
 (defconstant +per-cpu-struct-bytes+ 4096)
 (defconstant +interrupt-stack-bytes+ (* 16 1024))
 (defconstant +per-cpu-block-bytes+ (+ +per-cpu-struct-bytes+ +interrupt-stack-bytes+))
@@ -308,7 +308,7 @@ registers in between.")
   '(:gc-state 128                        ; the GC state block, then the generation table (kernel.lisp)
     :snapshot 640                        ; frozen extents, roots, CRCs and page lease (through +191)
     :heap-physical 832 :dynamic-end 840 :metadata-end 848 :heap-faults 856
-    :roots 1024                          ; the 17 static root slots, 8 bytes each (*STATIC-ROOTS*)
+    :roots 1024                          ; the 18 static root slots, 8 bytes each (*STATIC-ROOTS*)
     :boot-member-count 2040              ; members the kernel linked at boot (COLD.md 6.3)
     :member-table 2048                   ; loaded members: a count, then (object, text) address pairs
     :runtime-load-heap 3264              ; R15 while LOAD-BUNDLE runs for compiled code, else 0
@@ -331,7 +331,7 @@ registers in between.")
   (+ +static-base+ (static-offset field)))
 
 (defconstant +gc-count-offset+ 56 "Fixnum collection count within :GC-STATE, saved with the heap.")
-(defconstant +static-root-count+ 17 "Root words scanned by the collector.")
+(defconstant +static-root-count+ 18 "Root words scanned by the collector.")
 
 ;;; FASL.md 11: little-endian LFB1 frame header, then the payload.
 (defconstant +lfb-magic+ #x3142464C)
@@ -343,7 +343,7 @@ registers in between.")
 ;;; SAVE-RESTORE.md 9: the image prepends four words to the snapshot's
 ;;; four extent words and static roots. Its member records follow those roots.
 (defconstant +snapshot-root-count+ 16
-  "Image versions 2 and 3 omit the per-boot interrupt dispatcher, reinstalled by an init hook.")
+  "Image versions 2 and 3 omit the interrupt and step dispatchers, reinstalled by init hooks.")
 (defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +snapshot-root-count+)))
 (defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+))
 (defconstant +image-member-bytes+ (* 4 +word-bytes+) "Saved code, size, CRC and relocated code.")
@@ -379,7 +379,8 @@ registers in between.")
     :image-start 13                      ; CLC: what a saved image runs first (D65)
     :region-fault 14                     ; the function a page fault in the region window calls (D70)
     :syscall 15                          ; the function a ring-3 thread's entries call (D85)
-    :interrupt 16)                       ; the function that runs a Lisp thread's interrupts (D135)
+    :interrupt 16                        ; the function that runs a Lisp thread's interrupts (D135)
+    :step 17)                            ; the function a single-stepped thread stops in (D196)
   "The static root slots (GC roots at STATIC-ADDRESS :ROOTS), by name.")
 
 (defun static-root (name)
@@ -599,7 +600,9 @@ exiting thread in the first 4 KiB, then the idle thread's 16 KiB stack (top at #
     :interrupt-pending ,+tcb-interrupt-pending-offset+
     :interrupt-queue ,+tcb-interrupt-queue-offset+
     :interrupted-state ,+tcb-interrupted-state-offset+
-    :interrupt-mask #x120 :interrupt-rip #x128)
+    :interrupt-mask #x120 :interrupt-rip #x128
+    :step-state #x130 :step-return #x138 :step-frame #x140 :step-last-rip #x148 :step-last-rsp #x150
+    :step-rip #x158 :step-skip #x160 :step-called #x168 :step-trampoline #x170)
   "Byte offsets of the thread block's header fields (THREADS.md 3).  R13 holds the running thread's
 block.  The kernel and the compilers use :CONS-FREE/:CONS-END (the cons region; the nursery's cons
 half for thread 0), :SELF and :LISP-THREAD; CLC also keeps its unwind chain in :CATCH-BLOCK and its
@@ -616,7 +619,13 @@ RSP it left, where a collection scans its stack from.  :INTERRUPT-PENDING (D135)
 by INTERRUPT-THREAD waits for the thread; :INTERRUPT-MASK (32 bits) counts the reasons not to run it
 now (WITHOUT-INTERRUPTS, a running interrupt); :INTERRUPT-RIP is the RIP a diverted thread was
 interrupted at, which :INTERRUPT-ENTRY pushes (the interrupted stack's top cannot take it while the
-interrupt frame, aligned down, may be right below it).")
+interrupt frame, aligned down, may be right below it).  The :STEP fields are single stepping's (D196,
+kernel-interrupts.lisp STEP-ROUTINES): :STEP-STATE is 0 when the thread is not stepped, 1 to run calls
+without stopping, 2 to stop in the function called; :STEP-RETURN is the return address a call that runs
+without stopping goes back to by way of :STEP-RETURN's kernel routine, whose address is then in
+:STEP-TRAMPOLINE, and :STEP-FRAME its caller's RBP; :STEP-LAST-RIP and -RSP are from before the last
+instruction; :STEP-RIP is where a stopped thread resumes, and :STEP-SKIP says that the instruction
+there has not run yet; :STEP-CALLED is 1 if a call led to where the thread stops.")
 
 (defun thread-offset (field)
   (field-offset *thread-fields* field "thread"))
@@ -626,7 +635,7 @@ interrupt frame, aligned down, may be right below it).")
 
 (defconstant +tls-start+ +thread-header-bytes+ "The TLS area's first cell (THREADS.md 4).")
 (defconstant +values-slots+ 256 "Words in the values buffer.")
-(defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3802.")
+(defconstant +tls-slots+ (/ (- +values-offset+ +tls-start+) 8) "TLS cells: 3792.")
 
 (defparameter *unwind-fields*
   '(:previous 0 :tag 8 :frame 16 :bindings 24 :resume 32 :kind 40 :mask 44)

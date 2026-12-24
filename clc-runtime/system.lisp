@@ -815,6 +815,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
               (let ((*debugger-interactive* t))
                 (let ((form (listener-read-form eof)))
                   (when (eq form eof) (return))
+                  (setq - form)
                   (let ((values (multiple-value-list (eval form))))
                     (setq +++ ++ ++ + + form *** ** ** * * (car values))
                     (if values

@@ -110,8 +110,8 @@ inlining eligible calls while preserving evaluation order."
        (if substitute
            (progn (optimizer-changed) substitute)
            node)))
-    ((:if) (simplify-if (simplify (if-node/test node)) (if-node/then node) (if-node/else node)))
-    ((:seq) (make-seq* (mapcar #'simplify (seq-node/nodes node))))
+    ((:if) (same-source node (simplify-if (simplify (if-node/test node)) (if-node/then node) (if-node/else node))))
+    ((:seq) (same-source node (make-seq* (mapcar #'simplify (seq-node/nodes node)))))
     ((:bind)
      (let ((vars (bind-node/vars node))
            (inits (mapcar #'simplify (bind-node/inits node))))
@@ -137,8 +137,9 @@ inlining eligible calls while preserving evaluation order."
                         (not (refers-to-any? (fn/body (closure-node/fn closure)) (mapcar #'car functions))))
                (setf (var/inline var) (closure-node/fn closure))))))
        ;; an inlined local function is no longer bound, nor assigned
-       (remove-functions (make-bind-node vars inits (simplify (bind-node/body node)))
-                         (remove-if-not (lambda (var) (eq (var/inline var) :inlined)) vars))))
+       (same-source node
+                    (remove-functions (make-bind-node vars inits (simplify (bind-node/body node)))
+                                      (remove-if-not (lambda (var) (eq (var/inline var) :inlined)) vars)))))
     ((:set)
      ;; the assignment of a LABELS function inlined earlier in this round goes
      (if (eq (var/inline (set-node/var node)) :inlined)
@@ -152,8 +153,8 @@ inlining eligible calls while preserving evaluation order."
     ((:call)
      (let ((callee (simplify (call-node/callee node)))
            (args (mapcar #'simplify (call-node/args node))))
-       (or (inline-call callee args)
-           (make-call-node callee args))))
+       (same-source node (or (inline-call callee args)
+                             (make-call-node callee args)))))
     (t (map-node #'simplify node))))
 
 (defun simplify-if (test then else)
@@ -315,14 +316,14 @@ effects and reachable local functions."
                    (progn (push var vars) (push (prune init) inits))))
              (bind-node/vars node) (bind-node/inits node))
        (let ((body (prune (bind-node/body node))))
-         (if vars
-             (make-bind-node (nreverse vars) (nreverse inits) body)
-             body))))
+         (same-source node (if vars
+                               (make-bind-node (nreverse vars) (nreverse inits) body)
+                               body)))))
     ((:block)
      (if (zerop (blk/returns (block-node/blk node)))
-         (progn (optimizer-changed) (prune (block-node/body node)))
-         (make-block-node (block-node/blk node) (prune (block-node/body node)))))
-    ((:seq) (make-seq* (mapcar #'prune (seq-node/nodes node))))
+         (progn (optimizer-changed) (same-source node (prune (block-node/body node))))
+         (same-source node (make-block-node (block-node/blk node) (prune (block-node/body node))))))
+    ((:seq) (same-source node (make-seq* (mapcar #'prune (seq-node/nodes node)))))
     ((:closure)
      (let ((fn (closure-node/fn node)))
        (setf (fn/body fn) (prune (fn/body fn)))

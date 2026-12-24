@@ -145,6 +145,25 @@ lexical variable bindings take precedence.")
   (dolist (name (rest spec))
     (setf (gethash (inline-name name) *inline-policies*) (first spec))))
 
+(defvar *source-policy* nil
+  "True where every function records the source of its expressions (D196): under a DECLAIM of an
+OPTIMIZE quality DEBUG of 3.  A function's own declaration says so for it and what is inside it.")
+(defvar *source-forms* nil
+  "While converting a function that records its source, an EQ table of the conses it was written with.
+What a macro makes is not in it, so that code counts as the macro call's.")
+
+(defun records-source? (decls)
+  "True if DECLS, declaration specifiers, ask for an OPTIMIZE quality DEBUG of 3."
+  (some (lambda (decl)
+          (and (consp decl) (eq (first decl) 'optimize)
+               (some (lambda (quality) (member quality '(debug (debug 3)) :test #'equal)) (rest decl))))
+        decls))
+
+(defun djos-system::note-debug-policy (spec)
+  "Apply a top-level OPTIMIZE declaration that gives a DEBUG quality to subsequent functions."
+  (when (some (lambda (quality) (eq (if (consp quality) (first quality) quality) 'debug)) (rest spec))
+    (setf *source-policy* (records-source? (list spec)))))
+
 (defun host-proclaim (spec)
   "Keep compile-time inlining directives in CLC, not in the cross-compiler's host Lisp."
   (if (and *inline-policies* (consp spec) (member (first spec) '(inline notinline)))
@@ -785,7 +804,8 @@ value cell and constant flag at load time."
             ,@(mapcan (lambda (spec)
                         (case (car spec)
                           (special (mapcar (lambda (n) `(,(sys "NOTE-SPECIAL") ',n)) (cdr spec)))
-                          ((inline notinline) `((,(sys "NOTE-INLINE-POLICY") ',spec)))))
+                          ((inline notinline) `((,(sys "NOTE-INLINE-POLICY") ',spec)))
+                          (optimize `((,(sys "NOTE-DEBUG-POLICY") ',spec)))))
                       specs))
           ,@(mapcan (lambda (spec)
                       (case (car spec)

@@ -133,7 +133,9 @@ constant-vector index before code generation."
 (defstruct (node (:conc-name node/) (:constructor nil) (:copier nil) (:predicate node?))
   "Common immutable kind discriminator for compiler IR nodes. DEFINE-NODE supplies each concrete
 layout and the metadata used by traversal and verification."
-  (kind nil :read-only t))
+  (kind nil :read-only t)
+  ;; the text of the source expression the node computes, where the function records its source (D196)
+  (source nil))
 
 (defvar *node-kinds* (make-hash-table :test #'eq)
   "Node kind -> its fields, a list of (name type accessor analysis-p).")
@@ -256,23 +258,32 @@ labels. FUNCTION's results are ignored; use MAP-NODE to rebuild the parent."
         ((:nodes) (dolist (child value) (funcall function child)))
         ((:items) (dolist (item value) (when (node? item) (funcall function item))))))))
 
+(defun same-source (node new)
+  "NEW, a node that takes NODE's place, with NODE's source text unless it has its own.  A leaf can be
+shared by several expressions, so it never has one."
+  (when (and (node/source node) (null (node/source new)) (not (immutable-leaf? new)))
+    (setf (node/source new) (node/source node)))
+  new)
+
 (defun map-node (function node)
   "A node of NODE's kind whose children are FUNCTION's results on NODE's children, called in
 evaluation order (a tagbody's tags stay); its other fields are NODE's, and its analysis fields
 are empty. Immutable leaves can be shared."
   (when (immutable-leaf? node) (return-from map-node node))
-  (apply (gethash (node/kind node) *node-constructors*)
-         (let ((arguments '()))
-           (dolist (field (node-fields node) (nreverse arguments))
-             (let ((value (funcall (third field) node)))
-               (unless (fourth field)
-                 (push (case (second field)
-                         ((:node) (funcall function value))
-                         ((:node?) (and value (funcall function value)))
-                         ((:nodes) (mapcar function value))
-                         ((:items) (mapcar (lambda (item) (if (node? item) (funcall function item) item)) value))
-                         (t value))
-                       arguments)))))))
+  (same-source
+   node
+   (apply (gethash (node/kind node) *node-constructors*)
+          (let ((arguments '()))
+            (dolist (field (node-fields node) (nreverse arguments))
+              (let ((value (funcall (third field) node)))
+                (unless (fourth field)
+                  (push (case (second field)
+                          ((:node) (funcall function value))
+                          ((:node?) (and value (funcall function value)))
+                          ((:nodes) (mapcar function value))
+                          ((:items) (mapcar (lambda (item) (if (node? item) (funcall function item) item)) value))
+                          (t value))
+                        arguments))))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Printing

@@ -8,10 +8,11 @@
 (defun compile-interpreted-function (name lambda-list declarations forms)
   "Compile a function given in the parts the interpreter keeps and link it, installing it nowhere.
 Its code memory is not reclaimed, like that of any unit."
-  (let ((bytes (unit-object-bytes
-                `((setq djos-system::*compiled-function*
-                        (function (djos-system::named-lambda ,name ,lambda-list ,@declarations ,@forms))))
-                :name "DISASSEMBLE")))
+  (let ((bytes (let ((*source-policy* t))   ; the stepper shows the expressions (D196)
+                 (unit-object-bytes
+                  `((setq djos-system::*compiled-function*
+                          (function (djos-system::named-lambda ,name ,lambda-list ,@declarations ,@forms))))
+                  :name "DISASSEMBLE"))))
     (djos-system::%call-unit-entry (djos-system::link-unit bytes 0))
     (prog1 djos-system::*compiled-function*
       (setq djos-system::*compiled-function* nil))))
@@ -30,6 +31,11 @@ the directory the loader resolves names in."
                 (setf (char name i) (code-char (djos-system::%mem-ref8 (+ entry 8 i)))))
               (setf (gethash (+ thunks (djos-system::%mem-ref32 (+ entry 4))) names) name)
               (next (+ entry size))))))))
+
+(defun delay-names ()
+  "A function that returns ROUTINE-NAMES' table, made when it is first called."
+  (let ((names nil))
+    (lambda () (or names (setq names (routine-names))))))
 
 (defun branch-target-name (address names unit)
   "The name of the routine at ADDRESS, or where the jump at ADDRESS leads if that is one of UNIT's
@@ -117,17 +123,18 @@ A constant is an indexed load from the vector that PREVIOUS loaded from frame sl
             ((and (eq (second instruction) :rax) (evenp immediate))
              (format nil "fixnum ~D" (ash immediate -1)))))))
 
-(defun print-machine-code (entry end function return-address context)
+(defun print-machine-code (entry end function return-address context &optional current)
   "Print the instructions from ENTRY up to END with their offsets in hexadecimal; a label :L-1F is
 offset 1F.  FUNCTION, a closure over the code's unit or NIL, gives the constants.  The call that
 returns to RETURN-ADDRESS, if any, is marked, and with CONTEXT only that many instructions before
-and after it are printed."
+and after it are printed.  With CURRENT, print only the instruction at that address."
   (let* ((lines (let ((lines '()))
                   (lap:map-instructions (lambda (instruction start next target)
                                            (push (list instruction start next target) lines))
                                          (djos-system::%memory-bytes entry (- end entry)))
                   (nreverse lines)))
-         (call (and return-address (position (- return-address entry) lines :key #'third)))
+         (call (cond (current (position (- current entry) lines :key #'second))
+                     (return-address (position (- return-address entry) lines :key #'third))))
          (first (if (and call context) (- call context) 0))
          (last (if (and call context) (+ call context) (length lines)))
          (unit (find-if (lambda (u) (< -1 (- entry (first u)) (second u))) (djos-system::image-units)))
@@ -135,11 +142,11 @@ and after it are printed."
          (constants (and (simple-vector-p vector) vector))
          (records (mapcar (lambda (r) (list (first r) (second r) (third r) (cdddr r)))
                           (djos-system::frame-records entry end)))
-         (names (routine-names)))
-    (when (plusp first) (format t "~&;     ...~%"))
+         (names (delay-names)))
+    (when (and (plusp first) (not current)) (format t "~&;     ...~%"))
     (do ((tail lines (cdr tail)) (i 0 (1+ i)) (previous nil (first (car tail))))
         ((or (endp tail) (> i last))
-         (when tail (format t "~&;     ...~%")))
+         (when (and tail (not current)) (format t "~&;     ...~%")))
       (when (>= i first)
         (destructuring-bind (instruction start next target) (car tail)
           (let* ((outside? (and target (not (< -1 target (- end entry)))))
@@ -150,7 +157,7 @@ and after it are printed."
                              (*print-length* nil) (*print-level* nil))
                          (prin1-to-string
                           (if outside?
-                              (subst (make-symbol (branch-target-name (+ entry target) names unit))
+                              (subst (make-symbol (branch-target-name (+ entry target) (funcall names) unit))
                                      (lap::label-for target) instruction)
                               instruction)))))
             (format t "~&; ~A ~5X  " (if (eql i call) "=>" "  ") start)

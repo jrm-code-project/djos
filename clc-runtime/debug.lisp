@@ -99,13 +99,26 @@ file compiled) makes it again, or the new unit's functions would be named after 
         (if (<= (car (svref names mid)) address) (setq low (1+ mid)) (setq high mid))))
     (and (plusp low) (cdr (svref names (1- low))))))
 
+(defvar *interrupted-frame* nil
+  "In an interrupt function, the frame address of the kernel's :INTERRUPT-TRAMPOLINE that called it.")
+
+(defconstant +interrupt-frame-rip+ 96 "The interrupted RIP's offset from *INTERRUPTED-FRAME*.")
+(defconstant +interrupt-frame-flags+ 88 "The interrupted RFLAGS' offset from *INTERRUPTED-FRAME*.")
+
 (defun backtrace-frames (rbp)
   "The frames from RBP up: a list of (rbp . return-address), innermost first."
-  (let ((high (control-stack-high)) (frames '()))
+  (let ((high (control-stack-high)) (frames '())
+        ;; a call the stepper lets run returns by way of a kernel routine (D196)
+        (stepped (%mem-ref-word (+ (%thread-block-address) #.(djos-constants:thread-offset :step-return))))
+        (trampoline (%mem-ref-word (+ (%thread-block-address) #.(djos-constants:thread-offset :step-trampoline)))))
     (do ((count 0 (+ count 1)))
         ((or (>= count 5000) (not (and (> rbp 0) (< rbp high) (zerop (logand rbp 7))))))
-      (let ((next (%stack-word rbp)))
-        (push (cons rbp (%stack-word (+ rbp 8))) frames)
+      (let ((next (%stack-word rbp))
+            ;; the interrupted code goes on at its RIP itself; readers look one byte before an address
+            (return-address (if (eql rbp *interrupted-frame*)
+                                (1+ (%stack-word (+ rbp +interrupt-frame-rip+)))
+                                (%stack-word (+ rbp 8)))))
+        (push (cons rbp (if (and (= return-address trampoline) (plusp stepped)) stepped return-address)) frames)
         (unless (and (> next rbp) (< next high)) (return))
         (setq rbp next)))
     (nreverse frames)))
@@ -172,8 +185,9 @@ does not record them (assembly routines, code compiled before D184)."
 ;;; ---- DISASSEMBLE (D184).  LAP's disassembler comes with the compiler, which sets these two.
 
 (defvar *code-printer* nil
-  "Function of an entry address, an end address, a closure or NIL, a return address or NIL and a
-number of instructions or NIL, which prints that code (clc-disassemble.lisp); NIL without the compiler.")
+  "Function of an entry address, an end address, a closure or NIL, a return address or NIL, a number of
+instructions or NIL and optionally the address of the only instruction wanted, which prints that code
+(clc-disassemble.lisp); NIL without the compiler.")
 (defvar *function-compiler* nil
   "Function that compiles an interpreted function from its name, lambda list, declarations and forms.")
 (defvar *compiled-function* nil "Where a unit made by *FUNCTION-COMPILER* leaves its function.")
@@ -321,6 +335,7 @@ own, and each leads to the same prompt or deeper."
   (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level~%  :e           Show the condition again~%")
   (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :env [:i]    Inspect the frame's variables, or the interpreted code's~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
   (format t "  :restart     Retry this frame with its original arguments~%  :return form Return the form's values from this frame~%")
+  (format t "~%Stepping~%  :step        Continue under the single stepper~%  :step n      Invoke a listed restart, then step~%  :step :restart  Call this frame's function, or evaluate an interpreted form, again under the stepper~%")
   (format t "~%Evaluation~%  form         Evaluate a Lisp form~%  :help        Show these commands~%~%"))
 
 (defun debugger-disassemble (frame context)
@@ -332,17 +347,21 @@ own, and each leads to the same prompt or deeper."
     (format t "~&; In ~S:~%" (car frame))
     (print-code (1- pc) (and (functionp function) function) :return-address pc :context context)))
 
-(defun debugger-frame-exit (frame restart form)
-  "Unwind through FRAME only when its code advertises the entry mask in slot 3.
-Never transfer through the listener boundary or infer a closure from its printed name."
+(defun frame-exit? (frame)
+  "Whether control can be transferred to FRAME: a live frame inside the listener whose code advertises the
+entry mask in slot 3.  Never infer a closure from its printed name."
   (let ((rbp (second frame)))
-    (if (and frame *listener-frame* (= (cdr *listener-frame*) (%thread-block-address))
-             (< (%frame-pointer) rbp (car *listener-frame*))
-             (zerop (logand rbp 7))
-             (assoc +frame-mask-location+ (frame-locations (1- (cddr frame))))
-             (functionp (%stack-object (- rbp 8))))
-        (%debug-frame-exit rbp restart (unless restart (multiple-value-list (eval form))))
-        (write-line "Select a live compiled frame inside the listener with :frame n."))))
+    (and frame *listener-frame* (= (cdr *listener-frame*) (%thread-block-address))
+         (< (%frame-pointer) rbp (car *listener-frame*))
+         (zerop (logand rbp 7))
+         (assoc +frame-mask-location+ (frame-locations (1- (cddr frame))))
+         (functionp (%stack-object (- rbp 8))))))
+
+(defun debugger-frame-exit (frame restart form)
+  "Unwind through FRAME and return FORM's values from it, or with RESTART call its function again."
+  (if (frame-exit? frame)
+      (%debug-frame-exit (second frame) restart (unless restart (multiple-value-list (eval form))))
+      (write-line "Select a live compiled frame inside the listener with :frame n.")))
 
 (defun run-debugger (condition)
   "The interactive debugger for CONDITION.  Returns only when its input ends."
@@ -419,6 +438,15 @@ Never transfer through the listener boundary or infer a closure from its printed
                                 (t (write-line "Usage: :dis, :dis n or :dis :all"))))
                          ((:restart :restart-frame)
                           (debugger-frame-exit (nth current frames) t nil))
+                         ((:step)
+                          (cond ((eq argument eof)
+                                 (debugger-step (nthcdr current frames) (plusp current)
+                                                (find 'continue restarts :key #'restart-name)))
+                                ((and (integerp argument) (< -1 argument (length restarts)))
+                                 (debugger-step (nthcdr current frames) (plusp current) (nth argument restarts)))
+                                ((member argument '(:restart :restart-frame))
+                                 (debugger-step-again (nthcdr current frames) (plusp current)))
+                                (t (write-line "Usage: :step, :step n for a restart, or :step :restart"))))
                          ((:r :return :return-from-frame)
                           (if (eq argument eof)
                               (write-line "Usage: :return form")

@@ -952,3 +952,29 @@ gets as `&environment`.
 - **The walker**, `walk-environment`, goes from a binding to the closure it holds and on, entering each environment once.
 - **Function names** are shared by all runtime files, and a later DEFUN silently replaces an earlier one. The first version of the inspector took
   SUBTYPEP's `array-parts` that way, and no test noticed. The host test `runtime-functions-defined-once` now finds such pairs.
+
+## D196. Single-stepping compiled code
+
+`(step form)` returned the form. It now steps compiled code: `clc-runtime/stepper.lisp`, over a trap in the kernel (`kernel-interrupts.lisp`
+`step-routines`) and source records from the compiler. There is no separate stepped version of a function and no breakpoint in its code.
+
+- **The trap.** RFLAGS.TF makes every instruction end in #DB. The handler stops only where the scheduler could preempt the thread, so registers can be
+  taken for objects and the stepper may allocate: it diverts the thread to a stub that saves every register and calls the function in static root slot 17
+  on the thread's own stack, as D135 does for interrupts. In kernel code and pseudo-atomic sections the thread goes on to the next instruction.
+- **Calls run at full speed** unless the user steps in. The handler recognizes a call by RSP and the word it now points to, and replaces that return address
+  by `:step-return`, which sets TF again. The word belongs to the callee's frame, so this survives tail calls and moving to another CPU. A non-local exit past
+  the frame ends in the unwinder, whose `:clc-step-landing` sees that and sets TF there. The backtrace translates the replaced address.
+- **State** is in nine new thread fields (#x130-#x170), so threads can be stepped independently and the TLS area starts at #x180.
+- **Source.** A node of the IR has the text of the expression it computes, and the DBG1 table (D184) two more kinds of record: 6, an expression with its
+  value in RAX at the end, and 7, one for effect. Only expressions the user wrote count; what a macro makes belongs to the macro call. They are recorded
+  under `(optimize (debug 3))` and for interpreted functions compiled to be stepped. The records do not change a function's code, and without them a unit is the
+  same byte for byte. The code is therefore the optimizer's: an expression computed at compile time has no stop.
+- **Registers.** A register may hold anything, so a word is shown as an object only if it is an immediate or designates a cons or an object start in the heap,
+  the collector's own test for ambiguous roots, made under the kernel lock.
+- **Limits.** A function without records that is called runs without stopping, and so does what it calls back; only `apply` and the dispatch of generic functions
+  are passed through. `call-next-method` is run, not stepped into. An interpreted closure with a lexical environment cannot be compiled alone.
+- **From the debugger**, `:step` replaces the return address of the call the selected frame is in and invokes the restart, so stepping starts when the
+  frame goes on; after Ctrl-C it sets TF in the flags the interrupt stub will restore, so it starts at the interrupted instruction. `:step :restart` leaves
+  the start to `:clc-step-landing`, which the unwinder also calls when it returns to or restarts a frame. Such a stepper is in the thread object, as the
+  debugger's bindings are gone by then, and ends when the outermost function that records its source returns. The backtrace now shows the
+  interrupted function; it used to read a saved register as that frame's return address.

@@ -4,6 +4,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The debugger's `:step` (2026-12-24, D196). New CLC-QEMU test
+  `stepper-from-debugger`: BREAK, a USE-VALUE restart and Ctrl-C continued by
+  steps, frames and interpreted forms started again, and a form being stepped
+  that enters the debugger. The listener now sets `-`.
+- The single stepper (2026-12-24, D196). New CLC-QEMU test `stepper` steps compiled,
+  interpreted and generic functions through tail calls, non-local exits,
+  collections and other threads, and compares what they return; new host tests
+  `source-records` and `stepper-heap-constants`. Without `(debug 3)` every
+  runtime unit came out as before the compiler change. The self-host fixed
+  points passed. Images carry no step function: an init hook puts it back.
+- FORMAT took the argument of `~A`, `~S`, `~F`, `~E`, `~G`, `~$`, `~/name/` and an
+  empty `~{~}` before the values of `V` and `#` parameters (2026-12-24). New forms
+  in the corpus `conformance`.
 - Unicode glyphs on the console (2026-12-23, D188). New CLC-QEMU test
   `console-unicode` compares screendumps with `console.font` bit for bit:
   narrow, wide and missing glyphs, wrapping, overwritten halves, editing and

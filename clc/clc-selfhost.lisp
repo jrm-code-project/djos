@@ -355,6 +355,49 @@ file's stand-ins, made to be replaced, and two older cases."
   "No runtime file replaces another's function by using its name again (RUNTIME-FUNCTIONS-DEFINED-TWICE)."
   (is (null (runtime-functions-defined-twice)) "defined twice: ~S" (runtime-functions-defined-twice)))
 
+(test source-records
+  "D196: under (DEBUG 3) the DBG1 table has the source of the expressions the user wrote, a macro's
+expansion counting as the macro call, and the code is the same as without them."
+  (labels ((code (form)
+             "The instructions of FORM's unit without the DBG1 table and the labels that differ by name."
+             (let ((djos-clc::*frame-records* nil))
+               (djos-clc:compile-unit-to-lap (list form) :name "T")))
+           (texts (items)
+             "The records of kinds 6 and 7 in ITEMS, whose names are a dword per character."
+             (let ((dwords '()) (found '()))
+               (dolist (item items)
+                 (when (and (consp item) (eq (first item) :data) (eq (second item) :dword))
+                   (dolist (x (cddr item)) (push x dwords))))
+               (setq dwords (coerce (nreverse dwords) 'vector))
+               (let ((string (map 'string (lambda (d) (if (and (integerp d) (< 31 d 127)) (code-char d) #\Newline)) dwords)))
+                 (dolist (text '("(+ a b)" "(when (> a 1) (print (+ a b)))" "(print (+ a b))" "(if (> a 1)"))
+                   (when (search text string) (push text found))))
+               (nreverse found)))
+           (instructions (items)
+             (remove-if (lambda (item) (and (consp item) (member (first item) '(:label :data)))) items)))
+    (flet ((form (debug)
+             `(defun source-records-sample (a b)
+                (declare (optimize (debug ,debug)))
+                (when (> a 1) (print (+ a b))))))
+      (is (equal '("(+ a b)" "(when (> a 1) (print (+ a b)))" "(print (+ a b))") (texts (code (form 3)))))
+      (is (null (texts (code (form 1)))))
+      (is (= (length (instructions (code (form 1)))) (length (instructions (code (form 3)))))))))
+
+(test stepper-heap-constants
+  "The stepper reads the collector's tables with offsets of its own: they are the kernel's (D196)."
+  (let ((constants (loop for form in (runtime-file-forms "stepper")
+                         when (and (consp form) (string= (symbol-name (first form)) "DEFCONSTANT"))
+                           collect (cons (symbol-name (second form)) (third form)))))
+    (flet ((value (name) (cdr (assoc name constants :test #'string=))))
+      (is (= (value "+HEAP-GENERATION-BYTES+")
+             (- (djos-kernel::gc-entry 1 0) (djos-kernel::gc-entry 0 0))))
+      (is (= (value "+HEAP-GENERATIONS-FIELD+") (djos-kernel::gc-entry 0 0)))
+      (is (= (value "+HEAP-FIRST-OBJECT-FIELD+") djos-kernel::+gc-first-object-table+))
+      (is (= 0 djos-kernel::+gen-base+))
+      (is (= 16 djos-kernel::+gen-cons-free+))
+      (is (= 8 djos-kernel::+gen-size+))
+      (is (= 24 djos-kernel::+gen-vector-free+)))))
+
 (test initrd-layout
   "Check a two-file initrd against the genesis reader's binary layout: magic,
 file count, name and payload lengths, byte order, and eight-byte alignment.

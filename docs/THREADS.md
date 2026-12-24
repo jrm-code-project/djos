@@ -39,7 +39,7 @@ region. R13 points at its first byte.
 
 ```
 R13 + 0x000 .. 0x12F   fixed header (section 3)
-R13 + 0x130 .. 0x77FF  TLS area (section 4): 3802 eight-byte slots
+R13 + 0x180 .. 0x77FF  TLS area (section 4): 3792 eight-byte slots
 R13 + 0x7800 .. 0x7FFF values buffer: 256 eight-byte slots (D45)
 ```
 
@@ -99,7 +99,17 @@ struct thread {                      /* offsets from R13 */
   uint32_t interrupt_mask;           /* 0x120 raw: deferred delivery depth */
   uint32_t reserved;                 /* 0x124 padding */
   uint64_t interrupt_rip;            /* 0x128 raw: interrupted PC until stub entry */
-};                                   /* sizeof == 0x130 */
+  uint64_t step_state;               /* 0x130 raw: single stepping (D196): 0 off, 1 over, 2 into calls */
+  uint64_t step_return;              /* 0x138 raw: where a call run without stopping returns */
+  uint64_t step_frame;               /* 0x140 raw: that call's caller's RBP */
+  uint64_t step_last_rip;            /* 0x148 raw: before the last instruction */
+  uint64_t step_last_rsp;            /* 0x150 raw: likewise */
+  uint64_t step_rip;                 /* 0x158 raw: where a stopped thread resumes */
+  uint64_t step_skip;                /* 0x160 raw: the instruction there has not run yet */
+  uint64_t step_called;              /* 0x168 raw: a call led to this stop */
+  uint64_t step_trampoline;          /* 0x170 raw: address of the kernel's :step-return */
+  uint64_t reserved2;                /* 0x178 raw: padding */
+};                                   /* sizeof == 0x180 */
 ```
 
 Rules:
@@ -120,10 +130,10 @@ Rules:
 
 ## 4. The TLS Area
 
-Bytes `0x130 .. 0x77FF` of the block are **thread-local symbol value cells**.
+Bytes `0x180 .. 0x77FF` of the block are **thread-local symbol value cells**.
 
 - A **TLS index** is the *byte offset from R13* of a cell: a multiple of 8 in
-  `[0x130, 0x77F8]`. It is stored in the high 32 bits of the symbol header
+  `[0x180, 0x77F8]`. It is stored in the high 32 bits of the symbol header
   (OBJECT-LAYOUT.md 7; mirrored by COFF.md 5.4 `tls_index`). Index 0 means "no
   index assigned".
 - Reading special variable `S`: `mov rax,[R13 + idx]; cmp rax,NO_TLS_VALUE;
@@ -138,7 +148,7 @@ Bytes `0x130 .. 0x77FF` of the block are **thread-local symbol value cells**.
 - When the immobile sweep (GC.md 6.9) frees a symbol that has an index, the
   index returns to the free list; before it is reused, every live thread's
   cell for that index is reset to `no-tls-value`.
-- **Exhaustion**: after 3802 indexes are in use, binding a new symbol signals
+- **Exhaustion**: after 3792 indexes are in use, binding a new symbol signals
   `tls-exhausted`. `THREAD_BLOCK_BYTES` and hence the capacity are a build
   parameter; changing it changes `abi_hash` and the core's recorded TLS size.
 - The whole TLS area is scanned **precisely** as tagged words (every cell is
@@ -358,8 +368,8 @@ A `thread` instance whose `thread_id` no longer matches its block's is *dead*.
 | Constant | Value |
 |----------|-------|
 | `THREAD_BLOCK_BYTES` | 32 KiB, page aligned |
-| Header size / TLS start | `0x130` (D135; see section 3) |
-| TLS slots | 3802 (indexes `0x130`..`0x77F8`, step 8) |
+| Header size / TLS start | `0x180` (D196; see section 3) |
+| TLS slots | 3792 (indexes `0x180`..`0x77F8`, step 8) |
 | Values buffer | `0x7800`..`0x7FFF` (256 slots) |
 | `no-tls-value` | immediate marker (OBJECT-LAYOUT.md 3.3) |
 | Hot-field offsets | cons `0x00/0x08`, boxed `0x10/0x18`, unboxed `0x20/0x28`, `preemption_pending 0x30`, `binding_sp 0x38`, `self 0x40`, `lisp_thread 0x48`, `catch_block 0x50`, `unwind_block 0x58` |

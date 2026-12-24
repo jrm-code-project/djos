@@ -158,7 +158,7 @@ through :TRAP-RECOVER (the REPL's guard), not a panic."
                          (pop :rcx)
                          (pop :rax)
                          (:label :isr-14-user)))
-                   (push ,vector) (jmp :isr-common)))
+                   (push ,vector) (jmp ,(if (= vector 1) :step-trap :isr-common))))   ; #DB (D196)
                (integer-range 0 *exception-vectors*))
     ;; STACK-OVERFLOW-END: the running thread ran out of stack (a page fault in its guard, or
     ;; :STACK-RESERVE-CHECK at a first :KLOCK or in :IRQ-COMMON); it holds no lock of the kernel's.

@@ -80,7 +80,14 @@ an unused primary value, without replacing a plural result with a single one."
   "Emit NODE for effects (:EFFECT), its primary value (:VALUE), or all values (:MV). Only :MV
 can inherit tail position; nested nodes must be explicitly selected to inherit it again."
   (let ((tail (and *tail* (eq ctx :mv))) (*tail* nil))
-    (cg-node node ctx tail)))
+    (if (and (node/source node) (not *restricted-code*) (not (fn/raw *fn*)))
+        ;; the code of an expression whose source is recorded (D196) lies between two labels
+        (let ((start (new-label "SOURCE")) (end (new-label "SOURCEEND")))
+          (emit `(:label ,start))
+          (cg-node node ctx tail)
+          (emit `(:label ,end))
+          (frame-record start end (if (eq ctx :effect) 7 6) 0 (node/source node)))
+        (cg-node node ctx tail))))
 
 (defun ltv-cell-offset (cell)
   "Return the payload displacement for CELL in the unit constants vector, rejecting an unassigned
@@ -220,8 +227,9 @@ VALUE-SLOT in this thread."
 (defun frame-record (start end kind index name)
   "Record a descriptor location valid in [START,END). KIND is 0 for the
 frame, 1 for a positional argument, 2/3 for a slot and 4/5 for a capture
-(odd means boxed for slots and captures)."
-  (push (list start end (+ kind (* 8 index)) (if name (symbol-name name) ""))
+(odd means boxed for slots and captures). KIND 6 is an expression whose value is in
+RAX at END, 7 one evaluated for effect; NAME, a string, is its source (D196)."
+  (push (list start end (+ kind (* 8 index)) (if name (string name) ""))
         *frame-records*))
 
 (defun frame-data (entry)

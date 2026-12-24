@@ -66,7 +66,7 @@ Step 2, as built:
   chain head moves from static base + 8200 to `binding_sp` (+#x38). The records are still linked
   on the control stack, not on the separate binding stack of D19, and step 3 revisits them.
 - CLC's values buffer (256 words) moves from static base + 8448 to the top 2 KiB of the TLS area,
-  +#x7800. That leaves the TLS area 3808 slots (#x100-#x77F8; 3802 from #x130 since D135) instead of the original 4064.
+  +#x7800. That leaves the TLS area 3808 slots (#x100-#x77F8; 3802 from #x130 since D135; 3792 from #x180 since D196) instead of the original 4064.
   A host test (`thread-block-offsets`) checks that CLC's constants match the kernel's, since CLC's
   portable sources cannot name the kernel's.
 - Every kernel now runs Lisp on its own stack: `stack-bytes` (16 MiB default) of boot heap above an unmapped

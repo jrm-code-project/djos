@@ -961,6 +961,148 @@ interpreted function interpreted; the debugger's :DIS marks the call of the sele
           (has all "; =>" "(push :rbp)" "(ret)" "; MARKER"))))
 ))
 
+(defparameter *stepper-source*
+  "(defun step-callee (x) (declare (optimize (debug 3))) (* x 2))
+(defun step-plain (x) (list x x))
+(defun step-main (a b)
+  (declare (optimize (debug 3)))
+  (let ((sum (+ a b)))
+    (when (> sum 3) (print (step-callee sum)))
+    (list 'done sum \"lit\" (step-plain a))))
+(defun step-spin (n acc) (declare (optimize (debug 3))) (if (= n 0) acc (step-spin (- n 1) (cons n acc))))
+(defun step-thrower (x) (declare (optimize (debug 3))) (throw 'out (+ x 1)))
+(defun step-catcher (x) (declare (optimize (debug 3))) (let ((v (catch 'out (step-thrower x) 7))) (list v x)))
+(defvar *step-cleanup* nil)
+(defun step-protected (x)
+  (declare (optimize (debug 3)))
+  (unwind-protect (step-catcher x) (setq *step-cleanup* x)))
+(defun step-collecting (n)
+  (declare (optimize (debug 3)))
+  (let ((l (make-list n :initial-element 1.5)))
+    (djos-system::%gc 0)
+    (length (mapcar (lambda (x) (cons x x)) l))))
+(defun step-values (x) (declare (optimize (debug 3))) (multiple-value-list (floor (* x 1.5) 2)))
+(defun step-nested (x) (declare (optimize (debug 3))) (list (step (step-callee x)) x))
+(defgeneric step-area (x))
+(defmethod step-area ((x integer)) (declare (optimize (debug 3))) (+ x 100))
+(defun step-script (commands f &rest args)
+  (let ((*standard-input* (make-string-input-stream (format nil \"~{~S~%~}\" commands))))
+    (apply #'step-function f args)))
+(defun step-quietly (n command f &rest args)
+  (let ((result nil))
+    (list (let ((text (with-output-to-string (*standard-output*)
+                        (setq result (apply #'step-script (make-list n :initial-element command) f args)))))
+            (and (search \"step> \" text) t))
+          result)))
+"
+  "Functions the test STEPPER steps, compiled on the target.")
+
+(test stepper
+  "D196: STEP stops at the expressions of compiled, interpreted and generic functions and shows values,
+instructions and registers; stepped code computes what it does otherwise, through tail calls, non-local
+exits, collections, nested uses and in other threads; and stepping ends with the call."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))
+                                     :extra-files (list (cons "/src/steps.lisp" *stepper-source*))))
+         (output (listener-session
+                  image
+                  '("(fasload (compile-file \"/boot-volume/src/steps.lisp\" :output-file \"/tmp/steps.fasl\"))"
+                    "(step (step-main 1 5))"
+                    ":s" ":v" ":b" ":s" ":n" ":s" ":s" ":s" ":n" "(* 6 7)" ":dis" ":nonsense" ":o"
+                    "(list :spin (step-script '(:s :s :s) 'step-spin 2 nil))"
+                    "(list :over (step-script '(:n :n :n :n :n) 'step-catcher 4))"
+                    "(list :plain (step-script '(:i :i :j) 'step-plain 4))"
+                    "(list :area (step-script '(:s) 'step-area 4))"
+                    "(defun typed-step (x) (if (> x 1) (list (step-callee x) x) 'small))"
+                    "(list :typed (step-script '(:s :s :s :s) 'typed-step 3))"
+                    "(list :quiet (step-quietly 2000 :s 'step-spin 100 nil))"
+                    "(list :quiet (step-quietly 3000 :i 'step-values 7) (step-quietly 3000 :j 'step-collecting 3000))"
+                    "(list :quiet (step-quietly 900 :i 'step-protected 3) *step-cleanup* (step-quietly 900 :j 'step-nested 3))"
+                    "(list :quiet (dotimes (k 100) (step-quietly k :i 'step-protected k)) (step-quietly 9 :o 'step-main 4 5))"
+                    "(list :thread (join-thread (make-thread (lambda () (step-quietly 3000 :i 'step-values 9)))))"
+                    "(defun heap-errors () (djos-system::gc-verify))"
+                    "(list :heap (heap-errors))"
+                    "(step (step-main 3 4))" ":a"
+                    "(list :after (step-main 1 1))"
+                    "(quit)")
+                  :timeout 300)))
+    (flet ((has (&rest strings)
+             "Check that the transcript holds STRINGS in this order."
+             (let ((start 0))
+               (dolist (s strings)
+                 (let ((at (search s output :start2 start)))
+                   (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 3000))))
+                   (when at (setq start (+ at (length s)))))))))
+      (has "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
+           "Arguments: A=1 B=5" "> 0: (step-main 1 5)"
+           "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
+           "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
+           "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
+           "12" "(DONE 6 \"lit\" (1 1))")
+      (has "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
+      (has "(list :over" ": (step-thrower x)" "(catch (quote out) (step-thrower x) 7) => 5" "(:OVER (5 4))")
+      (has "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
+           "STEP-PLAIN +4" "(:PLAIN (4 4))")
+      (has "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
+      (has "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
+      (has (format nil "(:QUIET (T (~{~D~^ ~})))" (loop for i from 1 to 100 collect i))
+           "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
+           "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
+
+(defparameter *debugger-step-source*
+  "(defun dbg-inner (x) (declare (optimize (debug 3))) (let ((y (+ x 1))) (break \"here\") (list y (* y 2))))
+(defun dbg-outer (x) (declare (optimize (debug 3))) (list :outer (dbg-inner x) (+ x 7)))
+(defun dbg-car (x) (declare (optimize (debug 3))) (list (car x) :done))
+(defun dbg-plain (x) (list (car x) :done))
+(defun dbg-ask (x)
+  (declare (optimize (debug 3)))
+  (let ((v (restart-case (error \"no ~A\" x) (use-value (v) :interactive (lambda () (list 99)) v))))
+    (list v x)))
+(defvar *spin* t)
+(defun dbg-spin (n) (declare (optimize (debug 3))) (do ((i 0 (1+ i))) ((not *spin*) (list :spun n))))
+(defun dbg-double (x) (declare (optimize (debug 3))) (* x 2))
+"
+  "Functions the test STEPPER-FROM-DEBUGGER stops in, compiled on the target.")
+
+(test stepper-from-debugger
+  "The debugger's :STEP (D196) goes on under the stepper from BREAK, a restart and Ctrl-C, also inside a
+form being stepped; :STEP :RESTART calls the function again, or evaluates an interpreted form again; STEP
+works at the debugger's prompt; and afterwards nothing is stepped or masked."
+  (let ((output (listener-session
+                 (build-genesis-disk! (merge-pathnames "djos-step-debugger/" (uiop:temporary-directory))
+                                      :extra-files (list (cons "/src/steps.lisp" *debugger-step-source*)))
+                 `("(fasload (compile-file \"/boot-volume/src/steps.lisp\" :output-file \"/tmp/steps.fasl\"))"
+                   "(list :break (dbg-outer 1))" ":step" ":s" ":s" ":s" ":c"
+                   "(list :again (dbg-outer 2))" ":frame 2" ":step :restart" ":n" ":n" "0" ":c"
+                   "(list :ask (dbg-ask 3))" ":step" ":step 0" ":c"
+                   "(dbg-car 5)" ":step :restart" ":v" ":a"
+                   "(dbg-plain 5)" ":step :restart" ":i" "(list :nested (step (dbg-double 21)))" ":s" ":c" ":a"
+                   "(defun typed (x) (list (dbg-double x) (car x)))"
+                   "(list :typed (typed 5))" ":step 0" ":step :restart" ":s" ":s" ":s" ":c" ":a" ":a"
+                   "(list :inside (step (dbg-outer 3)))" ":n" ":step" ":s" ":c"
+                   "(progn (print :spinning) (dbg-spin 4))"
+                   (:after ,(format nil "~%:SPINNING") (3))
+                   ":b" ":step" ":s" "(setq *spin* nil)" ":c"
+                   "(list :end (dbg-double 4) (djos-system::%interrupt-mask))"
+                   "(quit)")
+                 :memory 2048 :timeout 150))
+        (start 0))
+    (dolist (s (list "(list :break" "1] :step" "DBG-INNER +" ": (list y (* y 2))" "(* y 2) => 4" "(dbg-inner x) => (2 4)"
+                     "DBG-OUTER +" "(:BREAK (:OUTER (2 4) 8))"
+                     "(list :again" ":step :restart" "DBG-OUTER +" ": (list :outer" "-- Debugger 1 --" "(dbg-inner x) => (3 6)"
+                     "(:AGAIN (:OUTER (3 6) 9))"
+                     "(list :ask" "Nothing to continue" ":step 0" " => 99" "DBG-ASK +" "(:ASK (99 3))"
+                     "(dbg-car 5)" ":step :restart" "DBG-CAR +" ": (car x)" "Arguments: X=5" ";; back in the listener"
+                     "(dbg-plain 5)" "DBG-PLAIN does not record its source" "DBG-PLAIN +0" "DBG-PLAIN +1"
+                     "DBG-DOUBLE +" ": (* x 2)" "(:NESTED 42)" ";; back in the listener"
+                     "(list :typed" "Interpreted code cannot be stepped" "Evaluating (LIST :TYPED (TYPED 5)) again"
+                     "TYPED +" ": (dbg-double x)" "DBG-DOUBLE +" "-- Debugger 2 --"
+                     "(list :inside" "-- Debugger 1 --" ":step" "DBG-INNER +" "(:INSIDE (:OUTER (4 8) 10))"
+                     "Keyboard interrupt" "(dbg-spin 4)" "     Locals: I=" ":step" "DBG-SPIN +" "RAX " "(:SPUN 4)"
+                     "(:END 8 0)"))
+      (let ((at (search s output :start2 start)))
+        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
+        (when at (setq start (+ at (length s))))))))
+
 (test inspector
   "D185: INSPECT shows the parts of each kind of object, moves into them and back, pages through big
 ones, stores into them, evaluates forms, and is still there after an error in one."
