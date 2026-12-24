@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Stress tests of the kernel lock and the hash tables (D189-D192, 2026-12-24), `clc/clc-stress.lisp`:
+  `hash-table-stress-address`, `hash-table-stress-structural` and `kernel-lock-stress`. Random operations on more threads
+  than CPUs, with collections of every generation, `interrupt-thread` and `destroy-thread`; what they check holds for every
+  interleaving. With DJOS_STRESS_SECONDS=60 all three passed (39,325 collections, 1.6 million contested insertions,
+  639,347 sections, 2,435 threads destroyed). Eight bugs planted one at a time were all caught: a removal that does not
+  see that the entry before was removed, an insertion that ignores the bucket's head, a miss that ignores the
+  version or the collection count, relinking that does not start again after a collection, a lock taken although
+  another CPU has it, a waiter never taken off the count, and D192's parking left out. The first version of the tests
+  missed the two about collections, because keys that had reached generation 3 no longer moved.
 - Waiting with interrupts off, and process exit (D192, 2026-12-24). `kernel-lock-interrupts-off`: two threads that take
   the lock with RFLAGS.IF clear during 300 collections; on 2b29e1d the first ones never ended ("a collection is
   waiting for a CPU that does not stop"). `process-exit-lock`: while 128 MiB of a program's pages were freed, a look for
