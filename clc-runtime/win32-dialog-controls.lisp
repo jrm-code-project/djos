@@ -14,6 +14,11 @@ CBN_EDITCHANGE."
   (dolist (code (if (eq (w-control/kind control) :combo) '(5) '(#x400 #x300)))
     (w-dialog-command dialog (w-control/id control) code control)))
 
+(defun w-edit-made (dialog control)
+  "CONTROL of DIALOG was made: a single-line edit field with a text tells of it, as on Windows."
+  (when (and (eq (w-control/kind control) :edit) (string/= (w-control/text control) "") (not (logtest (w-control/style control) 4)))
+    (w-edit-tell dialog control)))
+
 (defun w-edit-change (dialog control text)
   "Set the edit field (or editable combo box) CONTROL's TEXT, draw it and tell DIALOG (W-EDIT-TELL)."
   (setf (w-control/text control) text)

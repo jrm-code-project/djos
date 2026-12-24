@@ -155,8 +155,8 @@ call goes to the thread's Lisp thread first (D152)."
 
 (defun w-message-wait (count handles limit mask flags)
   "MsgWaitForMultipleObjectsEx: wait for the COUNT handles at HANDLES or a message of the kinds in MASK (QS_ bits) that
-came since the program last looked at its queue; COUNT for a message.  FLAGS: 1 waits for all and a message, 2 for
-queued functions too, 4 counts messages already looked at.  The queue is the program's, whichever thread waits."
+came since the thread last looked at its queue; COUNT for a message.  FLAGS: 1 waits for all and a message, 2 for
+queued functions too, 4 counts messages already looked at."
   (let ((gui (current-w-gui)))
     (w-alertably (logtest flags 2)
                  (lambda ()
@@ -373,8 +373,9 @@ with DLL_PROCESS_DETACH) on this one, and the process ends with CODE."
         (w-exit-process-with code))))
 
 (defun w-finish-thread (thread code)
-  "THREAD has ended with CODE: its mutexes are abandoned, and those that wait for it go on."
+  "THREAD has ended with CODE: its windows go, its mutexes are abandoned, and those that wait for it go on."
   (let ((w *w*))
+    (w-gui-thread-ended thread)
     (setf (w-thread/exit-code thread) code
           (win32/threads w) (remove thread (win32/threads w)))
     (w-abandon-mutexes thread)

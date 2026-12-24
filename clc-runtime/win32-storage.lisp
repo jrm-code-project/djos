@@ -435,7 +435,9 @@ pUnkForRelease, still held, whose Release frees the file there; without one the 
   "Release KEEPER's object, (gui . IUnknown), in its own program, and wait for it (D165: that program deletes its
 file then, so the file is gone when ReleaseStgMedium returns, as with Windows' marshalled Release)."
   (destructuring-bind (gui . unknown) keeper
-    (w-ask gui (lambda () (w-com-call unknown 2)))))
+    (if (w-own-gui? gui)                  ; perhaps of a thread that no longer looks for messages
+        (w-com-call unknown 2)
+        (w-ask gui (lambda () (w-com-call unknown 2))))))
 
 (defun w-storage-snapshot (storage)
   "The contents of the IStorage STORAGE of the current program as a new W-STORAGE-NODE: a DJOS storage's copied, any

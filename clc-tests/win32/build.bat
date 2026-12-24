@@ -31,6 +31,7 @@ cl /nologo /W4 /O2 /MT /Brepro codepage.c /link /Brepro /MANIFEST:EMBED /MANIFES
 cl /nologo /W4 /O2 /MT /Brepro title.c /link /Brepro /MANIFEST:EMBED /MANIFESTINPUT:codepage.manifest user32.lib
 cl /nologo /W4 /O2 /MT /Brepro cliptext.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro msgwait.c /link /Brepro user32.lib
+cl /nologo /W4 /O2 /MT /Brepro queues.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro othertext.c /link /Brepro /MANIFEST:EMBED /MANIFESTINPUT:codepage.manifest user32.lib
 cl /nologo /W4 /O2 /MT /Brepro win_callback_test.c /link /Brepro /SUBSYSTEM:WINDOWS user32.lib gdi32.lib
 rem the same program by the Tiny C Compiler 0.9.27 that the test tcc-program fetches

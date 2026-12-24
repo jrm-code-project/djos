@@ -125,7 +125,8 @@ from its input and not read, and what ungetc pushed back (D150)."
   (vectored '())                        ; AddVectoredExceptionHandler's functions, in calling order
   (exiting nil)                         ; true once ExitProcess was called
   (filter 0)                            ; SetUnhandledExceptionFilter's
-  (gui nil)                             ; windows, messages and GDI objects (win32-gui.lisp, D123)
+  (gui nil)                             ; the first W-GUI of its threads', which holds what they share (win32-gui.lisp, D123)
+  (guis '())                            ; the W-GUIs of its threads that have not ended, oldest first
   (library nil))                        ; a W-LIBRARY when the process only serves a foreign library's calls (D153)
 
 (defstruct (w-thread (:conc-name w-thread/) (:predicate w-thread?) (:constructor make-w-thread (teb)) (:copier nil))
@@ -147,6 +148,7 @@ which call the program back, and how it ended."
   (start nil)                           ; (rsp table) until it runs
   (suspended 0)                         ; its suspend count while it has not run
   (exit-code nil)
+  (gui nil)                             ; its W-GUI: windows, message queue, input state (win32-gui.lisp)
   (name ""))
 
 (defvar *w* nil "The running program's WIN32, during one of its calls.")

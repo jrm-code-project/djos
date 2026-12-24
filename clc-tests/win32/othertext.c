@@ -17,17 +17,47 @@ static void see(const char *who, UINT m)
     if (m == WM_SETTEXT) printf("  %s settext\n", who);
     if (m == WM_GETTEXT) printf("  %s gettext\n", who);
     if (m == WM_GETTEXTLENGTH) printf("  %s gettextlength\n", who);
+    if (m == EM_GETSEL) printf("  %s getsel\n", who);
+    if (m == EM_GETRECT) printf("  %s getrect\n", who);
+    if (m == EM_GETLINE) printf("  %s getline\n", who);
+    if (m == LB_GETITEMRECT) printf("  %s getitemrect\n", who);
+    if (m == LB_GETSELITEMS) printf("  %s getselitems\n", who);
+    if (m == LB_SETTABSTOPS) printf("  %s settabstops\n", who);
 }
 
 static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     see("window", m);
     if (m == WM_GETTEXT && invent && w > 8) { lstrcpyW((WCHAR *)l, L"invented"); return 8; }
+    if (m == WM_COPYDATA) {
+        const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)l;
+        printf("  copydata %d %d %d %.*s\n", w != 0, (int)c->dwData, (int)c->cbData, (int)c->cbData, c->lpData ? (const char *)c->lpData : "");
+        return 9;
+    }
+    if (m == LB_GETITEMRECT) { SetRect((RECT *)l, 1, 2, 3, (int)w); return 4; }
+    if (m == LB_GETSELITEMS) { int i; for (i = 0; i < (int)w; i++) ((int *)l)[i] = 10 * i; return w; }
+    if (m == LB_SETTABSTOPS) { printf("  stops %d %d\n", ((int *)l)[0], ((int *)l)[1]); return 1; }
+    if (m == EM_GETSEL) { *(DWORD *)w = 3; *(DWORD *)l = 70000; return 6; }
+    if (m == EM_GETRECT) { SetRect((RECT *)l, 5, 6, 7, 8); return 0; }
+    if (m == EM_GETLINE) { printf("  room %d\n", *(WORD *)l); lstrcpyW((WCHAR *)l, L"line"); return 4; }
     if (m == WM_USER) { invent = (int)w; return 1; }
     if (m == WM_COMMAND) { if (noisy) printf("  command %d %d\n", LOWORD(w), HIWORD(w)); return 0; }
     if (m == WM_CLOSE) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
+
+static INT_PTR CALLBACK Dialog(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    (void)h; (void)l;
+    if (m == WM_COMMAND) printf("  dialog command %d %d\n", LOWORD(w), HIWORD(w));
+    if (m == WM_INITDIALOG) puts("  init");
+    return FALSE;
+}
+
+#pragma pack(push, 2)
+static struct { DLGTEMPLATE t; WORD menu, klass, title; DLGITEMTEMPLATE i; WORD atom[2]; WCHAR text[3]; WORD extra; } template =
+    { { WS_POPUP | WS_CAPTION, 0, 1, 0, 0, 100, 50 }, 0, 0, 0, { WS_CHILD | WS_VISIBLE, 0, 1, 1, 50, 12, 21 }, { 0xFFFF, 0x81 }, L"ab", 0 };
+#pragma pack(pop)
 
 static LRESULT CALLBACK Sub(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -68,10 +98,11 @@ static HWND make(HINSTANCE instance, const WCHAR *title, HWND *edit)
 static int child(HINSTANCE instance)
 {
     MSG msg;
-    HWND edit, h = make(instance, L"OtherText", &edit);
+    HWND edit;
     HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"OtherTextReady");
+    make(instance, L"OtherText", &edit);
     before = (WNDPROC)SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)Sub);
-    (void)h; noisy = 1; SetEvent(ready);
+    noisy = 1; SetEvent(ready);
     while (GetMessageW(&msg, NULL, 0, 0) > 0) DispatchMessageW(&msg);
     return 0;
 }
@@ -85,6 +116,11 @@ int main(int argc, char **argv)
     HANDLE ready;
     HWND h, edit;
     LONG_PTR old;
+    LRESULT n;
+    DWORD from, to;
+    RECT rect;
+    int items[3];
+    COPYDATASTRUCT data;
     (void)argv;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1) return child(instance);
@@ -107,11 +143,22 @@ int main(int argc, char **argv)
     puts("item");
     b[0] = 0; wide("item", GetDlgItemTextW(h, 5, b, 40), b);
     printf("set item %d\n", SetDlgItemTextW(h, 5, L"item")); get(edit);
+    puts("addresses");
+    from = to = 99; n = SendMessageW(h, EM_GETSEL, (WPARAM)&from, (LPARAM)&to); printf("sel %d %lu %lu\n", (int)n, from, to);
+    n = SendMessageW(h, EM_GETRECT, 0, (LPARAM)&rect); printf("rect %d %ld %ld\n", (int)n, rect.left, rect.bottom);
+    memset(b, 0, sizeof b); *(WORD *)b = 20; n = SendMessageW(h, EM_GETLINE, 0, (LPARAM)b); wide("line", n, b);
+    n = SendMessageW(h, LB_GETITEMRECT, 11, (LPARAM)&rect); printf("item rect %d %ld %ld\n", (int)n, rect.left, rect.bottom);
+    n = SendMessageW(h, LB_GETSELITEMS, 3, (LPARAM)items); printf("items %d %d %d\n", (int)n, items[1], items[2]);
+    n = SendMessageW(h, LB_SETTABSTOPS, 2, (LPARAM)items); printf("tab stops %d\n", (int)n);
+    data.dwData = 17; data.cbData = 5; data.lpData = "bytes"; n = SendMessageW(h, WM_COPYDATA, (WPARAM)h, (LPARAM)&data); printf("copied %d\n", (int)n);
+    data.cbData = 0; data.lpData = NULL; n = SendMessageW(h, WM_COPYDATA, (WPARAM)h, (LPARAM)&data); printf("copied %d\n", (int)n);
+    from = to = 99; n = SendMessageW(edit, EM_GETSEL, (WPARAM)&from, (LPARAM)&to); printf("edit sel %d\n", from != 99 && to != 99);
     SendMessageW(h, WM_CLOSE, 0, 0);
     printf("ended %lu\n", WaitForSingleObject(pi.hProcess, 10000));
 
     puts("id");
-    h = make(instance, L"Mine", &edit);
+    noisy = 1; h = make(instance, L"Mine", &edit); noisy = 0;
+    puts("dialog"); CreateDialogIndirectParamW(instance, &template.t, NULL, Dialog, 0);
     printf("id %d %d\n", GetDlgCtrlID(edit), (int)GetWindowLongPtrW(edit, GWLP_ID));
     SetLastError(0); old = SetWindowLongPtrW(edit, GWLP_ID, 77);
     printf("changed %d %lu\n", (int)old, GetLastError());

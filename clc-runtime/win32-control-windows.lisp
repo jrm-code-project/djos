@@ -62,7 +62,9 @@ progress bar, trackbar and up-down control), else a window of a class the progra
   (declare (ignore ex-style))
   (let ((name (and (>= klass #x10000) (string-upcase (w-window-text klass wide?)))))
     (cond ((and name (member name +w-system-classes+ :test #'string=))
-           (w-create-control name title style x y width height parent menu wide?))
+           (let* ((handle (w-create-control name title style x y width height parent menu wide?)) (control (w-control-of handle)))
+             (when control (w-edit-made (w-control/dialog control) control))
+             handle))
           (t (w-create-window wide?)))))                           ; inside a control too (D160)
 
 ;;; The A functions of a program's own windows; the W ones are in +W-GUI-FUNCTIONS+.  Windows a program makes of a class
@@ -310,7 +312,7 @@ the message's text as that one takes it (W-PROCEDURE-OF, W-CALL-PROCEDURE)."
 the address, or when the two differ a handle that only CallWindowProc and SetWindowLongPtr understand, as on Windows."
   (if (eq (not procedure-wide?) (not wide?))
       address
-      (let* ((gui (current-w-gui)) (entry (cons address (and procedure-wide? t)))
+      (let* ((gui (main-w-gui)) (entry (cons address (and procedure-wide? t)))
              (k (position entry (w-gui/procedures gui) :test #'equal)))
         (unless k
           (setq k (length (w-gui/procedures gui)))
@@ -321,7 +323,7 @@ the address, or when the two differ a handle that only CallWindowProc and SetWin
   "The address of the window procedure VALUE, a handle of W-PROCEDURE-VALUE's or an address, and whether it takes wide
 text: DJOS's own procedures as their addresses say, another address as WIDE? does, the function that was given it."
   (let ((entry (and (<= +w-procedure-handles+ value #xFFFFFFFF)
-                    (nth (- value +w-procedure-handles+) (w-gui/procedures (current-w-gui))))))
+                    (nth (- value +w-procedure-handles+) (w-gui/procedures (main-w-gui))))))
     (cond (entry (values (car entry) (cdr entry)))
           ((w-class-procedure-address? value) (values value (= value (w-class-procedure-address t))))
           (t (values value wide?)))))

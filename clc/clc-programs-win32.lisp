@@ -1770,8 +1770,35 @@ cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
     "short 2: 0061 0067"
     "  edit gettextlength"
     "sent length 5"
+    "addresses"
+    "  window getsel"
+    "sel 6 3 70000"
+    "  window getrect"
+    "rect 0 5 8"
+    "  window getline"
+    "  room 20"
+    "line 4: 006c 0069 006e 0065"
+    "  window getitemrect"
+    "item rect 4 1 11"
+    "  window getselitems"
+    "items 3 10 20"
+    "  window settabstops"
+    "  stops 0 10"
+    "tab stops 1"
+    "  copydata 1 17 5 bytes"
+    "copied 9"
+    "  copydata 1 17 0 "
+    "copied 9"
+    "  edit getsel"
+    "edit sel 1"
     "ended 0"
     "id"
+    "  command 5 1024"
+    "  command 5 768"
+    "dialog"
+    "  dialog command 21 1024"
+    "  dialog command 21 768"
+    "  init"
     "id 5 5"
     "changed 5 0"
     "id 77 77"
@@ -1790,12 +1817,74 @@ cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
     "OTHERTEXT-END")
   "What clc-tests/win32/othertext.c printed on Windows 11.")
 
+(defparameter *win32-queues-output*
+  '("owners"
+    "own 1 1"
+    "theirs 1 edit 1"
+    "none 0 1400"
+    "sent"
+    "  main's sent 1 on 0, across 0"
+    "to own 2"
+    "  worker's sent 2 on 1, across 1"
+    "to theirs 4"
+    "  worker's asks"
+    "  main's sent 4 on 0, across 1"
+    "and back 8"
+    "  worker's settext on 1"
+    "set 1"
+    "  worker's gettext on 1"
+    "get 3 006e"
+    "  worker's command 5 1024 on 1"
+    "  worker's command 5 768 on 1"
+    "edit 1"
+    "  worker's show 1 on 1"
+    "  worker's paint on 1"
+    "shown 0"
+    "  worker's enable 0 on 1"
+    "enable 0"
+    "  worker's enable 1 on 1"
+    "enable 1"
+    "posted"
+    "  worker's posted 4 on 1, across 0"
+    "theirs: 0 in main's queue"
+    "  main's posted 5 on 0, across 0"
+    "own: 1 in main's queue"
+    "null 1 6"
+    "  thread message 7 on 1"
+    "thread 1"
+    "thread: 0 in main's queue"
+    "self 1 8"
+    "no thread 0 1444"
+    "  worker's posted 9 on 1, across 0"
+    "wait 258"
+    "peek theirs 0"
+    "others"
+    "  worker's timer 11 on 1"
+    "timer: 0 in main's queue"
+    "  worker's paint on 1"
+    "paint: 0 in main's queue"
+    "  worker captures 1"
+    "main's capture 0"
+    "destroy 0 5 1"
+    "quit"
+    "  worker quits 12"
+    "ended 12"
+    "quit: 0 in main's queue"
+    "left 0 0 destroyed 0"
+    "send 0 1400"
+    "post 0 1444"
+    "again 0 0 destroyed 0"
+    "own gone 1 0 destroyed 1"
+    "QUEUES-END")
+  "What clc-tests/win32/queues.c printed on Windows 11.")
+
 (test win32-message-wait
   "MsgWaitForMultipleObjects and its Ex form, GetQueueStatus and WaitMessage (msgwait.c): objects, posted messages,
 timers, WM_QUIT, WM_PAINT, messages already looked at, waits for all, queued functions, errors; every line is the one
 Windows 11 printed.  Then a key, a click and another program's SendMessage each end a wait for their kind.  othertext.c: WM_SETTEXT and WM_GETTEXT sent to
 another program's window and edit control reach their procedures, while SetWindowText and GetWindowText do not; a
-control's ID changes with SetWindowLongPtr: again Windows 11's lines."
+control's ID changes with SetWindowLongPtr; queues.c: a queue for each thread, whose windows' procedures only it runs,
+and which takes them with it when it ends: again Windows 11's lines."
   (let ((output (remove #\Return
                         (boot-split
                          '((in-package "DJOS-CL-USER")
@@ -1817,14 +1906,21 @@ control's ID changes with SetWindowLongPtr: again Windows 11's lines."
                              (djos-system::process-wait p)
                              (format t "~&INPUT-EXIT ~S ~S~%" (djos-system::process/exit-code p) (djos-system::win32-windows)))
                            (format t "~&OTHERTEXT-START~%")
-                           (format t "~&OTHERTEXT-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/othertext.exe" :root "/w"))))
-                         :extra-files (win32-fixture-files '("msgwait" "othertext"))
+                           (format t "~&OTHERTEXT-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/othertext.exe" :root "/w")))
+                           (format t "~&QUEUES-START~%")
+                           (format t "~&QUEUES-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/queues.exe" :root "/w")))
+                           ;; a program that ends with a window open: it is gone once PROCESS-WAIT returns
+                           (format t "~&LEFT-OPEN ~S~%" (loop repeat 20 count (progn (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("leave"))
+                                                                                     (djos-system::win32-windows)))))
+                         :extra-files (win32-fixture-files '("msgwait" "othertext" "queues"))
                          :memory 1024 :timeout 120))))
     (is (search (format nil "~{~A~%~}" *win32-msgwait-output*) output) "msgwait.exe: ~A"
         (subseq output (or (search "MSGWAIT-START" output) (max 0 (- (length output) 3000)))))
     (is (search (format nil "~{~A~%~}" *win32-othertext-output*) output) "othertext.exe: ~A"
         (subseq output (or (search "OTHERTEXT-START" output) (max 0 (- (length output) 3000)))))
-    (dolist (line '("MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
+    (is (search (format nil "~{~A~%~}" *win32-queues-output*) output) "queues.exe: ~A"
+        (subseq output (or (search "QUEUES-START" output) (max 0 (- (length output) 3000)))))
+    (dolist (line '("LEFT-OPEN 0" "MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
                     "INPUT-END" "INPUT-EXIT 0 NIL"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (or (search "MSGWAIT-EXIT" output) (max 0 (- (length output) 3000))))))
     (is (not (search "DJOS lacks" output)) "~A" output)))

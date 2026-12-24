@@ -160,6 +160,8 @@ NIL when PROGRAM is its octets."
 PROCESS.  Its children become orphans, each released by a thread of its own when it ends (D89).  The
 first caller frees the memory without *PROCESS-LOCK*, which every system call takes; others wait for it (D192)."
   (do () ((process-done? process)) (sleep 1/100))
+  ;; a Win32 program's windows are gone before anyone hears of its end (win32-gui.lisp)
+  (when (and (process/win32 process) (fboundp 'w-gui-process-ended)) (funcall 'w-gui-process-ended (process/win32 process)))
   (let ((orphans '()) (first? nil))
     (call-with-mutex
      *process-lock*

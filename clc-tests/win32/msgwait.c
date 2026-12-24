@@ -2,6 +2,7 @@
    that messages already looked at do not until new ones come, and how each kind is reported.  Prints one line for each
    case; DJOS must print what Windows does.  "msgwait input" waits for a key, a click and a message sent by another
    program, which "msgwait send" is; its title says which it waits for next, and the test on DJOS types and clicks then.
+   "msgwait leave" ends with its window open.
 
    cl:   cl /nologo /W4 /O2 /MT msgwait.c /link user32.lib */
 
@@ -72,6 +73,7 @@ int main(int argc, char **argv)
     window = CreateWindowExW(0, L"MsgWait", L"", WS_POPUP, 0, 0, 50, 50, NULL, NULL, instance, NULL);
     event = h[0] = CreateEventW(NULL, FALSE, FALSE, NULL); h[1] = CreateEventW(NULL, TRUE, FALSE, NULL);
     drain(); GetQueueStatus(QS_ALLINPUT);
+    if (argc > 1 && strcmp(argv[1], "leave") == 0) { ShowWindow(window, SW_SHOW); return 0; }
     if (argc > 1) return input();
 
     puts("objects");

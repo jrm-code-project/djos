@@ -11,9 +11,13 @@
 
 ;;; ---- state
 
-(defstruct (w-gui (:conc-name w-gui/) (:predicate w-gui?) (:constructor make-w-gui ()) (:copier nil))
-  "One Windows program's GUI state, including object handles, window classes, message queues, input and timers."
-  (handles (make-hash-table) :read-only t)           ; handle -> object (DCs, bitmaps, menus, accelerators, keys)
+(defstruct (w-gui (:conc-name w-gui/) (:predicate w-gui?) (:constructor make-w-gui (handles thread process)) (:copier nil))
+  "One thread's GUI state: its message queue, input state and timers; its windows name it.  HANDLES is one table for all
+threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, is in the program's first (MAIN)."
+  (handles nil :read-only t)            ; handle -> object (DCs, bitmaps, menus, accelerators, keys)
+  (thread nil)                          ; its W-THREAD
+  (main nil)                            ; the program's first W-GUI, itself for that one
+  (serving 0)                           ; how many messages sent by other threads it is in (InSendMessage)
   (classes '())                         ; W-CLASS
   (posted '())                          ; posted messages, oldest first: (hwnd message wparam lparam)
   (input '())                           ; input messages, oldest first
@@ -24,7 +28,7 @@
   (buttons 0)                           ; the MK_ bits of the buttons down
   (point (cons 0 0))                    ; where the mouse is, on the screen
   (lock (make-mutex :name "win32 input") :read-only t)
-  (idle nil)                            ; true while GetMessageW waits with nothing to do
+  (idle :never)                         ; T while GetMessageW waits with nothing to do; :NEVER before it first looked
   (paints 0)                            ; BeginPaint calls
   (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
   (keys '())                            ; the virtual keys down, as the input events said (D159)
@@ -34,7 +38,7 @@
   (cursor-count 0)
   (stock-cursors (make-hash-table) :read-only t)
   ;; D164: its program, and what other programs asked of it (W-REQUESTs, oldest first)
-  (process nil)
+  (process nil :read-only t)
   (requests '())
   ;; the window procedures given out as handles, oldest first: (address . wide?) (W-PROCEDURE-VALUE)
   (procedures '()))
@@ -147,36 +151,58 @@ controls, sending each WM_DESTROY when TELL?.")
 (defconstant +w-default-bitmap+ #x00800100 "A memory DC's first bitmap (1x1).")
 
 (defun current-w-gui ()
-  "Return the current program's GUI state, creating it on first use."
-  (or (win32/gui *w*)
-      (let ((gui (make-w-gui)))
-        (setf (w-gui/process gui) *w-process*)
-        (setf (win32/gui *w*) gui))))
+  "Return the running thread's GUI state, creating it on first use; the program's first where no thread of its runs."
+  (let ((thread *w-thread*) (main (win32/gui *w*)))
+    (cond ((if thread (w-thread/gui thread) main))
+          ((and main (null (w-gui/thread main)))                  ; made where no thread ran: this one's
+           (setf (w-gui/thread main) thread (w-thread/gui thread) main))
+          (t (let ((gui (make-w-gui (if main (w-gui/handles main) (make-hash-table)) thread *w-process*)))
+               (setf (w-gui/main gui) (or main gui)
+                     (win32/guis *w*) (append (win32/guis *w*) (list gui)))
+               (unless main (setf (win32/gui *w*) gui))
+               (when thread (setf (w-thread/gui thread) gui))
+               gui)))))
+
+(defun main-w-gui ()
+  "The GUI state that holds what the threads of the current program share."
+  (w-gui/main (current-w-gui)))
+
+(defun w-own-gui? (gui)
+  "Whether GUI is of a thread of the current program, in whose memory its messages' addresses are."
+  (eq (w-gui/process gui) *w-process*))
+
+(defun w-elsewhere? (gui)
+  "Whether GUI is of another thread of the current program, which its windows' messages go to."
+  (and (w-own-gui? gui) (not (eq gui (if *w-thread* (w-thread/gui *w-thread*) (win32/gui *w*))))))
 
 (defun w-gui-ended? (gui)
-  "Whether the program whose GUI state GUI is has ended (D164)."
-  (let ((process (w-gui/process gui)))
-    (or (null process) (process/exit-code process) (process/signal process))))
+  "Whether the program or the thread whose GUI state GUI is has ended (D164)."
+  (let ((process (w-gui/process gui)) (thread (w-gui/thread gui)))
+    (or (null process) (process/exit-code process) (process/signal process)
+        (and thread (w-thread/exit-code thread) t))))
 
 (defun w-serve-requests (gui)
-  "Do what other programs asked of GUI, the current program's (W-ASK), oldest first: only on its Lisp thread inside
+  "Do what other threads asked of GUI, the running thread's (W-ASK), oldest first: only on its Lisp thread inside
 one of its calls, where ring 3 may be called; whether there was anything (D164)."
   (when *w-invokes*
     (let next ((any? nil))
       (let ((request (call-with-mutex (w-gui/lock gui) (lambda () (pop (w-gui/requests gui))))))
         (if (null request)
             any?
-            (progn (setf (w-request/result request) (handler-case (funcall (w-request/function request)) (error () 0))
+            (progn (incf (w-gui/serving gui))
+                   (setf (w-request/result request)
+                         (unwind-protect (handler-case (funcall (w-request/function request)) (error () 0))
+                           (decf (w-gui/serving gui)))
                          (w-request/done request) t)
                    (next t)))))))
 
 (defun w-ask (gui function &key (wait? t))
-  "Have the program whose GUI state is GUI call FUNCTION on its Lisp thread, where its message loop or any other
+  "Have the thread whose GUI state is GUI, of any program, call FUNCTION on its Lisp thread, where its message loop or any other
 wait of its serves it (W-SERVE-REQUESTS), as Windows delivers a message sent to another thread's window (D164);
-With WAIT?, its result (0 when that program ends first), the current program serving what others ask of it
-meanwhile, so that two programs asking each other at once both go on, and for the current program's own GUI the
-call made now; without, NIL at once, the call queued even for the current program (as SendNotifyMessage's)."
-  (let ((mine (and *w* (win32/gui *w*))))
+With WAIT?, its result (0 when that thread ends first), the running thread serving what others ask of it
+meanwhile, so that two threads asking each other at once both go on, and for the running thread's own GUI the
+call made now; without, NIL at once, the call queued even for the running thread (as SendNotifyMessage's)."
+  (let ((mine (and *w* (if *w-thread* (w-thread/gui *w-thread*) (win32/gui *w*)))))
     (if (and wait? (eq gui mine))
         (funcall function)
         (let ((request (make-w-request function)))
@@ -518,13 +544,28 @@ pair NIL to keep it; send WM_MOVE and WM_SIZE and draw again."
           (when (w-window/visible child) (w-invalidate child nil erase)))))))
 
 (defun w-gui-process-ended (w)
-  "Called when a program's Lisp thread ends: its windows go."
-  (let ((gui (win32/gui w)))
-    (when (and gui (find gui *w-windows* :key #'w-window/gui))
-      (let ((gone (remove gui *w-windows* :key #'w-window/gui :test-not #'eq)))
-        (call-with-mutex *w-windows-lock*
-                         (lambda () (setq *w-windows* (remove gui *w-windows* :key #'w-window/gui))))
-        (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil))))
+  "Called when a program has ended, by its Lisp threads and by whoever waits for it: its windows go."
+  (let ((main (win32/gui w)))
+    (when main (w-windows-ended (lambda (window) (eq (w-gui/main (w-window/gui window)) main))))))
+
+(defun w-gui-thread-ended (thread)
+  "THREAD of the current program ends: its windows go, without a word to their procedures, as on Windows."
+  (let ((gui (w-thread/gui thread)))
+    (when gui
+      (setf (win32/guis *w*) (remove gui (win32/guis *w*)))
+      (w-windows-ended (lambda (window) (eq (w-window/gui window) gui))))))
+
+(defun w-windows-ended (test)
+  "Forget the windows of which TEST is true, whose thread is no more, and those inside them."
+  (let ((gone '()))
+    (call-with-mutex *w-windows-lock*
+      (lambda ()
+        (setq gone (remove-if-not (lambda (window)
+                                    (do ((w window (w-window/parent w))) ((null w) nil) (when (funcall test w) (return t))))
+                                  *w-windows*)
+              *w-windows* (remove-if (lambda (window) (member window gone)) *w-windows*))))
+    (when gone
+      (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil)))
       (w-recompose))))
 
 ;;; ---- drawing surfaces
@@ -895,7 +936,7 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
          (name-arg (u64 b 64))
          (name (if (< name-arg #x10000) (format nil "#~D" name-arg) (string-upcase (w-window-text name-arg wide?))))
          (menu-arg (u64 b 56))
-         (gui (current-w-gui))
+         (gui (main-w-gui))
          (atom (+ #xC000 (length (w-gui/classes gui))))
          (menu (cond ((= menu-arg 0) nil) ((< menu-arg #x10000) menu-arg)
                      (t (string-upcase (w-window-text menu-arg wide?)))))
@@ -905,7 +946,7 @@ program and return the assigned class atom.  Without WIDE? the structure is the 
 
 (defun w-find-class (argument &optional (wide? t))
   "Find a registered window class by atom or by the case-insensitive name, wide or narrow, at ARGUMENT."
-  (let ((classes (w-gui/classes (current-w-gui))))
+  (let ((classes (w-gui/classes (main-w-gui))))
     (if (< argument #x10000)
         (find argument classes :key #'w-class/atom)
         (find (string-upcase (w-window-text argument wide?)) classes :key #'w-class/name :test #'string=))))
@@ -917,8 +958,10 @@ Windows, a question mark for others."
 
 (defun w-send (window message wparam lparam &optional (wide? t))
   "Calls WINDOW's procedure (from the program's Lisp thread): the program's, or a dialog's Lisp one (D155), with the
-message's text, wide or without WIDE? narrow, as that one takes it (W-CALL-PROCEDURE).  After
-WM_PAINT, its child controls are drawn (D156)."
+message's text, wide or without WIDE? narrow, as that one takes it (W-CALL-PROCEDURE); on the thread that made
+WINDOW, waiting for it, when that is another of the program's.  After WM_PAINT, its child controls are drawn (D156)."
+  (when (w-elsewhere? (w-window/gui window))
+    (return-from w-send (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam wide?)))))
   (let* ((procedure (w-window/procedure window))
          (result (w-call-procedure (if (functionp procedure)
                                        (lambda (message wparam lparam) (funcall procedure window message wparam lparam))
@@ -1092,7 +1135,7 @@ visible."
       (setf (w-gui/timers gui) (remove (w-window/handle window) (w-gui/timers gui) :key #'first))
       (when (eql (w-gui/capture gui) (w-window/handle window)) (setf (w-gui/capture gui) 0))
       ;; the program's last window gone, the pointer is the arrow again (D161)
-      (unless (or (null *w-screen*) (find gui *w-windows* :key #'w-window/gui))
+      (unless (or (null *w-screen*) (find (w-gui/main gui) *w-windows* :key (lambda (w) (w-gui/main (w-window/gui w)))))
         (set-canvas-cursor-image *w-screen* nil)
         (set-canvas-drag *w-screen* 0 0 nil)))
     (when (w-shown? window) (w-recompose))))
@@ -1111,11 +1154,14 @@ visible."
     (setf (w-window/invalid window) nil (w-window/erase window) nil)))
 
 (defun w-show-window ()
-  "Show or hide the requested window and return one if it was previously visible, zero otherwise."
-  (let ((window (lookup-w-window (%w-arg 0))))
+  "Show or hide the requested window, which hears WM_SHOWWINDOW when that is a change, and return one if it was
+previously visible, zero otherwise."
+  (let ((window (lookup-w-window (%w-arg 0))) (show? (/= (w-int 1) 0)))
     (if window
         (prog1 (if (w-window/visible window) 1 0)
-          (w-show window (/= (w-int 1) 0)))
+          (when (and (w-own-gui? (w-window/gui window)) (not (eq show? (and (w-window/visible window) t))))
+            (w-send window #x18 (if show? 1 0) 0))
+          (w-show window show?))
         0)))
 
 (defun w-update-window ()
@@ -1211,16 +1257,20 @@ index."
             (progn (w-put-rect (%w-arg 0) (list 0 0 0 0)) 0))))))
 
 (defun w-set-capture ()
-  "Give the requested window mouse capture and return this program's previous capture handle."
-  (let ((gui (current-w-gui))) (prog1 (w-gui/capture gui) (setf (w-gui/capture gui) (%w-arg 0)))))
+  "Give the requested window mouse capture and return this thread's previous capture handle; 0 for another thread's
+window, which gets none."
+  (let ((gui (current-w-gui)))
+    (if (eq (or (w-handle-gui (%w-arg 0)) gui) gui)
+        (prog1 (w-gui/capture gui) (setf (w-gui/capture gui) (%w-arg 0)))
+        0)))
 (defun w-release-capture ()
-  "Clear mouse capture for the current program and return one."
+  "Clear mouse capture for the running thread and return one."
   (setf (w-gui/capture (current-w-gui)) 0) 1)
 
 (defun w-set-timer ()
   "Install or replace a repeating timer with a minimum interval of 10 ms and return its ID."
   ;; SetTimer (window, id, milliseconds, procedure)
-  (let* ((gui (current-w-gui)) (window (%w-arg 0)) (id (if (= (%w-arg 0) 0) (w-new-handle :timer) (%w-arg 1)))
+  (let* ((window (%w-arg 0)) (gui (or (w-handle-gui window) (current-w-gui))) (id (if (= (%w-arg 0) 0) (w-new-handle :timer) (%w-arg 1)))
          (ms (max 10 (w-uint 2))))
     (setf (w-gui/timers gui)
           (append (remove-if (lambda (timer) (and (eql (first timer) window) (eql (second timer) id))) (w-gui/timers gui))
@@ -1302,7 +1352,7 @@ only where it shows inside its parent's client area."
            *w-windows*))
 
 (defun w-queued (gui)
-  "What waits for GUI's program, as (QS_ bits . item) each: requests of other programs, input, posted messages,
+  "What waits for GUI's thread, as (QS_ bits . item) each: requests of other threads, input, posted messages,
 WM_QUIT, windows to paint and timers due.  An item is EQL to itself as long as it is the same one: a window's is its
 region, which W-INVALIDATE makes anew, and a timer's the time it was due.  Call it holding GUI's lock."
   (let ((now (get-internal-real-time)))
@@ -1325,15 +1375,15 @@ region, which W-INVALIDATE makes anew, and a timer's the time it was due.  Call 
                   when (>= now (fifth timer)) collect (cons #x10 (fifth timer))))))
 
 (defun w-look (gui &optional (mask -1))
-  "The program looks at its queue: what waits there now, of the kinds in MASK, is no longer new to
-MsgWaitForMultipleObjects and GetQueueStatus.  Another program's request stays new until it is served.  Call it
+  "The thread looks at its queue: what waits there now, of the kinds in MASK, is no longer new to
+MsgWaitForMultipleObjects and GetQueueStatus.  Another thread's request stays new until it is served.  Call it
 holding GUI's lock, before taking a message, so that one that comes later is new."
   (setf (w-gui/seen gui)
         (loop for (bits . item) in (w-queued gui)
               when (and (/= bits #x40) (or (logtest bits mask) (member item (w-gui/seen gui)))) collect item)))
 
 (defun w-queue-bits (gui &optional look)
-  "The QS_ bits of everything that waits for GUI's program, and of what is new since it last looked.  With LOOK, a mask,
+  "The QS_ bits of everything that waits for GUI's thread, and of what is new since it last looked.  With LOOK, a mask,
 it looks at those kinds now (W-LOOK), in one step, so that no message in between is missed."
   (call-with-mutex (w-gui/lock gui)
     (lambda ()
@@ -1387,8 +1437,8 @@ WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
     (put-u64 b 16 (ldb (byte 64 0) (if (or wide? (/= (second m) #x102)) (third m) (w-narrow-char (third m)))))
     (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
     (put-u32 b 32 (w-tick))
-    (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point gui))))
-    (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point gui))))
+    (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point (w-gui/main gui)))))
+    (put-u32 b 40 (ldb (byte 32 0) (cdr (w-gui/point (w-gui/main gui)))))
     (w-write address b)))
 
 (defun w-get-message (&optional (wide? t))
@@ -1811,7 +1861,7 @@ during a drag (*W-DRAGGING*, D164)."
                   (t (let ((w (find-if (lambda (w) (/= (w-gui/capture (w-window/gui w)) 0)) *w-windows*)))
                        (and w (w-window/gui w)))))))
     (when gui
-      (setf (w-gui/point gui) (cons x y))
+      (setf (w-gui/point (w-gui/main gui)) (cons x y))
       (let* ((bit (case button (:left 1) (:right 2) (:middle #x10) (t 0)))
              (buttons (if down (logior (w-gui/buttons gui) bit) (logand (w-gui/buttons gui) (lognot bit))))
              (message (case button
@@ -1826,12 +1876,16 @@ during a drag (*W-DRAGGING*, D164)."
   (win32-mouse x y :button button :down t)
   (win32-mouse x y :button button :down nil))
 
+(defun w-process-window (process)
+  "PROCESS's topmost window, whichever of its threads made it, or NIL."
+  (find process *w-windows* :key (lambda (w) (w-gui/process (w-window/gui w)))))
+
 (defun win32-key (vk &key (process nil) (alt nil) (shift nil) (control nil))
   "Presses and lets go the virtual key VK in PROCESS's topmost window (by default the topmost window's); with
 ALT, Alt is held meanwhile (WM_SYSKEYDOWN), which is how a dialog's mnemonics are typed; with SHIFT, Shift goes
 down before and up after (D159), and with CONTROL, Ctrl (D163)."
   (let ((window (if process
-                    (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
+                    (w-process-window process)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
       (let ((gui (w-window/gui window)))
@@ -1862,12 +1916,15 @@ on the screen."
 
 (defun win32-wait-idle (process &key (timeout 30))
   "Waits until PROCESS waits for input with nothing to do, or has ended; true unless TIMEOUT seconds
-passed first."
+passed first.  Of its threads those with windows count, or all when none has, but not one that never looked for input
+while another did."
   (let ((end (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
     (loop
-      (let ((gui (and (process/win32 process) (win32/gui (process/win32 process)))))
+      (let* ((all (and (process/win32 process) (win32/guis (process/win32 process))))
+             (guis (or (remove-if-not (lambda (gui) (find gui *w-windows* :key #'w-window/gui)) all) all)))
         (when (or (process/exit-code process) (process/signal process)
-                  (and gui (w-gui/idle gui) (null (w-gui/input gui))))
+                  (and (some (lambda (gui) (eq (w-gui/idle gui) t)) guis)
+                       (every (lambda (gui) (and (w-gui/idle gui) (null (w-gui/input gui)))) guis)))
           (return t)))
       (when (> (get-internal-real-time) end) (return nil))
       (sleep 1/50))))

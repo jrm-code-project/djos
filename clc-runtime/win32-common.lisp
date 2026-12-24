@@ -509,7 +509,7 @@ characters Enter, Escape and Tab do nothing more; its answer, or NIL for the EDI
 ;;; ---- D160: control timers, KillTimer
 (defun w-control-set-timer (control id milliseconds)
   "Start (or restart) CONTROL's timer ID: WM_TIMER to it every MILLISECONDS."
-  (let ((gui (current-w-gui)) (handle (w-control/handle control)))
+  (let* ((handle (w-control/handle control)) (gui (or (w-handle-gui handle) (current-w-gui))))
     (setf (w-gui/timers gui)
           (append (remove-if (lambda (timer) (and (eql (first timer) handle) (eql (second timer) id))) (w-gui/timers gui))
                   (list (list handle id milliseconds 0
@@ -517,13 +517,13 @@ characters Enter, Escape and Tab do nothing more; its answer, or NIL for the EDI
 
 (defun w-control-kill-timer (control id)
   "Stop CONTROL's timer ID (NIL: all of them)."
-  (let ((gui (current-w-gui)) (handle (w-control/handle control)))
+  (let* ((handle (w-control/handle control)) (gui (or (w-handle-gui handle) (current-w-gui))))
     (setf (w-gui/timers gui)
           (remove-if (lambda (timer) (and (eql (first timer) handle) (or (null id) (eql (second timer) id)))) (w-gui/timers gui)))))
 
 (define-win32 w-kill-timer ("user32.dll" "KillTimer") (hwnd id)
   "Stop the timer ID of HWND (or the timer SetTimer gave ID for 0); whether there was one."
-  (let* ((gui (current-w-gui)) (old (w-gui/timers gui)))
+  (let* ((gui (or (w-handle-gui hwnd) (current-w-gui))) (old (w-gui/timers gui)))
     (setf (w-gui/timers gui) (remove-if (lambda (timer) (and (eql (first timer) hwnd) (eql (second timer) id))) old))
     (if (= (length old) (length (w-gui/timers gui))) 0 1)))
 

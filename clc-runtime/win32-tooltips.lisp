@@ -258,7 +258,7 @@ tool or a button goes down.  A tracking tip stays."
         (#x41C (w-tips-cancel control) (w-tip-hide control t) 0)                       ; POP
         (#x41D 0)                                                                      ; UPDATE
         (#x422 (let ((tool (or (first (w-tips/pending tips)) (first (w-tips/tools tips)))) ; POPUP: at once
-                     (point (w-gui/point (current-w-gui))))
+                     (point (w-gui/point (main-w-gui))))
                  (w-tips-cancel control)
                  (when tool (w-tip-show control tool (car point) (+ (cdr point) 20)))
                  0))

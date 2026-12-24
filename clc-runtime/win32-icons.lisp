@@ -485,7 +485,7 @@ polls)."
 
 (define-win32 w-get-cursor-pos ("user32.dll" "GetCursorPos" "GetPhysicalCursorPos") (point)
   "Where the mouse is on the screen, as a POINT at POINT."
-  (let ((at (w-gui/point (current-w-gui))))
+  (let ((at (w-gui/point (main-w-gui))))
     (w-put-u32 point (ldb (byte 32 0) (car at))) (w-put-u32 (+ point 4) (ldb (byte 32 0) (cdr at)))
     1))
 
@@ -505,8 +505,8 @@ polls)."
   (let ((gui (current-w-gui)))
     (w-put-u32 (+ info 4) (if (minusp (w-gui/cursor-count gui)) 0 1))
     (w-put-u64 (+ info 8) (w-gui/cursor gui))
-    (w-put-u32 (+ info 16) (ldb (byte 32 0) (car (w-gui/point gui))))
-    (w-put-u32 (+ info 20) (ldb (byte 32 0) (cdr (w-gui/point gui))))
+    (w-put-u32 (+ info 16) (ldb (byte 32 0) (car (w-gui/point (w-gui/main gui)))))
+    (w-put-u32 (+ info 20) (ldb (byte 32 0) (cdr (w-gui/point (w-gui/main gui)))))
     1))
 
 (define-win32 w-copy-icon ("user32.dll" "CopyIcon" "CopyCursor") (icon)

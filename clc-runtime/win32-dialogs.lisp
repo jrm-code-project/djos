@@ -82,6 +82,10 @@ result.  An ordinary window with child controls has one too, not REAL? (D156): i
 (defun w-control-of (handle)
   "The control whose handle is HANDLE, or NIL."
   (gethash handle *w-controls*))
+(defun w-handle-gui (handle)
+  "The GUI state of the thread that made the window or control HANDLE, or NIL for no such one."
+  (let* ((control (w-control-of handle)) (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window handle))))
+    (and window (w-window/gui window))))
 
 (defun w-dialog-control (dialog id)
   "DIALOG's control with ID (compared in 16 bits, as Windows does for IDs like IDC_STATIC), or NIL."
@@ -456,6 +460,7 @@ controls' procedures take and their notifications have narrow text."
           (declare (ignore class))
           (w-make-window (w-template-window-class item) (or item-title "") item-style (* 2 ix) (* 2 iy) (* 2 icx) (* 2 icy)
                          handle id 0 0)))
+      (dolist (c (w-dialog/controls dialog)) (w-edit-made dialog c))
       ;; WM_INITDIALOG; the focus then goes to the first control that takes it, unless SetFocus placed it
       (let ((first (first (w-tab-stops dialog))))
         (w-dialog-call dialog #x110 (if first (w-control/handle first) 0) param)
@@ -468,7 +473,7 @@ controls' procedures take and their notifications have narrow text."
 control DJOS draws), else NIL."
   (let ((class (seventh item)))
     (and (stringp class) (eq (w-control-kind class (first item)) :other)
-         (find class (w-gui/classes (current-w-gui)) :key #'w-class/name :test #'string-equal))))
+         (find class (w-gui/classes (main-w-gui)) :key #'w-class/name :test #'string-equal))))
 
 (defun w-setup-control (control)
   "Set up the new CONTROL from its style: WS_VISIBLE, WS_DISABLED, ES_READONLY, a simple combo box's list; CONTROL."
@@ -614,9 +619,11 @@ as a dialog does, the dialog manager first (Tab, Enter, Escape, mnemonics), and 
 
 (define-win32 w-destroy-window ("user32.dll" :callback "DestroyWindow") (hwnd)
   "Destroy the window HWND, or the child control HWND: WM_DESTROY, then gone; a window's controls go with it.  The
-clipboard's owner renders what it left for delayed rendering first (WM_RENDERALLFORMATS, D164)."
+clipboard's owner renders what it left for delayed rendering first (WM_RENDERALLFORMATS, D164).  Only the thread that
+made it may: 0 with error 5 for another's."
   (let ((window (lookup-w-window hwnd)) (dialog (w-dialog-of hwnd)) (control (w-control-of hwnd)))
-    (cond (control (w-destroy-control control) 1)
+    (cond ((and (or window control) (not (eq (w-handle-gui hwnd) (current-w-gui)))) (w-fail 5 0))
+          (control (w-destroy-control control) 1)
           ((null window) (w-fail 1400 0))
           (t (w-clipboard-owner-going window) (w-destroy window) (when dialog (w-forget-dialog dialog)) 1))))
 
@@ -768,7 +775,7 @@ control or the item is not in sight."
 (defun win32-type (text &key (process nil))
   "Type TEXT into the topmost window of PROCESS (by default the topmost window): a WM_CHAR for each character."
   (let ((window (if process
-                    (find (win32/gui (process/win32 process)) *w-windows* :key #'w-window/gui)
+                    (w-process-window process)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
       (loop for c across text do (w-post-input (w-window/gui window) (list :char (char-code c))))

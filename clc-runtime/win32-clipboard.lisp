@@ -192,7 +192,7 @@ clipboard open or not).  Not holding the clipboard's lock; from a Win32 function
   "Whether the current program is rendering FORMAT for another (WM_RENDERFORMAT): it may put it without having the
 clipboard open."
   (let ((rendering (w-clipboard/rendering *w-clipboard*)))
-    (and rendering (eq (car rendering) (win32/gui *w*)) (= (cdr rendering) format))))
+    (and rendering (w-own-gui? (car rendering)) (= (cdr rendering) format))))
 
 (defun w-clipboard-destroy-notice ()
   "Tell the clipboard's owner window, when it is still there, that its data goes: WM_DESTROYCLIPBOARD, sent to it in
@@ -211,8 +211,9 @@ whichever program (D164).  Before emptying the clipboard, not holding its lock."
         (setf (w-clipboard/formats *w-clipboard*) (remove :delayed (w-clipboard/formats *w-clipboard*) :key #'cdr))))))
 
 (defun w-process-gui (process)
-  "The GUI state of the Win32 PROCESS, or NIL (D165)."
-  (let ((w (and process (process/win32 process)))) (and w (win32/gui w))))
+  "The GUI state of the first thread with windows of the Win32 PROCESS, else of its first, or NIL (D165)."
+  (let ((guis (and process (process/win32 process) (win32/guis (process/win32 process)))))
+    (or (find-if (lambda (gui) (find gui *w-windows* :key #'w-window/gui)) guis) (first guis))))
 
 (defun w-clipboard-release-object ()
   "Let go of the IDataObject OleSetClipboard put on the clipboard (Release: now when it is the current program's,

@@ -130,8 +130,10 @@ not one of theirs."
             (unless (and (string= new "") (logtest (w-control/style control) 4))
               (w-edit-tell (w-control/dialog control) control)))
      0)
-    (#xB0 (let ((n (length (w-control/text control))))                           ; EM_GETSEL
-            (logior (if (w-edit-all? control) 0 n) (ash n 16))))
+    (#xB0 (let* ((n (length (w-control/text control))) (start (if (w-edit-all? control) 0 n))) ; EM_GETSEL
+            (unless (= wparam 0) (w-put-u32 wparam start))
+            (unless (= lparam 0) (w-put-u32 lparam n))
+            (logior (ldb (byte 16 0) start) (ash (ldb (byte 16 0) n) 16))))
     (#xB1 (let ((start (w-s32 (ldb (byte 32 0) wparam))) (end (w-s32 (ldb (byte 32 0) lparam)))) ; EM_SETSEL: all of it, or none
             (setf (w-control/selection control)
                   (if (and (zerop start) (or (< end 0) (>= end (length (w-control/text control)))) (plusp (length (w-control/text control))))
@@ -192,8 +194,8 @@ enabling; its result."
           (t 0))))
 
 (defun w-mine? (window)
-  "Whether WINDOW is the current program's, whose procedures may be called here with addresses of its memory."
-  (eq (w-window/gui window) (current-w-gui)))
+  "Whether WINDOW is the current program's, whose messages may have addresses of its memory; W-SEND finds its thread."
+  (w-own-gui? (w-window/gui window)))
 
 (defun w-send-control-text (control message wparam lparam wide?)
   "Do for SetWindowText, GetWindowText and their like the text message MESSAGE (WM_SETTEXT, WM_GETTEXT or its length):
@@ -269,14 +271,57 @@ edit's name) without its procedure; the result."
   "Send MESSAGE to the dialog's control ID; its result."
   (let ((control (w-dialog-item hwnd id))) (if control (w-send-any (w-control/handle control) message wparam lparam wide?) 0)))
 
-(defparameter +w-pointer-messages+ '(#xB0 #xB2 #xB3 #xB4 #xC4 #xCB #x152 #x191 #x192 #x198)
-  "Messages to controls with addresses in them other than a text's: EM_GETSEL, EM_GETRECT, EM_SETRECT(NP), EM_GETLINE,
-EM_SETTABSTOPS, CB_GETDROPPEDCONTROLRECT, LB_GETSELITEMS, LB_SETTABSTOPS, LB_GETITEMRECT.")
+(defun w-carried-memory (message wparam lparam wide?)
+  "The memory other than a text (+W-TEXT-MESSAGES+) that MESSAGE's addresses name, carried with it to another program:
+(parameter bytes back?) each, PARAMETER 0 for WPARAM or 1 for LPARAM, BACK? when the window writes there."
+  (case message
+    (#xB0 '((0 4 t) (1 4 t)))                                                      ; EM_GETSEL
+    ((#xB2 #x152 #x198) '((1 16 t)))                                               ; EM_GETRECT, CB_GETDROPPEDCONTROLRECT, LB_GETITEMRECT
+    ((#xB3 #xB4) '((1 16 nil)))                                                    ; EM_SETRECT(NP)
+    (#xC4 (and (/= lparam 0) (list (list 1 (max 2 (* (if wide? 2 1) (logand (w-u32 lparam) #xFFFF))) t))))    ; EM_GETLINE: its room at the start
+    ((#xCB #x192) (list (list 1 (* 4 (ldb (byte 16 0) wparam)) nil)))              ; EM_SETTABSTOPS, LB_SETTABSTOPS
+    (#x191 (list (list 1 (* 4 (ldb (byte 32 0) wparam)) t)))))                     ; LB_GETSELITEMS
+
+(defun w-send-with-memory (gui send message wparam lparam memory)
+  "W-SEND-CARRIED for a message with the MEMORY of W-CARRIED-MEMORY."
+  (let* ((parameters (list wparam lparam))
+         (memory (remove-if (lambda (m) (or (= (nth (first m) parameters) 0) (= (second m) 0))) memory))
+         (octets (mapcar (lambda (m) (w-read (nth (first m) parameters) (second m))) memory))
+         (answer (w-ask gui (lambda ()
+                              (let ((there (copy-list parameters)) (blocks '()))
+                                (unwind-protect
+                                     (progn
+                                       (loop for (k bytes) in memory for data in octets
+                                             do (let ((block (w-allocate bytes)))
+                                                  (push block blocks)
+                                                  (w-write block data)
+                                                  (setf (nth k there) block)))
+                                       (let ((result (funcall send message (first there) (second there))))
+                                         (cons result (loop for (k bytes) in memory collect (w-read (nth k there) bytes)))))
+                                  (mapc #'w-free blocks)))))))
+    (cond ((atom answer) answer)
+          (t (loop for (k nil back?) in memory for data in (cdr answer)
+                   when back? do (w-write (nth k parameters) data))
+             (car answer)))))
+
+(defun w-send-copydata (gui send wparam lparam)
+  "W-SEND-CARRIED for WM_COPYDATA: the COPYDATASTRUCT at LPARAM and the bytes it names are copied to the other program."
+  (let* ((kind (w-u64 lparam)) (bytes (w-u32 (+ lparam 8))) (from (w-u64 (+ lparam 16)))
+         (data (and (/= from 0) (> bytes 0) (w-read from bytes))))
+    (w-ask gui (lambda ()
+                 (let ((there (w-allocate 24 t)) (copy (if data (w-allocate bytes) 0)))
+                   (unwind-protect
+                        (progn (when data (w-write copy data))
+                               (w-put-u64 there kind) (w-put-u32 (+ there 8) bytes) (w-put-u64 (+ there 16) copy)
+                               (funcall send #x4A wparam there))
+                     (when data (w-free copy))
+                     (w-free there)))))))
 
 (defun w-send-carried (gui send message wparam lparam wide?)
   "Call SEND with MESSAGE, WPARAM and LPARAM on the Lisp thread of GUI's program, another one (W-ASK); its result.  A
-text (+W-TEXT-MESSAGES+) is carried between the two programs' memories: SEND gets the address of a copy of its own."
-  (let* ((kind (cdr (assoc message +w-text-messages+)))
+text (+W-TEXT-MESSAGES+) or other memory (W-CARRIED-MEMORY) is carried between the two programs' memories: SEND gets
+the address of a copy of its own."
+  (let* ((kind (cdr (assoc message +w-text-messages+))) (memory (w-carried-memory message wparam lparam wide?))
          (kind (if (or (null kind) (consp kind) (< lparam #x10000)) nil kind)))
     (flet ((fetch (size)
              ;; there: the result and the text the message writes into a buffer of SIZE characters
@@ -285,7 +330,9 @@ text (+W-TEXT-MESSAGES+) is carried between the two programs' memories: SEND get
                  (w-free block))))
            (count-of (value) (w-s32 (ldb (byte 32 0) value))))
       (case kind
-        ((nil) (w-ask gui (lambda () (funcall send message wparam lparam))))
+        ((nil) (cond ((and (= message #x4A) (/= lparam 0)) (w-send-copydata gui send wparam lparam)) ; WM_COPYDATA
+                     (memory (w-send-with-memory gui send message wparam lparam memory))
+                     (t (w-ask gui (lambda () (funcall send message wparam lparam))))))
         (:in (let ((text (w-window-text lparam wide?)))
                (w-ask gui (lambda ()
                             (let ((block (w-new-window-text text wide?)))
@@ -304,17 +351,16 @@ text (+W-TEXT-MESSAGES+) is carried between the two programs' memories: SEND get
 
 (defun w-send-any (hwnd message wparam lparam wide?)
   "Send MESSAGE, its text wide or narrow, to a control, a dialog or another window, this program's or another's (D164);
-its result, 0 for no such window.  Another program's control answers a message with other addresses in it, or one of its
-class's own (from WM_USER) while it has no subclass, here, where the addresses are the caller's."
+its result, 0 for no such window.  Another program's control answers a message of its class's own (from WM_USER) while
+it has no subclass here, where any addresses in it are the caller's."
   (let* ((control (w-control-of hwnd)) (window (if control (w-dialog/window (w-control/dialog control)) (lookup-w-window hwnd))))
     (flet ((send (message wparam lparam)
              (if control
                  (w-send-control control message wparam lparam wide?)
                  (w-send window message wparam lparam wide?))))
-      (cond ((null window) 0)
+      (cond ((null window) (w-fail 1400 0))
             ((w-mine? window) (send message wparam lparam))
-            ((and control (or (member message +w-pointer-messages+)
-                              (and (>= message #x400) (null (w-control/procedure control)))))
+            ((and control (>= message #x400) (null (w-control/procedure control)))
              (w-control-default control message wparam lparam wide?))
             (t (w-send-carried (w-window/gui window) #'send message wparam lparam wide?))))))
 
@@ -334,10 +380,10 @@ but another program's has its title read or set directly, without its procedure,
 
 (define-win32-both w-post-message ("user32.dll" ("PostMessageA") ("PostMessageW")) (hwnd (message :uint) wparam lparam)
   "Queue MESSAGE for the window or control HWND to come from GetMessage after the input before it (D160), in the
-program the window is (D164: another program's too); 0 with error 1400 for no such window.  NULL posts it to the
-thread, as PostThreadMessage does."
+thread that made it (D164: another program's too); 0 with error 1400 for no such window.  NULL posts it to the
+running thread, as PostThreadMessage does."
   (let* ((control (w-control-of hwnd)) (window (lookup-w-window hwnd))
-         (gui (if window (w-window/gui window) (current-w-gui))))
+         (gui (or (w-handle-gui hwnd) (current-w-gui))))
     (if (or control window (= hwnd 0))
         (progn (call-with-mutex (w-gui/lock gui)
                  (lambda () (setf (w-gui/posted gui) (append (w-gui/posted gui) (list (list hwnd message wparam lparam))))))
@@ -363,7 +409,38 @@ thread, as PostThreadMessage does."
   "The length of a window's title or a control's text, asked of it by WM_GETTEXTLENGTH."
   (w-send-text hwnd #xE 0 0 wide?))
 
-(define-win32 w-enable-window ("user32.dll" "EnableWindow") (hwnd (enable :int))
+(define-win32 w-post-thread-message ("user32.dll" "PostThreadMessageA" "PostThreadMessageW") ((id :uint) (message :uint) wparam lparam)
+  "Queue MESSAGE, of no window, for the thread ID of any program; 0 with error 1444 when there is none or it has no
+queue yet: it has one from its first USER32 call that needs it."
+  (let* ((thread (loop for entry in *processes* for thread = (process-task/win32 (cdr entry))
+                       when (and (w-thread? thread) (= (w-thread/id thread) id) (null (w-thread/exit-code thread))) return thread))
+         (gui (and thread (if (eq thread *w-thread*) (current-w-gui) (w-thread/gui thread)))))
+    (cond ((null gui) (w-fail 1444 0))
+          (t (call-with-mutex (w-gui/lock gui)
+               (lambda () (setf (w-gui/posted gui) (append (w-gui/posted gui) (list (list 0 message wparam lparam))))))
+             1))))
+
+(define-win32 w-window-thread ("user32.dll" "GetWindowThreadProcessId") (hwnd process-address)
+  "The id of the thread that made the window or control HWND, its program's id at PROCESS-ADDRESS unless that is zero."
+  (let* ((gui (w-handle-gui hwnd)) (thread (and gui (w-gui/thread gui))))
+    (cond ((null gui) (w-fail 1400 0))
+          (t (unless (= process-address 0) (w-put-u32 process-address (process/pid (w-gui/process gui))))
+             (if thread (w-thread/id thread) (process/pid (w-gui/process gui)))))))
+
+(define-win32 w-get-capture ("user32.dll" "GetCapture") ()
+  "The running thread's window that has the mouse capture, or 0."
+  (w-gui/capture (current-w-gui)))
+
+(define-win32 w-set-rect ("user32.dll" "SetRect") (rect (left :int) (top :int) (right :int) (bottom :int))
+  "Fill the RECT."
+  (loop for value in (list left top right bottom) for at from rect by 4 do (w-put-u32 at value))
+  1)
+
+(define-win32 w-in-send-message ("user32.dll" "InSendMessage") ()
+  "Whether the running thread does a message another thread sent."
+  (if (> (w-gui/serving (current-w-gui)) 0) 1 0))
+
+(define-win32 w-enable-window ("user32.dll" :callback "EnableWindow") (hwnd (enable :int))
   "Enable or disable a control or a window (a disabled window takes no input and its caption is gray); whether
 it was disabled."
   (let ((control (w-control-of hwnd)) (window (lookup-w-window hwnd)))
@@ -373,7 +450,8 @@ it was disabled."
           (window (prog1 (if (w-window/enabled window) 0 1)
                     (unless (eq (w-window/enabled window) (/= enable 0))
                       (setf (w-window/enabled window) (/= enable 0))
-                      (when (w-window/visible window) (w-recompose)))))
+                      (when (w-window/visible window) (w-recompose))
+                      (when (w-mine? window) (w-send window #xA (if (= enable 0) 0 1) 0)))))  ; WM_ENABLE
           (t (w-fail 1400 0)))))
 
 (define-win32 w-is-window-enabled ("user32.dll" "IsWindowEnabled") (hwnd)
@@ -649,7 +727,7 @@ any) whose title is TITLE (0 for any), both compared without case; 0 with error 
   "Forget this program's window class CLASS (a name or an atom): 1; 0 with error 1411 when there is no such class,
 1412 while a window of it remains."
   (declare (ignore instance))
-  (let ((gui (current-w-gui)) (found (w-find-class class wide?)))
+  (let ((gui (main-w-gui)) (found (w-find-class class wide?)))
     (cond ((null found) (w-fail 1411 0))
           ((find found *w-windows* :key #'w-window/class) (w-fail 1412 0))
           (t (setf (w-gui/classes gui) (remove found (w-gui/classes gui))) 1))))

@@ -107,9 +107,11 @@ there a proxy (W-PROXY-FOR), let go after DragLeave and Drop.  (hresult . effect
     (if (or (null gui) (eq gui source))
         (w-drop-target-here (cdr target) slot data keys pointl effect)
         (let ((answer (w-ask gui (lambda ()
-                                   (let ((proxy (w-proxy-for source data)))
-                                     (prog1 (w-drop-target-here (cdr target) slot (w-com/address proxy) keys pointl effect)
-                                       (when (member slot '(5 6)) (w-proxy-let-go source data))))))))
+                                   (if (eq (w-gui/main gui) (w-gui/main source))      ; another thread of the same program
+                                       (w-drop-target-here (cdr target) slot data keys pointl effect)
+                                       (let ((proxy (w-proxy-for source data)))
+                                         (prog1 (w-drop-target-here (cdr target) slot (w-com/address proxy) keys pointl effect)
+                                           (when (member slot '(5 6)) (w-proxy-let-go source data)))))))))
           (if (consp answer) answer (cons #x80004005 0))))))
 
 (define-win32 w-do-drag-drop ("ole32.dll" :callback "DoDragDrop") (data source (allowed :uint) effect-address)
@@ -120,7 +122,7 @@ DragOver, DragLeave and, at the drop, Drop), its effect limited to ALLOWED; SOUR
 EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL.  The target may be another program's (D164,
 W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
   (let* ((gui (current-w-gui)) (process *w-process*)
-         (point (w-gui/point gui)) (buttons (w-gui/buttons gui)) (escape? nil)
+         (point (w-gui/point (w-gui/main gui))) (buttons (w-gui/buttons gui)) (escape? nil)
          (target nil) (effect 0) (old-cursor (w-gui/cursor gui)))
     (flet ((pointl () (logior (ldb (byte 32 0) (car point)) (ash (ldb (byte 32 0) (cdr point)) 32)))
            (keys () (w-drag-key-state gui buttons))

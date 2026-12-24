@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A message queue for each thread, and the other differences from Windows the two entries below name (2026-12-24).
+  - A `w-gui` is now a thread's (`w-thread/gui`): its queue, timers, focus, capture and keys; the program's first
+    (`w-gui/main`) holds what threads share (window classes, procedure handles, the pointer) and one handle table serves
+    all. `w-send` and `w-send-control` have the thread that made the window run its procedure (`w-ask`), so a thread that
+    does not look for messages makes a sender from another wait, as on Windows.
+  - Only the thread that made a window destroys it (error 5) or gives it the capture. A thread's windows go when it
+    ends, without WM_DESTROY. New: `PostThreadMessage`, `GetWindowThreadProcessId`, `InSendMessage`, `GetCapture`,
+    `SetRect`; ShowWindow sends WM_SHOWWINDOW and EnableWindow WM_ENABLE.
+  - EM_GETSEL, EM_GETLINE, LB_GETITEMRECT and others with addresses in them, and WM_COPYDATA, are carried to another
+    program's window and its answers back (`w-carried-memory`); EM_GETSEL stores its two results.
+  - A single-line edit made with a text sends EN_UPDATE and EN_CHANGE, in a dialog before WM_INITDIALOG.
+  - `process-wait` removes a Win32 program's windows itself, so none is left when it returns.
+  - CLC-QEMU `win32-message-wait` also runs `queues.c`; every line of it and of the longer `othertext.c` is the one
+    Windows 11 printed, and 20 programs that end with a window open leave none.
+  - Still different: `AttachThreadInput` is missing; messages from WM_USER up that carry addresses (list and tree views')
+    are answered in the sender for another program's control, where Windows would misread them; DJOS paints a window
+    again when others change, where Windows keeps its pixels.
+  - The full suite with CLC-SELFHOST passed, 4,216 checks.
 - Text messages between programs, control IDs that change, and EN_UPDATE (2026-12-24).
   - SendMessage of a text message (WM_SETTEXT, WM_GETTEXT, LB_ADDSTRING and the like) to another program's window or
     control runs its procedure in that program, the text carried between the two memories (`w-send-carried`). A
