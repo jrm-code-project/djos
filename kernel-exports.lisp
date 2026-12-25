@@ -25,8 +25,6 @@ label unique.  Keeps every other register."
   "Address of the GC state block; the generation table follows at +128.")
 
 ;;; Offsets from *GC-STATE* (RBX during collection).
-(defconstant +gc-unit+ 8
-  "GC state offset of the page-aligned nursery size in bytes, the unit used to size all generations.")
 (defconstant +gc-first-object-table+ 16
   "GC state offset of the biased table base. Index by absolute card number to find the
 vector-area object covering the start of that card.")

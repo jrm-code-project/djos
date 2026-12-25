@@ -243,8 +243,9 @@ for one byte followed by K zero bytes, without initial or final inversion."
       ;; text moves with the member's load address; then static root slots 0-4 (the packages, so every
       ;; symbol) come from the image; a version 2 image (CLC's, D65) also sets slots 10, 11 and 13 (the
       ;; package registry, the error handler, the startup function).  Nothing is overwritten: the old
-      ;; heap becomes garbage.  Returns 0, or 1 if generation 3 has no room under its trigger.  Holds
-      ;; the kernel lock.
+      ;; heap becomes garbage.  Returns 0, or 1 if a half of generation 3 would pass 3.5U: the
+      ;; generations below deliver at most 1.5U more before a major collection, and a half is 5U
+      ;; (D207).  Holds the kernel lock.
       (:label :image-install)
       (call :klock)
       (call :image-install-locked)
@@ -264,6 +265,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (add :rax (@ ,(image-cell 1)))
       (mov :rcx (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))
       (add :rcx (@ (+ :rbx ,(gc-entry +old-generation+ +gen-trigger+))))
+      (add :rcx (@ (+ :rbx ,+gc-unit+)))
       (cmp :rax :rcx)
       (ja :image-install-full)
       (mov :rax (@ (+ :rbx ,(gc-entry +old-generation+ +gen-vector-free+))))
@@ -272,6 +274,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (shr :rcx 1)
       (add :rcx (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))
       (add :rcx (@ (+ :rbx ,(gc-entry +old-generation+ +gen-trigger+))))
+      (add :rcx (@ (+ :rbx ,+gc-unit+)))
       (cmp :rax :rcx)
       (ja :image-install-full)
       ;; deltas

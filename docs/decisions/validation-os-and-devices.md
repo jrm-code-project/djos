@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A checkpoint the save accepts can be restored (D207, 2026-12-25).
+  - A checkpoint of 1,082,181,395 bytes, 791 MiB of it vectors, was refused with 16 GiB, where 2.5U is 775 MiB. A copy of it
+    resumed with 20 GiB. It carries its own kernel, so the change does not help it with 16 GiB.
+  - CLC-QEMU `checkpoint-full-heap` (9/9), 6 GiB: a heap at 2.75U is saved, restored intact, churned and verified; one over
+    3U is refused by the save, and the previous checkpoint still resumes. With 4 GiB the heap lies below 4 GiB and U fell
+    to 27 MiB on the restore, which was refused. The full suite passed.
 - The heap a checkpoint returns to (D206, 2026-12-24).
   - CLC-QEMU `sls-listener-checkpoint` (82/82) also compares the heap's size on cold and restored boots of one machine: equal,
     10,401,873,920 bytes with 16 GiB and 10,804,527,104 with 1.5 GiB of it below 4 GiB. `image-save-and-boot`,

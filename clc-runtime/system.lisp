@@ -1058,13 +1058,24 @@ the in-memory filesystem require a single exact-size vector."
         (unwind-protect (%write-image pathname snapshot executable)
           (%image-release))))))
 
+(defun check-checkpoint-heap (used)
+  "Signal an error unless a heap whose fuller half holds USED bytes can be restored on this machine: at
+most 3U, where the heap is reported exhausted.  The kernel installs up to 3.5U, which leaves room for
+what the restoring system has allocated by then (D207)."
+  (let ((limit (* 3 (%memory-word (+ (static-space-base)
+                                     #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-unit+))))))
+    (when (> used limit)
+      (error "The heap is too full for a checkpoint: ~D MiB live in one half, and at most ~D MiB can be restored with this much memory.  The previous checkpoint is unchanged.  Free some data, or start the machine with more memory."
+             (ceiling used 1048576) (floor limit 1048576)))))
+
 (defun %write-image (pathname snapshot executable)
   "With SNAPSHOT leased, write to PATHNAME: a header, a frame per heap half, then the object of
 each unit.  When the kernel read its own EFI
 file at boot (boot information version 3, +80 and +88), the image is of version 3 and that file is
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
-(EXECUTABLE-KERNEL, D100), bootable by itself. PATHNAME may also be a checkpoint sink. Return the length."
+(EXECUTABLE-KERNEL, D100), bootable by itself. PATHNAME may also be a checkpoint sink; the heap must then fit when this machine
+restores it (CHECK-CHECKPOINT-HEAP). Return the length."
   (let* ((heap (%memory-bytes snapshot #.djos-constants:+snapshot-header-bytes+))
          (units (image-units))
          (static (static-space-base))
@@ -1075,6 +1086,7 @@ With EXECUTABLE the file is that kernel's PE file with the image as its last sec
          (info (boot-info-address))
          (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
          (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
+    (when (functionp pathname) (check-checkpoint-heap (max (u64 heap 8) (u64 heap 24))))
     (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
     (put-u64 header 8 (if (zerop kernel-length) 2 3))
     (put-u64 header 16 boot)

@@ -19,7 +19,7 @@
            "+WIDETAG-MASK+" "WIDETAGS" "WIDETAG"
            "+PAGE-BYTES+" "+CARD-BYTES+" "+CARD-SHIFT+"
            "+CARD-DIRTY+" "+CARD-CLEAN+"
-           "+GC-COUNT-OFFSET+" "+STATIC-ROOT-COUNT+" "+FRAME-COUNT-SHIFT+"
+           "+GC-COUNT-OFFSET+" "+GC-UNIT+" "+STATIC-ROOT-COUNT+" "+FRAME-COUNT-SHIFT+"
            "+ROOM-TYPE-SLOTS+" "+ROOM-SLOTS+"
            "+REGION-ENTRY-SHIFT+" "+REGION-ENTRY-BYTES+" "+REGION-END+" "+REGION-COUNTS+" "+REGION-NEXT+"
            "+ENTRY-PML4-SLOT+" "+VKBD-RING-PAGES+" "+VKBD-DATA-BYTES+"
@@ -330,6 +330,8 @@ registers in between.")
   "The address in static space of FIELD of *STATIC-FIELDS*."
   (+ +static-base+ (static-offset field)))
 
+(defconstant +gc-unit+ 8
+  "Raw offset within :GC-STATE of U, half the nursery's bytes, the unit that sizes every generation.")
 (defconstant +gc-count-offset+ 56 "Fixnum collection count within :GC-STATE, saved with the heap.")
 (defconstant +static-root-count+ 18 "Root words scanned by the collector.")
 

@@ -917,6 +917,53 @@ fails at once and closes, and a new one opens."
       #+win32 (sleep 0.4)               ; Windows can hold the VHDX briefly after QEMU exits
       (ignore-errors (delete-file file)))))
 
+(test checkpoint-full-heap
+  "A checkpoint of a heap between generation 3's trigger (2.5U a half) and the exhaustion limit (3U) is restored
+with the same memory, and collects and allocates afterwards; one over the limit is refused by the save, and
+leaves the previous one in place (D207)."
+  (let* ((directory (merge-pathnames "djos-sls-full/" (uiop:temporary-directory)))
+         (disk (build-genesis-disk! directory))
+         (size (ash 10 30))
+         (file (merge-pathnames "arena.vhdx" directory))
+         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+         (state (djos-constants:static-address :gc-state)))
+    (replace block (djos-constants:sls-initial-header size))
+    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+    (unwind-protect
+         (flet ((session (port lines)
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 60 :memory 6144
+                                    :qemu-arguments
+                                    (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
+                                          "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
+                (check (log &rest lines)
+                  (dolist (line lines)
+                    (is (search (format nil "~A~%" line) log)
+                        "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
+           (check (session 45981
+                           `("(in-package \"DJOS-SYSTEM\")"
+                             ,(format nil "(defvar *unit* (%memory-word ~D))" (+ state djos-constants:+gc-unit+))
+                             ;; quarters of U in generation 3's vector half after a full collection
+                             ,(format nil "(defun quarters () (%gc 3) (let ((e ~D)) (floor (* 4 (- (%memory-word (+ e 24)) (%memory-word e) (ash (%memory-word (+ e 8)) -1))) *unit*)))"
+                                      (+ state 128 (* 3 64)))
+                             "(defun fill-quarters (n) (make-array (* n (floor *unit* 4)) :element-type '(unsigned-byte 8) :initial-element 73))"
+                             "(defvar *fill* (fill-quarters (- 11 (quarters))))"
+                             "(format t \"~&QUARTERS ~D~%~A~%\" (quarters) (if (checkpoint!) :resumed :saved))"
+                             "(cl-user::quit)"))
+                  "QUARTERS 11" "SAVED")
+           (check (session 45983
+                           '("(format t \"~&INTACT ~A ~D~%\" (every (lambda (x) (= x 73)) (subseq *fill* (- (length *fill*) 100000))) (quarters))"
+                             "(dotimes (i 200) (make-array (floor *unit* 8) :element-type '(unsigned-byte 8)))"
+                             "(format t \"~&CHURNED ~D ~A~%\" (quarters) (gc-verify))"
+                             "(defvar *more* (fill-quarters 2))"
+                             "(format t \"~&~A~%\" (handler-case (progn (%gc 3) (list :quiet)) (storage-condition () :exhausted)))"
+                             "(format t \"~&~A~%\" (handler-case (checkpoint!) (error (c) (subseq (princ-to-string c) 0 38))))"
+                             "(cl-user::quit)"))
+                  "RESUMED" "INTACT T 11" "CHURNED 11 0" "EXHAUSTED" "The heap is too full for a checkpoint:")
+           (check (session 45985 '("(format t \"~&STILL ~D~%\" (quarters))" "(cl-user::quit)")) "RESUMED" "STILL 11"))
+      #+win32 (sleep 0.4)               ; Windows can hold the VHDX briefly after QEMU exits
+      (ignore-errors (delete-file file)))))
+
 (test sb-thread
   "Compile client code against the public package, then exercise it on two CPUs."
   (let* ((source (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "clc-tests/sb-thread.lisp")))

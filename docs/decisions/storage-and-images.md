@@ -991,7 +991,7 @@ units of U, half a nursery: over 3U signals HEAP-EXHAUSTED, over 4U halts.
 D48's fractions of the half (5/16, 3/32) would leave 0.47U above the hard
 limit for a nursery half of U. The cost is old space: HEAP-EXHAUSTED comes
 at 3U a half instead of 4.125U. The generation 3 trigger, which bounds
-image snapshots and installation, stays 2.5U.
+image snapshots and installation, stays 2.5U (installation since D207: 3.5U).
 
 ## D204. Large checkpoints above 4 GiB
 
@@ -1039,8 +1039,8 @@ in it, so this helps only those saved by a runtime that has it.
 ## D206. The heap a checkpoint returns to
 
 The heap is three quarters of the largest high extent (D143), and an image
-is refused by both SAVE and restore when a half of generation 3 would pass
-its trigger, 2.5U (D169). Since D204 a large checkpoint and its packed
+is refused at restore when a half of generation 3 would pass its trigger,
+2.5U (D169; SAVE did not check, contrary to what this said: D207). Since D204 a large checkpoint and its packed
 stream lie in that extent, so the restored heap, and with it U, was smaller
 than the saved one: a checkpoint near the limit was written, then refused
 at boot with `generation 3 has no room for the image` (1,136,957,443 bytes,
@@ -1057,3 +1057,27 @@ that kernel sizes the heap: it finds the image through the boot information
 and the memory map, not through what the first kernel knew. So this helps
 only checkpoints saved by a kernel that has it. An older one that is
 refused can be restored with more memory.
+
+## D207. A checkpoint the save accepts can be restored
+
+With the heap the same size (D206), a checkpoint of 1,082,181,395 bytes was
+still refused at 16 GiB. Its vectors take 791 MiB and 2.5U is 775 MiB. The
+trigger only decides when generation 3 is collected; a running system may
+keep more than that live, up to 3U, and SAVE checked nothing.
+
+- IMAGE-INSTALL takes a half up to 3.5U. The generations below deliver at
+  most 1.5U before a major collection (D169), and a half is 5U.
+- A checkpoint of more than 3U a half, where the heap is reported exhausted
+  anyway, is refused by the save, before the disk is touched: the previous
+  checkpoint stays. The half U between the two is for what the restoring
+  system holds by then. Images written to files are not checked, since they
+  may be meant for a larger machine.
+- A refused restore prints what the halves hold, what the image adds and U.
+
+Above 2.5U every collection is a full one, before and after a restore, so
+such a system is better given more memory.
+
+This holds where the heap lies above 4 GiB. In a small guest (4 GiB) it lies
+below, the staged image takes room from it, and a restore can still be
+refused. The limit is the checkpoint's own kernel's, so older checkpoints
+keep the old one: they need more memory (20 GiB for the one above).

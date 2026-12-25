@@ -25,6 +25,26 @@
   (bootstrap-write-char #\Newline)
   (%halt))
 
+(defun genesis-no-room (header)
+  "Halt because generation 3 cannot take the image whose frame 0 payload is at HEADER: print, in bytes, what each
+half holds already, what the image adds to it and the unit U; a half may hold 3.5U (D207)."
+  (let* ((state #.(djos-constants:static-address :gc-state))
+         (entry (%fx+ state #.(+ 128 (* 3 64))))
+         (start (%genesis-word entry))
+         (middle (%fx+ start (%fx-ash (%genesis-word (%fx+ entry 8)) -1))))
+    (bootstrap-write-string "DJOS: genesis: conses ")
+    (write-fixnum (%fx- (%genesis-word (%fx+ entry 16)) start))
+    (bootstrap-write-string " + ")
+    (write-fixnum (%genesis-word (%fx+ header 40)))
+    (bootstrap-write-string ", vectors ")
+    (write-fixnum (%fx- (%genesis-word (%fx+ entry 24)) middle))
+    (bootstrap-write-string " + ")
+    (write-fixnum (%genesis-word (%fx+ header 56)))
+    (bootstrap-write-string ", U ")
+    (write-fixnum (%genesis-word (%fx+ state #.djos-constants:+gc-unit+)))
+    (bootstrap-write-char #\Newline)
+    (genesis-fail "generation 3 has no room for the image; the machine needs more memory")))
+
 (defun %genesis-u16 (address)
   "Read an unsigned little-endian 16-bit field at ADDRESS."
   (%fx+ (%mem-ref8 address) (%fx-ash (%mem-ref8 (%fx+ address 1)) 8)))
@@ -469,7 +489,7 @@ rehash), then calls its startup function, static root slot 13, and returns its v
       (write-fixnum (%fx- members boot))
       (bootstrap-write-string " units")
       (bootstrap-write-char #\Newline)
-      (if (%fx= (%image-install base) 0) nil (genesis-fail "generation 3 has no room for the image"))
+      (if (%fx= (%image-install base) 0) nil (genesis-no-room (%fx+ base #.djos-constants:+lfb-header-bytes+)))
       (%genesis-set-word #.(djos-constants:boot-stamp-address :install-heap) (read-tsc))
       ;; how far the heap's halves moved (the kernel's image cells 8 and 9) and the first unit's code
       (bootstrap-write-string "DJOS: genesis: heap moved by ")
