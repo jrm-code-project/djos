@@ -141,10 +141,11 @@ image, each under the path a program names it by."
   "The files of Alpine's root the test puts on its volume: musl's loader (its C library too),
 the dynamically linked busybox, and apk with the libraries it links.")
 
-(defun run-in-root (files runs &key (size-mib 64) (memory 1024) prelude (cpus 1))
+(defun run-in-root (files runs &key (size-mib 64) (memory 1024) prelude (cpus 1)
+                               qemu-arguments (timeout 600))
   "Boots with FILES ((path . bytes)) on a FAT32 volume of SIZE-MIB MiB, mounted at /djos/, and runs
 each of RUNS, (directory program argument ...), with /djos as the program's root (D88), after the
-forms PRELUDE.  Returns the boot's output and the (program-and-arguments status text) of each run,
+forms PRELUDE, with QEMU-ARGUMENTS on QEMU's command line too.  Returns the boot's output and the (program-and-arguments status text) of each run,
 status a number or (:signal N).  The output also has the frame pool's use before and after the
 runs, the page cache's aside (D93): \"FRAMES before after\"."
   (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
@@ -170,10 +171,10 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                           (sleep 1/2)
                           (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (djos-system::unmount))
-                        :timeout 600 :memory memory
-                        :qemu-arguments (list "-cpu" "max" "-smp" (princ-to-string cpus)
-                                              "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
-                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+                        :timeout timeout :memory memory
+                        :qemu-arguments (list* "-cpu" "max" "-smp" (princ-to-string cpus)
+                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
+                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on" qemu-arguments))))
            (values output (busybox-results output)))
       (ignore-errors (delete-file disk)))))
 
@@ -384,6 +385,61 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                    (cffi:close-foreign-library \"libssl.so.3\")")))
     (is (search "DSO VERSION OpenSSL 3." output) "~A" (subseq output (max 0 (- (length output) 850))))
     (is (search "FRAMES 0 0" output))))
+
+(test tls-reset-while-kept
+  "D210: what hung the chatbot.  An HTTPS client's kept connection has been reset; from the error's handler, on top
+of the write that failed, it closes the TLS stream with :ABORT and opens another.  Against OpenSSL's s_server on the
+host, which answers each line reversed: the close sends nothing and signals nothing, and the new connection answers."
+  (let ((openssl (host-openssl)))
+    (if (null openssl)
+        (skip "no openssl on the host")
+        (let* ((directory (merge-pathnames (format nil "djos-pki-~36R/" (random (expt 36 8) (make-random-state t))) (uiop:temporary-directory)))
+               ;; s_server serves one connection at a time, and nobody tells it of the reset
+               (ports (list (unused-tcp-port) (unused-tcp-port)))
+               (servers '()))
+          (ensure-directories-exist directory)
+          (make-test-pki openssl directory)
+          (unwind-protect
+               (let ((root (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"))))
+                 (dolist (port ports)
+                   (push (uiop:launch-program (list openssl "s_server" "-accept" (princ-to-string port) "-rev" "-quiet"
+                                                    "-cert" "leaf-rsa.pem" "-key" "leaf-rsa.key")
+                                              :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
+                         servers))
+                 (sleep 1)
+                 (let ((output
+                         (run-in-root
+                          (list* (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar root))
+                                 (cons "etc/ssl/certs/ca-certificates.crt" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
+                                 (cons "client.lisp" (read-octets-file (djos-build-file "ql-overrides/cl+ssl/client.lisp")))
+                                 root)
+                          nil :memory 2048 :cpus 2 :timeout 90 :qemu-arguments *qemu-network-arguments*
+                          :prelude
+                          `(,@*connection-reset-forms*
+                            (load "/djos/client.lisp")
+                            (set (intern "*LINUX-ROOT*" "CL+SSL") "/djos")
+                            (djos-system::network-start)
+                            (handler-case
+                                (let ((socket nil))
+                                  (flet ((connect (port)
+                                           (setq socket (djos-system::open-tcp-stream "10.0.2.2" port))
+                                           (funcall (intern "MAKE-SSL-CLIENT-STREAM" "CL+SSL") socket :hostname "localhost")))
+                                    (let ((stream (connect ,(first ports))))
+                                      (format t "~&FIRST ~S~%" (ask stream "first"))
+                                      (reset-connection (djos-system::tcp-stream/connection socket))
+                                      (multiple-value-bind (answer stream)
+                                          (ask-again stream (djos-system::tcp-stream/connection socket) "second"
+                                                     (lambda () (connect ,(second ports))))
+                                        (format t "~&AGAIN ~S~%" answer)
+                                        (close stream)
+                                        (format t "~&CLOSED ~S~%" (open-stream-p stream))))))
+                              (serious-condition (e) (format t "~&TLS ERROR ~A~%" e)))))))
+                   (check-guest-lines output "FIRST \"tsrif\""
+                                      (format nil "BROKEN TCP connection to 10.0.2.2:~D reset by the peer. LOCKS (NIL NIL)" (first ports))
+                                      "ABORT (T NIL)" "AGAIN \"dnoces\"" "CLOSED NIL")
+                   (is (not (search "TLS ERROR" output)) "~A" output)))
+            (dolist (server servers) (ignore-errors (uiop:terminate-process server :urgent t)))
+            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
 
 (test dynamic-programs
   "Programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step 7):

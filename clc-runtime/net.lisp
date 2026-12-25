@@ -479,41 +479,47 @@ outgoing frame and transmit it to DESTINATION."
         (when (and limit (>= count limit)) (return count)))))))
 
 (defun call-with-net (interface function)
-  "Call FUNCTION under the reentrant interface lock. Never acquire it holding a TCB lock."
-  (call-with-recursive-mutex (network-interface/lock interface) function))
+  "Call FUNCTION under the reentrant interface lock. Never acquire it holding a TCB lock.  An error is
+signalled again once the lock is free (D210); interrupts still arrive, as FUNCTION may wait for the network."
+  (let ((lock (network-interface/lock interface)))
+    (if (holding-mutex? lock)
+        (funcall function)
+        (call-and-resignal (lambda () (call-with-mutex lock function))))))
 
 (defun net-wait (predicate timeout-ms &optional (interface (current-interface)))
   "Handles the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass
 (NIL).  With a NIC wait word the thread blocks between frames (D47), for at most 10 ticks to
 notice state changes made by other threads; otherwise it yields. It polls and calls PREDICATE holding
 the interface's lock, and lets the lock go while it blocks (even when the caller held it, so that
-other threads' connections go on meanwhile); it returns with the lock as the caller had it.  The
-runlight shows I."
+other threads' connections go on meanwhile); it returns with the lock as the caller had it, and
+signals PREDICATE's errors again then (D210).  The runlight shows I."
   (let* ((deadline (+ (get-internal-real-time) timeout-ms))
          (word (if (network-interface/lost interface) 0 (nic/wait-word (network-interface/nic interface))))
          (lock (network-interface/lock interface))
          (held (holding-mutex? lock))
          (have held))
-    (call-with-runlight
-     2 (lambda ()
-         (unwind-protect
-              (do () (nil)
-                (unless have (grab-mutex lock) (setq have t))
-                (let ((seen (and (plusp word) (%mem-ref32 word))))
-                  (net-poll interface)
-                  (unless (thread-create-possible?) (%tcp-timers interface))
-                  (let ((value (funcall predicate)))
-                    (when value (return value)))
-                  (let ((left (- deadline (get-internal-real-time))))
-                    (when (< left 0) (return nil))
-                    (release-mutex lock)
-                    (setq have nil)
-                    (if seen
-                        (%wait-word word seen (max 1 (min 10 left)))
-                        (thread-yield)))))
-           ;; the lock as the caller had it
-           (cond ((and held (not have)) (grab-mutex lock))
-                 ((and have (not held)) (release-mutex lock))))))))
+    (call-and-resignal
+     (lambda ()
+       (call-with-runlight
+        2 (lambda ()
+            (unwind-protect
+                 (do () (nil)
+                   (unless have (grab-mutex lock) (setq have t))
+                   (let ((seen (and (plusp word) (%mem-ref32 word))))
+                     (net-poll interface)
+                     (unless (thread-create-possible?) (%tcp-timers interface))
+                     (let ((value (funcall predicate)))
+                       (when value (return value)))
+                     (let ((left (- deadline (get-internal-real-time))))
+                       (when (< left 0) (return nil))
+                       (release-mutex lock)
+                       (setq have nil)
+                       (if seen
+                           (%wait-word word seen (max 1 (min 10 left)))
+                           (thread-yield)))))
+              ;; the lock as the caller had it
+              (cond ((and held (not have)) (grab-mutex lock))
+                    ((and have (not held)) (release-mutex lock))))))))))
 
 ;;; ---- ARP (RFC 826), for IPv4 over Ethernet
 
@@ -998,13 +1004,18 @@ It tracks sequence numbers, windows, unread bytes and segments awaiting acknowle
   "Return the remaining receive buffer capacity in bytes for TCB, bounded below by zero."
   (max 0 (- +tcp-buffer+ (tcb/buffered tcb))))
 
+(defun call-with-tcb-lock (tcb function &optional deadline)
+  "Call FUNCTION, which must not wait, holding TCB's lock: the only way to take it.  No handler or debugger runs
+with the lock held (CALL-WITH-IO-MUTEX), so a program that hears of a broken connection can close it (D210)."
+  (call-with-io-mutex (tcb/lock tcb) function deadline))
+
 (defun call-with-tcp (tcb function &optional deadline)
   "Run a protocol step holding only TCB's lock unless dispatch already holds the interface.
 Drain queued segments in sequence order under the interface lock. IP may wait for ARP or NDP
 and reenter receive dispatch, so release the TCB before taking that lock or calling IP."
-  (let ((lock (tcb/lock tcb)) (interface (tcb/interface tcb)) (send nil))
+  (let ((interface (tcb/interface tcb)) (send nil))
     (multiple-value-prog1
-        (call-with-mutex lock
+        (call-with-tcb-lock tcb
           (lambda ()
             (multiple-value-prog1 (funcall function)
               (setq send (tcb/outgoing tcb))))
@@ -1012,7 +1023,7 @@ and reenter receive dispatch, so release the TCB before taking that lock or call
       (when send
         (call-with-net interface
           (lambda ()
-            (let ((segments (call-with-mutex lock
+            (let ((segments (call-with-tcb-lock tcb
                               (lambda () (prog1 (tcb/outgoing tcb) (setf (tcb/outgoing tcb) nil))))))
               (dolist (segment (nreverse segments))
                 (%ip-send interface (tcb/remote tcb) +ip-tcp+ segment)))))))))
@@ -1360,7 +1371,7 @@ returns the number of bytes, once all of them are sent (not necessarily acknowle
                                         (subseq data i (+ i n)))
                          n))))))
           (cond (n (net-poll (tcb/interface tcb)) (next (+ i n)))
-                ((net-wait (lambda () (call-with-mutex (tcb/lock tcb) (lambda () (plusp (%tcp-room tcb)))))
+                ((net-wait (lambda () (call-with-tcb-lock tcb (lambda () (plusp (%tcp-room tcb)))))
                            (* 1000 timeout) (tcb/interface tcb))
                  (next i))
                 (t (error "TCP connection to ~A:~D: the peer's window stayed closed."
@@ -1373,7 +1384,7 @@ Signals an error on timeout or a connection failure after buffered data has been
   (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
     (let next ()
       (or (call-with-tcp tcb (lambda () (%tcp-read-ready tcb buffer start end)))
-          (if (net-wait (lambda () (call-with-mutex (tcb/lock tcb) (lambda () (%tcp-readable? tcb))))
+          (if (net-wait (lambda () (call-with-tcb-lock tcb (lambda () (%tcp-readable? tcb))))
                         (- deadline (get-internal-real-time)) (tcb/interface tcb))
               (next)
               (error "TCP connection to ~A:~D: nothing received in ~D seconds."
@@ -1423,7 +1434,7 @@ connection is reset.  Returns T."
   (call-with-net (tcb/interface tcb) (lambda ()
     (tcp-finish tcb)
     (net-wait (lambda ()
-                 (call-with-mutex (tcb/lock tcb)
+                 (call-with-tcb-lock tcb
                    (lambda ()
                      (setf (tcb/chunks tcb) nil (tcb/chunks-tail tcb) nil (tcb/buffered tcb) 0)
                      (eq (tcb/state tcb) :closed))))
@@ -1442,7 +1453,7 @@ connection is reset.  Returns T."
 
 (defun tcp-connection-state (tcb)
   "The state of the connection TCB, a keyword, and why it ended, if it has."
-  (call-with-mutex (tcb/lock tcb) (lambda () (values (tcb/state tcb) (tcb/error tcb)))))
+  (call-with-tcb-lock tcb (lambda () (values (tcb/state tcb) (tcb/error tcb)))))
 
 (defun tcp-connection-peer (tcb)
   "The address (a dotted-quad string) and port of the other end of the connection TCB."
@@ -1533,7 +1544,7 @@ the connection."
 (defun tcp-connection-stream (connection &key (timeout 60))
   "A bidirectional binary stream of (UNSIGNED-BYTE 8) over CONNECTION (from TCP-CONNECT or TCP-ACCEPT).
 Output is buffered until FINISH-OUTPUT or FORCE-OUTPUT (or a full buffer); a read waits up to TIMEOUT
-seconds.  CLOSE sends what is buffered and closes the connection."
+seconds.  CLOSE sends what is buffered and closes the connection; with :ABORT it drops what is buffered."
   (let ((s (make-tcp-stream connection timeout)))
     (setf (stream/etype s) '(unsigned-byte 8)
           (stream/in s) (lambda () (tcps-next-byte s))
@@ -1549,7 +1560,10 @@ seconds.  CLOSE sends what is buffered and closes the connection."
                                             (plusp (tcb/buffered (tcp-stream/connection s))))))
           (stream/close-fn s) (lambda ()
                                 (unwind-protect (ignore-errors (tcps-send s))
-                                  (tcp-close (tcp-stream/connection s)))))
+                                  (tcp-close (tcp-stream/connection s))))
+          (stream/abort-fn s) (lambda ()
+                                (setf (tcp-stream/output-fill s) 0)
+                                (tcp-close (tcp-stream/connection s))))
     s))
 
 ;;; ---- HTTP (RFC 9110, 9112): a small server over TCP-LISTEN, one request per connection

@@ -124,17 +124,18 @@
   (when (< (tls-session/index s) (tls-session/end s))
     (prog1 (aref (tls-session/input s) (tls-session/index s)) (incf (tls-session/index s)))))
 
-(defun close-client (s)
-  "Send close_notify without waiting for the peer and release both BIOs via SSL_free."
+(defun close-client (s &key abort)
+  "Send the buffered bytes and close_notify without waiting for the peer, and release both BIOs via SSL_free.
+With ABORT send nothing: the connection may be broken, and its error the reason to close it."
   (let ((djos-system::*foreign-library* (tls-session/cage s)))
     (unwind-protect
-         (unless (tls-session/failed s)
+         (unless (or abort (tls-session/failed s))
            (flush-plaintext s)
            (ignore-errors
              (cffi:foreign-funcall "SSL_shutdown" :pointer (tls-session/ssl s) :int)
              (drain-output s)))
       (unwind-protect (cffi:foreign-funcall "SSL_free" :pointer (tls-session/ssl s) :void)
-        (close (tls-session/socket s))))))
+        (close (tls-session/socket s) :abort abort)))))
 
 (defun configure-peer (ssl hostname)
   "Verify IP literals against IP SANs; send SNI and match DNS names otherwise."
@@ -190,7 +191,9 @@
                                   (let ((djos-system::*foreign-library* (tls-session/cage s)))
                                     (plusp (cffi:foreign-funcall "SSL_pending" :pointer ssl :int)))))
                    (djos-system::stream/close-fn stream)
-                   (lambda () (setf (djos-system::stream/open stream) nil) (close-client s)))
+                   (lambda () (setf (djos-system::stream/open stream) nil) (close-client s))
+                   (djos-system::stream/abort-fn stream)
+                   (lambda () (setf (djos-system::stream/open stream) nil) (close-client s :abort t)))
              (setq ready stream)))
       (unless ready
         (unless attached

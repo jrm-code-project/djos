@@ -470,3 +470,30 @@ reset, which QEMU's user network on Windows does not always pass on to the host'
 PCH parts (I217-I219).
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D210. A broken connection's error is heard outside the locks, and CLOSE :ABORT sends nothing (D104, D141, D209)
+
+**Problem.** The chatbot hung at a prompt. Dexador keeps connections for reuse, and the server had reset one. Two faults:
+1. `tcp-write` signalled the error holding the connection's lock (`tcp-check`, inside `call-with-tcp`). A handler runs on top of
+   what signalled. Dexador's closes the connection there and opens another, and closing wants the same lock. D209's check would
+   have made this an error, not a wait, and its rule for devices had left the network out.
+2. `close` ignored `:abort` for all but file streams, so the TLS stream sent its buffered bytes and `close_notify` on the
+   connection being closed because it was broken. Without the first fault, that write's error would have left Dexador's handler,
+   and the request would have failed instead of being tried again.
+
+**Decision.**
+- **The connection's lock** is taken only through `call-with-tcb-lock`, which is `call-with-io-mutex`: interrupts wait, and a
+  serious condition is signalled again outside. What runs under it never waits, so interrupts are held off only briefly.
+- **The interface's lock**: `call-with-net`, where it takes the lock, and `net-wait` also signal errors again outside
+  (`call-and-resignal`). Interrupts stay on, as both may wait for seconds.
+- **Ctrl-C's debugger** starts without the handlers of the computation it interrupted. An error typed at its prompt would
+  otherwise go to one of them, now also to `net-wait`'s, and end the debugger.
+- **`close` with `:abort`** calls the stream's `abort-fn` if it has one. A TCP stream drops what is buffered, then closes as
+  usual: a FIN after the data already sent. A TLS stream sends neither its buffer nor `close_notify`, as cl+ssl does. A flexi
+  stream passes `:abort` on.
+
+**Consequences.** The backtrace of a network error starts where the locks were left. A restart that an `interrupt-thread`
+function establishes is gone if that function signals an error during a network wait and nothing in it handles the error.
+
+**Not yet.** Ctrl-C in code that holds the interface's lock opens the debugger there, and other threads' connections wait until
+the prompt is left.

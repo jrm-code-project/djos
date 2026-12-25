@@ -12,7 +12,8 @@
   "Common I/O state and callbacks for reading, writing, flushing and closing a stream."
   (open t) (column 0) (out nil) (in nil) (pending nil) (listen-fn nil) (close-fn nil)
   (column-fn nil) (etype 'character) (unread-fn nil) (line-number 0) (flush-fn nil) (string-out nil)
-  (sequence-in nil))
+  (sequence-in nil)
+  (abort-fn nil))                       ; what CLOSE with :ABORT calls instead of CLOSE-FN, if not NIL
 
 (defstruct (console-stream (:conc-name console-stream/) (:predicate console-stream?)
                            (:include stream) (:constructor make-console-stream ()))
@@ -784,10 +785,11 @@ framebuffer's scrollback."
   (declare (ignore s)) :default)
 
 (defun close (stream &key abort)
-  "Discard uncommitted file output on ABORT. Always release non-file resources."
+  "Discard uncommitted file output, or a connection's unsent output, on ABORT. Always release non-file resources."
   (check-stream stream)
   (when (stream/open stream)
     (cond ((file-stream? stream) (unless abort (file-write-back stream)))
+          ((and abort (stream/abort-fn stream)) (funcall (stream/abort-fn stream)))
           ((stream/close-fn stream) (funcall (stream/close-fn stream))))
     (setf (stream/open stream) nil))
   t)

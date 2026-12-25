@@ -42,6 +42,7 @@
     (setf (djos-system::stream/etype stream) 'character
           (djos-system::stream/listen-fn stream) (lambda () (listen input))
           (djos-system::stream/close-fn stream) (lambda () (close input))
+          (djos-system::stream/abort-fn stream) (lambda () (close input :abort t))
           (djos-system::stream/in stream)
           (lambda ()
             (let ((b (read-byte input nil)))

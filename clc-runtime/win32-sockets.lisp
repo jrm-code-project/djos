@@ -211,7 +211,7 @@ WSAEFAULT's failure."
   (let ((in (w-socket/in socket)) (tcb (w-socket/tcb socket)))
     (and (null (w-socket/ahead socket))
          (cond (in (and (= (w-channel/count in) 0) (w-channel/ended in)))
-               (tcb (call-with-mutex (tcb/lock tcb)
+               (tcb (call-with-tcb-lock tcb
                                      (lambda () (and (= (tcb/buffered tcb) 0) (or (tcb/fin-received tcb) (eq (tcb/state tcb) :closed))))))))))
 
 (defun w-readable? (socket)
@@ -225,7 +225,7 @@ WSAEFAULT's failure."
                    (and (w-socket/listener socket) (tcp-listener-state/queue (w-socket/listener socket)))
                    (and (w-socket/in socket) (or (> (w-channel/count (w-socket/in socket)) 0) (w-channel/ended (w-socket/in socket))))
                    (let ((tcb (w-socket/tcb socket)))
-                     (and tcb (call-with-mutex (tcb/lock tcb) (lambda () (%tcp-readable? tcb))))))
+                     (and tcb (call-with-tcb-lock tcb (lambda () (%tcp-readable? tcb))))))
                (w-datagram? socket)))
        t))
 
@@ -234,7 +234,7 @@ WSAEFAULT's failure."
   (let ((out (w-socket/out socket)) (tcb (w-socket/tcb socket)))
     (cond ((or (w-socket/finished? socket) (eq (w-socket/state socket) :closed)) nil)
           (out (if (w-channel/broken out) nil (max 0 (- +w-channel-bytes+ (w-channel/count out)))))
-          (tcb (call-with-mutex (tcb/lock tcb)
+          (tcb (call-with-tcb-lock tcb
                                 (lambda () (if (member (tcb/state tcb) '(:established :close-wait)) (max 0 (%tcp-room tcb)) nil))))
           (t 0))))
 

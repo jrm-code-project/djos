@@ -121,6 +121,8 @@ The binary stream pumps ciphertext between DJOS TCP and two memory BIOs.
 `WANT_WRITE`, draining output before waiting for input. The Lisp stream
 waits synchronously with the TCP timeout. A TCP EOF without TLS
 `close_notify` is an error. Closing frees the SSL object and both BIOs;
+with `:abort t` it first sends neither the buffered bytes nor `close_notify`, so
+Dexador can replace a kept connection that the server has reset;
 the worker stays available for later connections. The local `cl+ssl`,
 USOCKET, Gray and Flexi Streams ports implement subsets, not the full
 upstream APIs.

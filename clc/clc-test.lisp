@@ -4703,6 +4703,115 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
         (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer/socket peer))))
         (funcall (sock "SOCKET-CLOSE") listener)))))
 
+(defparameter *connection-reset-forms*
+  '((defun reset-connection (tcb)
+      "Have TCB's peer reset it: a RST segment with the next sequence number arrives."
+      (let ((segment (make-array 20 :element-type '(unsigned-byte 8) :initial-element 0))
+            (remote (djos-system::tcb/remote tcb)) (local (djos-system::tcb/local tcb)))
+        (djos-system::put-be16 segment 0 (djos-system::tcb/remote-port tcb))
+        (djos-system::put-be16 segment 2 (djos-system::tcb/local-port tcb))
+        (djos-system::put-be32 segment 4 (djos-system::tcb/rcv-nxt tcb))
+        (djos-system::put-be16 segment 12 (logior (ash 5 12) djos-system::+tcp-rst+))
+        (djos-system::put-be16 segment 16 (djos-system::pseudo-checksum remote local djos-system::+ip-tcp+ segment))
+        (djos-system::call-with-net djos-system::*interface*
+          (lambda () (djos-system::%tcp-receive djos-system::*interface* remote local segment)))))
+    (defun locks-held (tcb)
+      "Whether the running thread holds TCB's lock, and the interface's."
+      (list (djos-system::holding-mutex? (djos-system::tcb/lock tcb))
+            (djos-system::holding-mutex? (djos-system::network-interface/lock djos-system::*interface*))))
+    (defun text-octets (text)
+      "TEXT, ASCII, and a newline as bytes."
+      (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code text) '(10)))
+    (defun ask (stream text)
+      "Send the line TEXT on STREAM and return the line that comes back."
+      (write-sequence (text-octets text) stream)
+      (finish-output stream)
+      (let next ((characters '()))
+        (let ((byte (read-byte stream nil)))
+          (if (or (null byte) (= byte 10))
+              (coerce (nreverse characters) 'string)
+              (next (cons (code-char byte) characters))))))
+    (defun ask-again (stream tcb text connect)
+      "ASK as an HTTP client with a pool of connections does: on an error of the kept STREAM, over TCB, close it in
+the error's handler, open another with CONNECT and ask that.  Return the answer and the stream it came from."
+      (let ((reusing t))
+        (block nil
+          (tagbody
+           retry
+             (handler-bind ((error (lambda (e)
+                                     (when reusing
+                                       (format t "~&BROKEN ~A LOCKS ~S~%" e (locks-held tcb))
+                                       (format t "~&WRITE ~A~%"
+                                               (handler-case (djos-system::tcp-write tcb #(65)) (error (e) (princ-to-string e))))
+                                       (format t "~&ABORT ~S~%"
+                                               (handler-case (list (close stream :abort t) (open-stream-p stream))
+                                                 (error (e) (princ-to-string e))))
+                                       (setq reusing nil stream (funcall connect))
+                                       (go retry)))))
+               (return (values (ask stream text) stream))))))))
+  "Guest functions for the tests of connections the peer has reset: the reset itself, and a client that recovers in
+the error's handler, as Dexador does.")
+
+(test tcp-reset-while-kept
+  "D210: a connection kept for reuse has been reset by its peer.  The error reaches a handler with neither the
+connection's lock nor the interface's held, whether a write, a read, a write that waits for the peer's window or a
+connect signals it; so the handler can use the connection, close it and open another, which answers.  CLOSE with
+:ABORT sends only its FIN, not what is buffered, which CLOSE without it does."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (listener port) (tcp-server-socket)
+    (let ((peers '()) (closed-port (unused-tcp-port)))
+      (unwind-protect
+           (let ((output
+                   (boot-split
+                    `((in-package "DJOS-CL-USER")
+                      ,@*connection-reset-forms*
+                      (djos-system::network-start)
+                      (flet ((connect () (djos-system::open-tcp-stream "10.0.2.2" ,port))
+                             (tcb (stream) (djos-system::tcp-stream/connection stream)))
+                        (let ((stream (connect)))
+                          (reset-connection (tcb stream))
+                          (multiple-value-bind (answer stream) (ask-again stream (tcb stream) "ECHO answered" #'connect)
+                            (format t "~&ANSWER ~S~%" answer)
+                            (close stream)))
+                        (let ((c (tcb (connect))))
+                          (reset-connection c)
+                          (format t "~&READ ~S~%"
+                                  (block nil
+                                    (handler-bind ((error (lambda (e) (return (list (princ-to-string e) (locks-held c))))))
+                                      (djos-system::tcp-read c (make-array 1 :element-type '(unsigned-byte 8)))))))
+                        (let ((c (tcb (connect))))
+                          (setf (djos-system::tcb/snd-wnd c) 0)
+                          (djos-system::make-thread (lambda () (sleep 1/5) (reset-connection c)))
+                          (format t "~&WINDOW ~S~%"
+                                  (block nil
+                                    (handler-bind ((error (lambda (e) (return (list (princ-to-string e) (locks-held c))))))
+                                      (djos-system::tcp-write c #(1 2 3) :timeout 10)))))
+                        (format t "~&CONNECT ~S~%"
+                                (block nil
+                                  (handler-bind ((error (lambda (e)
+                                                          (return (list (not (null (search "TCP connection to 10.0.2.2" (princ-to-string e))))
+                                                                        (djos-system::holding-mutex?
+                                                                         (djos-system::network-interface/lock djos-system::*interface*)))))))
+                                    (djos-system::tcp-connect "10.0.2.2" ,closed-port :timeout 1))))
+                        (dolist (abort '(nil t))
+                          (let* ((stream (connect)) (c (tcb stream)) (before (djos-system::tcb/snd-nxt c)))
+                            (write-sequence (text-octets "ECHO kept back") stream)
+                            (close stream :abort abort)
+                            (format t "~&CLOSE ~S SENT ~D~%" abort (logand (- (djos-system::tcb/snd-nxt c) before) #xFFFFFFFF))))))
+                    :timeout 60 :qemu-arguments (append '("-smp" "2") *qemu-network-arguments*)
+                    :poll (lambda () (setq peers (tcp-serve listener peers))))))
+             (check-guest-lines output
+                                (format nil "BROKEN TCP connection to 10.0.2.2:~D reset by the peer. LOCKS (NIL NIL)" port)
+                                (format nil "WRITE TCP connection to 10.0.2.2:~D reset by the peer." port)
+                                "ABORT (T NIL)" "ANSWER \"answered\""
+                                (format nil "READ (\"TCP connection to 10.0.2.2:~D reset by the peer.\" (NIL NIL))" port)
+                                (format nil "WINDOW (\"TCP connection to 10.0.2.2:~D reset by the peer.\" (NIL NIL))" port)
+                                "CONNECT (T NIL)"
+                                ;; the line and the FIN; the FIN alone
+                                "CLOSE NIL SENT 16" "CLOSE T SENT 1"))
+        (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer/socket peer))))
+        (funcall (sock "SOCKET-CLOSE") listener)))))
+
 ;;; ---- server-side TCP (M9): the guest listens, a host thread connects through QEMU's port forwarding
 
 (defun host-tcp-exchange (port send &key half-close (timeout 60))
@@ -7016,10 +7125,11 @@ keeps interned symbols in a fixed 60 MB space, which the labels of many units in
   "Compile the runtime as one unit, and each of *SEPARATE-RUNTIME-FILES* and each corpus separately, with IR verification
 enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
-    (split-runtime)                     ; the runtime's macros, for the corpora
+    ;; before SPLIT-RUNTIME, whose labels stay: both together no longer fit SBCL's space for symbols
     (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
     (release-labels "RT")
     (sb-ext:gc :full t)
+    (split-runtime)                     ; the runtime's macros, for the corpora
     (dolist (file *separate-runtime-files*)
       (is (plusp (length (djos-clc::unit-object-bytes (runtime-file-forms file) :name "RT" :runtime t)))))
     (release-labels "RT")

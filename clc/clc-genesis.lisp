@@ -672,6 +672,14 @@ stopped job in the background, and kill ends it."
               (:keys (:ctrl-c))
               ":a"
               "(list :ready (djos-system::%interrupt-mask))"
+              ;; an error typed at the prompt is not the interrupted computation's to handle (D210)
+              "(setq *running* t)"
+              "(djos-system::call-and-resignal (lambda () (print :waiting) (do () ((not *running*) :waited))))"
+              (:after ,(format nil "~%:WAITING") (3))
+              "(error \"typed at the prompt\")"
+              ":a"
+              "(setq *running* nil)"
+              ":c"
               "(quit)")
             :memory 2048 :timeout 60 :qemu-arguments '("-smp" "2")))
          (safe (search ":SAFE" output))
@@ -682,7 +690,10 @@ stopped job in the background, and kill ends it."
              (not (search "Keyboard interrupt" output :start2 masked :end2 safe))))
     (is (search "in thread \"worker\"" output) "~A" output)
     (is (search "(:READ :TYPED)" output))
-    (is (= 4 (count-if (lambda (line) (search "Keyboard interrupt (Ctrl-C)" line))
+    (is (search ":WAITED" output) "~A" output)
+    (is (search "Back in debugger level 1 ---- BREAK: Keyboard interrupt (Ctrl-C)" output))
+    ;; five interrupts, and the return to the last one's prompt
+    (is (= 6 (count-if (lambda (line) (search "Keyboard interrupt (Ctrl-C)" line))
                        (uiop:split-string output :separator '(#\Newline)))))
     (is (search "(:READY 0)" output))))
 

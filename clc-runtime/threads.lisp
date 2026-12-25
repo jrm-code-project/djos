@@ -395,7 +395,9 @@ masks interrupts. Return NIL for a finished or foreign thread. Self-delivery als
                  (when *debugger-reading*         ; only the line typed at the debugger's prompt is dropped
                    (setq *console-line* nil)
                    (funcall *debugger-reading*))
-                 (let ((*debugger-interactive* t) (*listener-reading* nil) (*console-line* nil)
+                 ;; no handler of the interrupted computation's is meant for an error typed at the prompt
+                 (let ((*handler-clusters* nil)
+                       (*debugger-interactive* t) (*listener-reading* nil) (*console-line* nil)
                        (*standard-input* *console*) (*standard-output* *console*))
                    (break "Keyboard interrupt (Ctrl-C)"))))))))
 
@@ -611,17 +613,22 @@ Waiting for a mutex the thread holds already is an error."
   (call-with-lock-attempts mutex (lambda (m) (grab-mutex m :waitp nil))
                            #'release-mutex deadline function))
 
-(defun call-with-masked-mutex (mutex thunk)
+(defun call-with-masked-mutex (mutex thunk &optional deadline)
   "Defer async callbacks from acquisition through release, including any non-local exit."
-  (without-interrupts (call-with-mutex mutex thunk)))
+  (without-interrupts (call-with-mutex mutex thunk deadline)))
 
-(defun call-with-io-mutex (mutex thunk)
-  "Call THUNK holding MUTEX, a device's or a volume's, such that no debugger ever runs while it is held:
-interrupts (Ctrl-C) wait until it is released, and a serious condition is signalled again outside it, as
-%CALL-WITH-KERNEL-LOCK does.  Else file I/O at the debugger's prompt would wait for the thread's own mutex,
-and every other thread's for the user (D209)."
-  (handler-case (call-with-masked-mutex mutex thunk)
+(defun call-and-resignal (thunk)
+  "Call THUNK, and signal a serious condition it does not handle again here, once it has been left.  A handler
+runs on top of what signalled, so one established outside a lock would otherwise run with the lock held (D210)."
+  (handler-case (funcall thunk)
     (serious-condition (condition) (error condition))))
+
+(defun call-with-io-mutex (mutex thunk &optional deadline)
+  "Call THUNK holding MUTEX, a device's, a volume's or a connection's, such that no handler or debugger ever runs
+while it is held: interrupts (Ctrl-C) wait until it is released, and a serious condition is signalled again
+outside it, as %CALL-WITH-KERNEL-LOCK does.  Else I/O in a handler or at the debugger's prompt would wait for the
+thread's own mutex, and every other thread's for the user (D209)."
+  (call-and-resignal (lambda () (call-with-masked-mutex mutex thunk deadline))))
 
 (defun call-with-recursive-mutex (mutex thunk)
   "Call THUNK holding MUTEX, which the running thread may hold already."

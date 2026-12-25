@@ -4344,5 +4344,4 @@ window, which Windows allows. A disabled window keeping GetActiveWindow. WM_MOUS
 VMBus). The debugger's backtrace of an I/O error starts where it left the mutex, not in the driver.
 
 **Not yet.** An interrupt that throws just as `get-completion` returns still loses the packet; a worker that must not lose one
-calls it under `without-interrupts`. The network's mutex is still held with interrupts on: at the debugger's prompt its owner
-now gets the error, but other threads wait until the prompt is left.
+calls it under `without-interrupts`. The network was left out, and hung the same way: D210.

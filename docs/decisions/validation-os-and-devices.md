@@ -5,6 +5,24 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A broken connection's error is heard outside the network's locks, and `close` with `:abort` sends nothing (D210, 2026-12-25).
+  - The hang was found in the memory of a chatbot's guest, read from the host: the listener's thread owned a connection's
+    mutex and waited for it, in Dexador's handler for "reset by the peer", on top of the `tcp-write` that signalled it.
+  - CLC-QEMU `tcp-reset-while-kept` (9/9): a kept connection gets a RST segment. A write, a read, a write waiting for the
+    window and a refused connect are heard with neither lock held; the handler closes the stream with `:abort`, opens another
+    and is answered. An aborted `close` sends 1 sequence number, the FIN, and a plain one 16. Before the change
+    one or both locks were held in all four cases, and the handler's close was refused.
+  - `tls-reset-while-kept` (6/6): the same through the `cl+ssl` client and Alpine's OpenSSL, against `s_server` on the host.
+    It fails before D210, and before D209 it hangs where the chatbot did. With only the client's `close` undone, the abort
+    signals the reset again.
+  - `ctrl-c-listener` (9/9) also types an error at Ctrl-C's prompt inside a computation that handles errors: the debugger goes
+    to level 2 and back, and the computation continues. With the handlers left in place, the debugger ends.
+  - `ir-verifies-runtime` had been passing with 1 MB of SBCL's 63 MB for symbols to spare, and this change's 697 labels (on
+    446,440) used it up. It now compiles the single unit before `split-runtime`, not after: the peak was both units' labels.
+  - 47 affected CLC-QEMU tests passed under WHPX: the network, HTTP, Win32 sockets and TLS; threads, interrupts and
+    checkpoint locks; library cages; FAT32, LFS and NTFS; the debugger; ASDF and Quicklisp, whose overrides changed; images.
+    So did smoke, `ir-verifies-runtime` (64/64) and `runtime-build-fixed-point` (137/137). The full suite was not run, nor
+    anything on Hyper-V, nor Dexador itself against a server that resets it.
 - A checkpoint the save accepts can be restored (D207, 2026-12-25).
   - A checkpoint of 1,082,181,395 bytes, 791 MiB of it vectors, was refused with 16 GiB, where 2.5U is 775 MiB. A copy of it
     resumed with 20 GiB. It carries its own kernel, so the change does not help it with 16 GiB.
