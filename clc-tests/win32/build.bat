@@ -37,6 +37,8 @@ cl /nologo /W4 /O2 /MT /Brepro attach.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro raise.c /link /Brepro user32.lib gdi32.lib
 cl /nologo /W4 /O2 /MT /Brepro owned.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro othertext.c /link /Brepro /MANIFEST:EMBED /MANIFESTINPUT:codepage.manifest user32.lib
+rc /nologo keys.rc
+cl /nologo /W4 /O2 /MT /Brepro keys.c keys.res /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro win_callback_test.c /link /Brepro /SUBSYSTEM:WINDOWS user32.lib gdi32.lib
 rem the same program by the Tiny C Compiler 0.9.27 that the test tcc-program fetches
 ..\..\build\tcc\extract\tcc\tcc.exe -mwindows -o win_callback_test-tcc.exe win_callback_test.c

@@ -1,0 +1,7 @@
+#include <windows.h>
+
+KEYS ACCELERATORS
+BEGIN
+    "S", 7, VIRTKEY, CONTROL
+    "S", 8, VIRTKEY, CONTROL, SHIFT
+END

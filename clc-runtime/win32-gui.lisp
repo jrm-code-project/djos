@@ -4,8 +4,10 @@
 ;;; A Win32 program's windows are drawn on one screen canvas (graphics.lisp), the desktop under them.
 ;;; Calls that send messages to a window procedure (CreateWindowExW, DispatchMessageW, ...) are
 ;;; :CALLBACK functions: they run on the program's Lisp thread (win32.lisp), which calls ring 3 back
-;;; with %W-CALL-BACK.  GetMessageW waits on the program's own thread.  Input comes from WIN32-MOUSE
-;;; and WIN32-KEY, routed to the window under the point (or the one holding the capture).
+;;; with %W-CALL-BACK.  GetMessageW waits on the program's own thread.  Input comes from the mouse
+;;; (WIN32-MOUSE), routed to the window under the point (or the one holding the capture), and from the
+;;; keyboards (W-KEYBOARD-HOOK, D198), routed to the program that has the keyboard; WIN32-MOUSE and
+;;; WIN32-KEY make input from Lisp.
 
 (in-package "DJOS-SYSTEM")
 
@@ -29,6 +31,8 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
   (serving 0)                           ; how many messages sent by other threads it is in (InSendMessage)
   (classes '())                         ; W-CLASS
   (posted '())                          ; posted messages, oldest first: (hwnd message wparam lparam)
+  (kept nil)                            ; the one of POSTED that PeekMessage looked at and left: the next message (D198)
+  (typed '())                           ; what the keys that went down type, (vk . character code), for TranslateMessage
   (input '())                           ; input messages, oldest first
   (quit nil)                            ; PostQuitMessage's code, once called
   (seen '())                            ; what was queued when the program last looked (W-QUEUED's items)
@@ -295,6 +299,7 @@ by 480 canvas without a framebuffer."
         (when (and fb (mouse-start :width (canvas/width canvas) :height (canvas/height canvas)))
           (add-mouse-hook #'w-mouse-hook)
           (multiple-value-bind (x y) (mouse-position) (set-canvas-cursor canvas x y)))
+        (when fb (setq *keyboard-hook* #'w-keyboard-hook))               ; D198
         canvas)))
 
 (defvar *w-mouse-buttons* 0 "The mouse's buttons at its last packet.")
@@ -530,7 +535,7 @@ and else left alone."
           (left (+ x (if (w-has-border? style) +w-border+ 0)))
           (inner (- w (if (w-has-border? style) (* 2 +w-border+) 0))))
       (when (w-has-caption? style)
-        (let ((navy (if (w-window/enabled window) (w-color 0 0 128) (w-color 128 128 128)))
+        (let ((navy (if (and (w-window/enabled window) (w-keyed? window)) (w-color 0 0 128) (w-color 128 128 128)))
               (close-x (- (+ left inner) 18)))
           (fill-rectangle canvas left top inner +w-caption+ navy)
           ;; the title, on 8-pixel columns
@@ -848,6 +853,38 @@ keep its pixels and have the rest painted."
   "GUI's thread and those attached to it come to the foreground: the user clicked on a window of theirs, or it was shown or
 given to SetForegroundWindow.  SetFocus raises a window without this, as on Windows."
   (setf (w-input/front (w-gui/shared gui)) (incf *w-fronts*)))
+
+;;; ---- who has the keyboard (D198)
+
+(defvar *w-keyboard* nil
+  "The program whose windows get the keyboards' keys, its main W-GUI, or NIL: the console.  A program without visible
+windows loses it at the next key.")
+(defvar *w-chosen* nil "The window the last switching key (W-SWITCH-KEYBOARD) went to, or NIL since the keyboard moved otherwise.")
+(defvar *w-keys-down* '()
+  "The keys down whose press did not go to the console: (index vk . gui), the W-GUI that is to hear of the release, or
+NIL for a switching key.")
+
+(defun w-program-windows (main)
+  "The visible top-level windows of the program whose main W-GUI is MAIN, topmost first."
+  (remove-if-not (lambda (w) (and (w-window/visible w) (null (w-window/parent w)) (eq (w-gui/main (w-window/gui w)) main)))
+                 *w-windows*))
+
+(defun w-keyed? (window)
+  "Whether WINDOW's program has the keyboard, as its caption's color says; true where no keyboard is routed."
+  (or (null *keyboard-hook*) (eq *w-keyboard* (w-gui/main (w-window/gui window)))))
+
+(defun w-give-keyboard (main)
+  "The keyboard goes to the program whose main W-GUI is MAIN, or with NIL to the console; the frames of the programs that
+lost and got it are drawn again, each by its window's thread."
+  (let ((old *w-keyboard*))
+    (setq *w-chosen* nil)
+    (unless (eq old main)
+      (setq *w-keyboard* main)
+      (when *keyboard-hook*
+        (dolist (program (list old main))
+          (dolist (window (and program (w-program-windows program)))
+            (let ((window window))
+              (w-ask (w-window/gui window) (lambda () (when (member window *w-windows*) (w-refresh-frame window))) :wait? nil))))))))
 
 (defun w-attach (gui to)
   "Have the threads of GUI and TO share their input state: that of the one last in the foreground, as Windows does.  The input state given up, or NIL when they shared one already."
@@ -1540,6 +1577,10 @@ delayed rendering (WM_RENDERALLFORMATS, D164)."
 active one, whose keys these are, if ACTIVATE?."
   (unless (eq (not show) (not (w-window/visible window)))
     (let ((before (and (w-shown? window) (w-frame-pieces window))))
+      ;; a program's first window takes the keyboard, a later one only the program's own (D198)
+      (when (and show activate? (null (w-window/parent window)))
+        (let ((main (w-gui/main (w-window/gui window))))
+          (unless (or (eq main *w-keyboard*) (w-program-windows main)) (w-give-keyboard main))))
       (setf (w-window/visible window) (and show t))
       (when (and show activate? (null (w-window/parent window)))
         (w-restack window :top)
@@ -1613,11 +1654,17 @@ the call is DefWindowProcA, its text narrow."
           ((and (= message #x112) (= (logand (%w-arg 2) #xFFF0) #xF060)) ; WM_SYSCOMMAND SC_CLOSE
            (w-send window #x10 0 0) 0)
           ((= message #x20) (w-default-set-cursor window (%w-arg 2) (%w-arg 3))) ; WM_SETCURSOR (D161)
+          ((= message #x104) (w-default-system-key window (%w-arg 2)))           ; WM_SYSKEYDOWN (D198)
           ((= message #xF)                                          ; WM_PAINT
            (w-erase-region window)
            (w-painted window)
            0)
           (t 0))))
+
+(defun w-default-system-key (window wparam)
+  "The default for WM_SYSKEYDOWN of the key WPARAM in WINDOW: Alt+F4 closes its top-level window; 0."
+  (when (= (ldb (byte 16 0) wparam) 115) (w-send (w-top-level window) #x112 #xF060 0))
+  0)
 
 (defun w-get-system-metrics ()
   "Return the requested screen dimension or fixed GUI metric in pixels, or zero for an unknown
@@ -1700,22 +1747,32 @@ length."
 ;;; ---- messages
 
 (defun w-message-for-input (gui event)
-  "EVENT (:mouse x y message buttons), (:key vk down-p alt-p) or (:char code) as a message: (hwnd message wparam
-lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled window's mouse input is dropped."
+  "EVENT (:mouse x y message buttons), (:key vk down-p alt-p character scan) or (:char code handle system-p) as a message:
+(hwnd message wparam lparam), or NIL.  Keys go to the program's topmost enabled window; a disabled window's mouse input is
+dropped.  CHARACTER is the code the key types, for TranslateMessage, whose :CHAR goes to the window HANDLE; SCAN is the
+key's scan code, plus 256 for an extended one."
   (if (member (first event) '(:key :char))
-      (let ((window (w-key-window gui)))
+      (let ((window (w-key-window gui)) (handle (and (eq (first event) :char) (third event))))
+        (if handle
+            (and (or (w-control-of handle) (lookup-w-window handle))
+                 (list handle (if (fourth event) #x106 #x102) (second event) 1))          ; WM_SYSCHAR, WM_CHAR
         (and window
              (or (eq (w-window/gui window) gui) (w-own-gui? (w-window/gui window)))   ; an attached thread's may be
              (let ((m (if (eq (first event) :char)
                           (list (w-window/handle window) #x102 (second event) 1) ; WM_CHAR
-                          (destructuring-bind (vk down? &optional alt?) (rest event)
-                            ;; the keys down, for GetKeyState and Shift+Tab (D159)
-                            (setf (w-gui/keys gui) (if down? (adjoin vk (w-gui/keys gui)) (remove vk (w-gui/keys gui))))
-                            ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
-                            (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
-                                  (logior (if down? 1 #xC0000001) (if alt? #x20000000 0)))))))
+                          (destructuring-bind (vk down? &optional alt? character (scan 0)) (rest event)
+                            (let ((repeat? (and down? (member vk (w-gui/keys gui)))))
+                              ;; the keys down, for GetKeyState and Shift+Tab (D159)
+                              (setf (w-gui/keys gui) (if down? (adjoin vk (w-gui/keys gui)) (remove vk (w-gui/keys gui))))
+                              (when down?
+                                (setf (w-gui/typed gui)
+                                      (append (and character (list (cons vk character))) (remove vk (w-gui/typed gui) :key #'car))))
+                              ;; WM_KEYDOWN/UP, with Alt WM_SYSKEYDOWN/UP and the context bit
+                              (list (w-window/handle window) (+ (if down? #x100 #x101) (if alt? 4 0)) vk
+                                    (logior (if down? 1 #xC0000001) (ash scan 16) (if repeat? #x40000000 0)
+                                            (if alt? #x20000000 0))))))))
                ;; to the focused child control, if any (D156)
-               (or (and *w-key-input* (funcall *w-key-input* window m)) m))))
+               (or (and *w-key-input* (funcall *w-key-input* window m)) m)))))
       (destructuring-bind (x y message buttons) (rest event)
         (when (member message '(#x201 #x204 #x207))
           ;; a click raises; it activates when its message is dispatched (W-CLICK-ACTIVATES), on the frame at once
@@ -1825,7 +1882,11 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
    (lambda ()
      (w-look gui)
      (let ((m
-     (or (loop while (w-gui/input gui)
+     (or (let ((kept (shiftf (w-gui/kept gui) nil)))                      ; what PeekMessage left comes before newer input
+           (when (and kept (member kept (w-gui/posted gui) :test #'eq))
+             (setf (w-gui/posted gui) (remove kept (w-gui/posted gui) :count 1 :test #'eq))
+             kept))
+         (loop while (w-gui/input gui)
                do (let ((input (w-gui/input gui)))
                     (setf (w-gui/input gui) (rest input))
                     (let ((m (w-message-for-input gui (first input))))
@@ -1855,7 +1916,7 @@ WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
   (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u64 b 0 (first m))
     (put-u32 b 8 (second m))
-    (put-u64 b 16 (ldb (byte 64 0) (if (or wide? (/= (second m) #x102)) (third m) (w-narrow-char (third m)))))
+    (put-u64 b 16 (ldb (byte 64 0) (if (or wide? (not (member (second m) '(#x102 #x106)))) (third m) (w-narrow-char (third m)))))
     (put-u64 b 24 (ldb (byte 64 0) (fourth m)))
     (put-u32 b 32 (w-tick))
     (put-u32 b 36 (ldb (byte 32 0) (car (w-gui/point (w-gui/main gui)))))
@@ -1878,6 +1939,22 @@ one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character nar
       (unless (w-serve-requests gui)                                      ; D164: other programs' sent messages
         (w-unlocked (lambda () (sleep 1/100)))))))
 
+(defun w-translate-key (gui handle message vk)
+  "TranslateMessage's work for the MESSAGE of the key VK to the window or control HANDLE of GUI's thread: when a key went
+down that types a character, its WM_CHAR, or with Alt WM_SYSCHAR, is the next message to HANDLE (D198)."
+  (let ((typed (and (member message '(#x100 #x104)) (assoc vk (w-gui/typed gui)))))
+    (when typed
+      (call-with-mutex (w-gui/lock gui)
+        (lambda () (push (list :char (cdr typed) handle (= message #x104)) (w-gui/input gui)))))))
+
+(defun w-translate-message ()
+  "TranslateMessage (msg): the character of a key that went down (W-TRANSLATE-KEY); 1 for a key's message, else 0."
+  (let* ((b (w-read (%w-arg 0) 32)) (message (little-endian-u32 b 8)))
+    (cond ((member message '(#x100 #x101 #x104 #x105))
+           (w-translate-key (current-w-gui) (u64 b 0) message (u64 b 16))
+           1)
+          (t 0))))
+
 (defun w-dispatch-message ()
   "Route a MSG to its timer callback or window procedure, clearing pending paint state after
 WM_PAINT."
@@ -1892,14 +1969,21 @@ WM_PAINT."
                 (t (w-send window message wparam lparam)))))))
 
 (defun w-translate-accelerator ()
-  "Send WM_COMMAND for a matching virtual-key accelerator and return one, or zero for no match."
-  ;; TranslateAcceleratorW (window, table, msg): a virtual-key accelerator's WM_COMMAND
+  "Send WM_COMMAND for a matching accelerator and return one, or zero for no match: a virtual key with just the Shift,
+Ctrl and Alt it names (D198), or a character."
+  ;; TranslateAcceleratorW (window, table, msg)
   (let* ((table (w-object (%w-arg 1)))
          (b (w-read (%w-arg 2) 32))
          (message (little-endian-u32 b 8)) (key (ldb (byte 16 0) (u64 b 16)))
-         (window (lookup-w-window (%w-arg 0))))
-    (if (and window (consp table) (eq (car table) :accelerators) (member message '(#x100 #x104)))
-        (let ((entry (find-if (lambda (e) (and (logtest (first e) 1) (= (second e) key))) (cdr table))))
+         (window (lookup-w-window (%w-arg 0))) (down (w-gui/keys (current-w-gui)))
+         (key? (member message '(#x100 #x104)))
+         ;; FSHIFT, FCONTROL, FALT
+         (modifiers (logior (if (and key? (member 16 down)) 4 0) (if (and key? (member 17 down)) 8 0)
+                            (if (member message '(#x104 #x106)) 16 0))))
+    (if (and window (consp table) (eq (car table) :accelerators) (or key? (member message '(#x102 #x106))))
+        (let ((entry (find-if (lambda (e) (and (eq (logtest (first e) 1) (and key? t)) (= (second e) key)
+                                               (= (logand (first e) (if key? 28 16)) modifiers)))
+                              (cdr table))))
           (if entry
               (progn (w-send window #x111 (logior (third entry) #x10000) 0) 1)
               0))
@@ -2226,7 +2310,7 @@ storage. Return zero on failure."
     ("user32.dll" "SetTimer" :int w-set-timer)
     ("user32.dll" "ShowWindow" :callback w-show-window)
     ("user32.dll" "TranslateAcceleratorW" :callback w-translate-accelerator)
-    ("user32.dll" "TranslateMessage" :int w-zero)
+    ("user32.dll" "TranslateMessage" :int w-translate-message)
     ("user32.dll" "UpdateWindow" :callback w-update-window)
     ("user32.dll" "wsprintfW" :int w-wsprintf)
     ("ucrtbase.dll" "__acrt_iob_func" :int w-acrt-iob-func)
@@ -2286,6 +2370,9 @@ during a drag (*W-DRAGGING*, D164)."
          ;; the capture of an attached thread's window
          (captor (and gui (not *w-dragging*) (lookup-w-window (w-gui/capture gui))))
          (gui (if captor (w-window/gui captor) gui)))
+    ;; a press takes the keyboard to the program there, or beside the windows to the console (D198)
+    (when (and button down (not *w-dragging*) (not captor))
+      (w-give-keyboard (and window (w-gui/main (w-window/gui window)))))
     (when gui
       (setf (w-gui/point (w-gui/main gui)) (cons x y))
       (let* ((bit (case button (:left 1) (:right 2) (:middle #x10) (t 0)))
@@ -2322,6 +2409,115 @@ down before and up after (D159), and with CONTROL, Ctrl (D163)."
         (when shift (w-post-input gui (list :key 16 nil nil)))
         (when control (w-post-input gui (list :key 17 nil nil))))
       (w-window/handle window))))
+
+;;; ---- the keyboards (D198)
+
+(defparameter *w-named-keys*
+  '((:backspace . 8) (:tab . 9) (:return . 13) (:keypad-enter . 13) (:lshift . 16) (:rshift . 16) (:lctrl . 17) (:rctrl . 17)
+    (:lalt . 18) (:ralt . 18) (:caps-lock . 20) (:escape . 27) (:key-space . 32) (:page-up . 33) (:page-down . 34) (:end . 35)
+    (:home . 36) (:left . 37) (:up . 38) (:right . 39) (:down . 40) (:print-screen . 44) (:insert . 45) (:delete . 46)
+    (:begin . 12) (:lgui . 91) (:rgui . 92) (:menu . 93) (:key-keypad-multiply . 106) (:keypad-plus . 107)
+    (:keypad-minus . 109) (:keypad-divide . 111) (:f1 . 112) (:f2 . 113) (:f3 . 114) (:f4 . 115) (:f5 . 116) (:f6 . 117)
+    (:f7 . 118) (:f8 . 119) (:f9 . 120) (:f10 . 121) (:f11 . 122) (:f12 . 123) (:num-lock . 144) (:scroll-lock . 145)
+    (:intl-backslash . 226))
+  "The virtual keys of the keys that are the same in every layout, by logical key (keystate.lisp).")
+
+(defparameter *w-punctuation-keys*
+  '((#\; . 186) (#\: . 186) (#\= . 187) (#\+ . 187) (#\, . 188) (#\< . 188) (#\- . 189) (#\_ . 189) (#\. . 190) (#\> . 190)
+    (#\/ . 191) (#\? . 191) (#\` . 192) (#\~ . 192) (#\[ . 219) (#\{ . 219) (#\\ . 220) (#\| . 220) (#\] . 221) (#\} . 221)
+    (#\' . 222) (#\" . 222))
+  "The VK_OEM_ keys by the characters on them in the US layouts.")
+
+(defun w-character-virtual-key (plain shifted)
+  "The virtual key of the key that types PLAIN, and SHIFTED with Shift (characters or NIL): its letter's or digit's, else
+its punctuation's; or NIL."
+  (let ((digit (find-if (lambda (c) (and c (char<= #\0 c #\9))) (list plain shifted))))
+    (cond ((and plain (alpha-char-p plain) (< (char-code plain) 128)) (char-code (char-upcase plain)))
+          (digit (char-code digit))
+          (t (cdr (or (assoc plain *w-punctuation-keys*) (assoc shifted *w-punctuation-keys*)))))))
+
+(defun w-virtual-key (ks key-id)
+  "The virtual key of the logical key KEY-ID, by the layout, as on Windows: the key that types an A is VK_A wherever it
+is; the keypad's follow Num Lock; NIL for none."
+  (let ((keypad (assoc key-id *keypad-keys*)) (scan (character-key-scancode key-id)))
+    (cond ((cdr (assoc key-id *w-named-keys*)))
+          (keypad (let ((digit (second keypad)))
+                    (cond ((not (keystate/num-lock? ks)) (cdr (assoc (third keypad) *w-named-keys*)))
+                          ((eql digit #\.) 110)
+                          (t (+ 96 (digit-char-p digit))))))
+          (scan (flet ((in (layout) (w-character-virtual-key (keymap-character layout nil scan) (keymap-character layout t scan))))
+                  (or (in (keystate/layout ks)) (in 0)))))))
+
+(defun w-typed-character (event)
+  "The code of the character TranslateMessage makes of the key EVENT, or NIL: with Ctrl, a letter's control character."
+  (let ((code (key-event-code event)) (ctrl? (key-event-ctrl? event)) (alt? (or (key-event-meta? event) (key-event-hyper? event))))
+    (cond ((or (key-event-super? event) (and ctrl? alt?)) nil)
+          ((characterp code)
+           (cond ((or (not ctrl?) (eql code #\Space)) (char-code code))
+                 ((or (alpha-char-p code) (find code "[\\]")) (control-code code))))
+          (t (case code (:return (if ctrl? 10 13)) (:tab (if ctrl? nil 9)) (:backspace (if ctrl? 127 8)) (:escape 27))))))
+
+(defun w-keyboard-gui ()
+  "The W-GUI the keyboards' keys go to: in the program that has the keyboard the thread last in the foreground, or one
+attached to it whose window has the focus; the program in DoDragDrop during a drag; NIL for the console, to which the
+keyboard of a program without visible windows returns."
+  (let* ((windows (and *w-keyboard* (w-program-windows *w-keyboard*)))
+         (enabled (or (remove-if-not #'w-window/enabled windows) windows))
+         (front (and enabled (reduce (lambda (a b) (if (> (w-input/front (w-gui/shared b)) (w-input/front (w-gui/shared a))) b a))
+                                     (mapcar #'w-window/gui enabled)))))
+    (cond (*w-dragging*)
+          (front (let ((window (w-key-window front))) (if window (w-window/gui window) front)))
+          (t (when *w-keyboard* (w-give-keyboard nil)) nil))))
+
+(defun w-switch-keyboard (back?)
+  "Take the keyboard to the next of the visible top-level windows in the order they were made, which comes to the top, and
+after the last to the console; BACK?, to the one before."
+  (let* ((windows (sort (remove-if-not (lambda (w) (and (w-window/visible w) (w-window/enabled w) (null (w-window/parent w)))) *w-windows*)
+                        #'< :key #'w-window/handle))
+         (stops (cons nil windows))
+         (gui (w-keyboard-gui))
+         (now (if (and gui (member *w-chosen* windows)) *w-chosen* (and gui (w-active-window gui))))
+         (next (nth (mod (+ (or (position now stops) 0) (if back? -1 1)) (length stops)) stops)))
+    (w-give-keyboard (and next (w-gui/main (w-window/gui next))))
+    (when next
+      (setq *w-chosen* next)
+      (w-foreground (w-window/gui next))
+      (w-ask (w-window/gui next)
+             (lambda () (when (and (member next *w-windows*) (w-may-activate? next)) (w-activate next)))
+             :wait? nil))))
+
+(defun w-post-text (gui code)
+  "Post the character CODE, typed without a key, to GUI: Enter, Tab, Backspace and Escape as their keys."
+  (let ((vk (case code ((10 13) 13) ((8 9 27) code))))
+    (cond (vk (w-post-input gui (list :key vk t nil vk)) (w-post-input gui (list :key vk nil nil)))
+          (t (w-post-input gui (list :char code))))))
+
+(defun w-keyboard-hook (ks key-id index make? event)
+  "*KEYBOARD-HOOK* (D198): a key goes to the program that has the keyboard, its release to where its press went.  While
+there are windows, Alt+Tab, with Shift backwards, and Scroll Lock, for a DJOS whose host keeps Alt+Tab, move the keyboard
+among them and the console."
+  (let ((down (assoc index *w-keys-down*))
+        (alt? (and (or (keystate-meta? ks) (keystate/ralt? ks)) (not (keystate-ctrl? ks))))
+        (scan (logior (logand index 127) (if (logtest index 128) 256 0))))
+    (cond ((eq key-id :text)
+           (let ((gui (w-keyboard-gui))) (when gui (w-post-text gui (char-code (key-event-code event))) t)))
+          ((not make?)
+           (when down
+             (setq *w-keys-down* (remove down *w-keys-down*))
+             (when (cddr down) (w-post-input (cddr down) (list :key (cadr down) nil alt? nil scan)))
+             t))
+          ((and down (null (cddr down))) t)                                ; a switching key repeats
+          ((and (or (eq key-id :scroll-lock) (and (eq key-id :tab) alt?))
+                (some (lambda (w) (and (w-window/visible w) (null (w-window/parent w)))) *w-windows*))
+           (push (list* index 0 nil) *w-keys-down*)
+           (w-switch-keyboard (keystate-shift? ks))
+           t)
+          (t (let ((gui (w-keyboard-gui)) (vk (w-virtual-key ks key-id)))
+               (when gui
+                 (when vk
+                   (setq *w-keys-down* (cons (list* index vk gui) (remove down *w-keys-down*)))
+                   (w-post-input gui (list :key vk t alt? (and event (w-typed-character event)) scan)))
+                 t))))))
 
 (defun win32-windows ()
   "The visible top-level windows, topmost first: (handle title (x y width height) client-rectangle)."

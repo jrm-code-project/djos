@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The keyboards type at Win32 windows (D198, 2026-12-24).
+  - CLC-QEMU `win32-keyboard` (51/51): two copies of `keys.c` typed at on QEMU's PS/2 keyboard, through its monitor: keys,
+    characters, accelerators, an edit control, both layouts, Alt+F4, and the keyboard moved by Scroll Lock, Alt+Tab and clicks.
+    The expected lines are from Windows' documentation; `keys.exe` was not run on Windows.
+  - The other 20 GUI tests of clc-programs-win32.lisp, `genesis-disk-listener`, `genesis-disk-console`, `usb-keyboard`,
+    `console-scrollback`, `console-unicode`, the Ctrl-C tests, `debugger-restarts` and smoke pass. The full suite was not run.
+  - On the listener disk a program from Microsoft's compiler took digits in its edit control, in the foreground and in the
+    background, and the listener took what was typed between and after.
+  - Not tried: a USB or a Hyper-V keyboard at a window (they share the decoder), and a hand on a real one.
 - The listener's init file, and a boot that ends with the chatbot listening (D197, 2026-12-24).
   - CLC-QEMU `listener-init-file` (5/5): a good init file, and one whose error leaves the listener and what it had done.
     `genesis-disk-listener` 83/83. Smoke passed; the full suite was not run.

@@ -144,18 +144,30 @@ if there is no scheduler, vector or I/O APIC: the mouse is then polled."
       (when (and (plusp vector) (route-isa-irq 12 vector)) (setq *mouse-vector* vector))))
   *mouse-vector*)
 
+(defun i8042-hold-keyboard ()
+  "Have the keyboard keep its bytes until the command byte is written again without bit 4, and queue those that already
+came for the console: a key typed meanwhile must not pass for the controller's answer (D198)."
+  (i8042-write #x64 #xAD)
+  (dotimes (i 64)
+    (let ((status (%io-in8 #x64)))
+      (unless (logtest status 1) (return))
+      (let ((byte (%io-in8 #x60)))
+        (when (and (not (logtest status #x20)) (< (length *ps2-keys*) 64)) (setq *ps2-keys* (append *ps2-keys* (list byte)))))))
+  t)
+
 (defun mouse-enable (interrupts?)
   "Enable the i8042 auxiliary clock, with IRQ 12 if INTERRUPTS?, reset mouse defaults and enable
 reporting. Return true on success."
-  ;; the aux port on, its clock (bit 5 clear) and its interrupt (bit 1) in the command byte, then the
+  ;; the aux port on, its clock and the keyboard's (bits 5 and 4 clear) and its interrupt (bit 1) in the command byte, then the
   ;; mouse's defaults and its reports.  The caller holds the i8042.
   (and (/= (%io-in8 #x64) #xFF)
        (i8042-write #x64 #xA8)
+       (i8042-hold-keyboard)
        (i8042-write #x64 #x20)
        (let ((config (i8042-reply nil)))
          (and config
               (i8042-write #x64 #x60)
-              (i8042-write #x60 (logior (logand config (lognot #x22)) (if interrupts? 2 0)))))
+              (i8042-write #x60 (logior (logand config (lognot #x32)) (if interrupts? 2 0)))))
        (mouse-command #xF6)
        (mouse-command #xF4)))
 

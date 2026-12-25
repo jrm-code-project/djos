@@ -2174,6 +2174,123 @@ hangs over the desktop, which shows again; and before that a click on a window b
         (is (search line output) "Missing ~A: ~A" line (after "RAISE-EXIT")))
       (is (not (search "DJOS lacks" output)) "~A" output))))
 
+(defparameter *keyboard-forms*
+  (append *guest-mouse-forms*
+          '((defvar *keys-asked* 0)
+            (defun press (&rest names)
+              "Have the host press and let go each of QEMU's keys NAMES, one after another."
+              (dolist (name names)
+                (format t "~&KEY ~D ~A~%" (incf *keys-asked*) name)
+                ;; the key is let go 100 ms after the host saw the line; its lines come before the next request's
+                (sleep 0.7)))
+            (defun console-keys (what)
+              "Print the keys that went down since the last call and came to the console."
+              (format t "~&CONSOLE ~A ~S~%" what
+                      (loop for event = (djos-system::key-event-dequeue) while event
+                            when (eq (djos-system::key-event-state event) :down) collect (djos-system::key-event-code event))))
+            (defun captions (what)
+              "Print the color of each window's caption, by title: blue with the keyboard, gray without."
+              (sleep 0.3)
+              (format t "~&CAPTIONS ~A~{ ~A~}~%" what
+                      (loop for (nil title (x y)) in (sort (djos-system::win32-windows) #'< :key #'first)
+                            collect (format nil "~A ~(~6,'0X~)" title
+                                            (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* (+ x 200) (+ y 8)))))))
+            (djos-system::load-warm-modules :verbose nil)
+            (djos-system::set-keyboard-layout :qwerty)
+            ;; this kernel has no console, and the firmware leaves the i8042 sending scan-code set 2: translate to set 1
+            (djos-system::i8042-hold-keyboard)
+            (djos-system::i8042-write #x64 #x20)
+            (let ((config (djos-system::i8042-reply nil)))
+              (djos-system::i8042-write #x64 #x60)
+              (djos-system::i8042-write #x60 (logior (logand config (lognot #x10)) #x40)))
+            (let ((flags (+ (djos-system::static-space-base) #.(djos-constants:static-offset :console)
+                            #.(djos-constants:console-offset :flags))))
+              (djos-system::%mem-set32 flags (logior (djos-system::%mem-ref32 flags) 4)))
+            (djos-system::start-console-monitor)
+            (press "x")
+            (console-keys "before")
+            (let ((p (djos-system::run-program "/keys.exe" :root "/w" :wait nil)) (q nil))
+              (djos-system::win32-wait-idle p)
+              (press "a" "shift-b" "ctrl-s" "ctrl-shift-s" "s" "ctrl-c" "ret" "alt-h" "f2" "h" "i" "shift-1" "backspace" "left")
+              (console-keys "first")
+              (setq q (djos-system::run-program "/keys.exe" :root "/w" :arguments '("other") :wait nil))
+              (djos-system::win32-wait-idle q)
+              (press "z")
+              (captions "second")
+              (press "scroll_lock" "q")
+              (console-keys "switched")
+              (captions "switched")
+              (press "scroll_lock" "w")
+              (mouse-to 500 150) (mouse-buttons 1 1 q) (mouse-buttons 0 0 q)
+              (press "e")
+              (mouse-to 500 400) (mouse-buttons 1 1 q) (mouse-buttons 0 0 q)
+              (press "r")
+              (console-keys "clicked")
+              (djos-system::set-keyboard-layout :lisp-dvorak)
+              (press "alt-tab" "k" "alt-f4")
+              (format t "~&FIRST-EXIT ~S~%" (progn (djos-system::process-wait p) (djos-system::process/exit-code p)))
+              (press "m")
+              (console-keys "closed")
+              (press "alt-tab" "alt-f4")
+              (format t "~&SECOND-EXIT ~S~%" (progn (djos-system::process-wait q) (djos-system::process/exit-code q))))
+            (press "y")
+            (console-keys "after")
+            (djos-system::stop-console-monitor)
+            (format t "~&KEYS-DONE~%")))
+  "Guest forms for WIN32-KEYBOARD: a keys.exe, then a second one, typed at on QEMU's keyboard.")
+
+(defparameter *keyboard-lines*
+  '("CONSOLE before (#\\x)"
+    ;; the first program
+    "keys: main down 65 scan 30" "keys: main char 97 scan 0" "keys: main up 65 scan 30"
+    "keys: main down 16 scan 42 shift" "keys: main down 66 scan 48 shift" "keys: main char 66 scan 0 shift"
+    "keys: main down 83 scan 31 ctrl" "keys: command 7" "keys: main down 83 scan 31 shift ctrl" "keys: command 8"
+    "keys: main down 83 scan 31" "keys: main char 115 scan 0"
+    "keys: main down 67 scan 46 ctrl" "keys: main char 3 scan 0 ctrl" "keys: main down 13 scan 28" "keys: main char 13 scan 0"
+    "keys: main sysdown 18 scan 56" "keys: main sysdown 72 scan 35" "keys: main syschar 104 scan 0"
+    "keys: main down 113 scan 60" "keys: edit up 113 scan 60" "keys: edit down 72 scan 35" "keys: edit char 104 scan 0"
+    "keys: edit char 105 scan 0" "keys: edit char 33 scan 0 shift" "keys: edit down 8 scan 14" "keys: edit char 8 scan 0"
+    "keys: edit down 37 scan 331"
+    "CONSOLE first NIL"
+    ;; the second one takes the keyboard, the switching key gives it to the console and then to the first
+    "other: main down 90 scan 44" "other: main char 122 scan 0" "CAPTIONS second keys 808080 other 000080"
+    "CONSOLE switched (#\\q)" "CAPTIONS switched keys 808080 other 808080"
+    "keys: edit down 87 scan 17" "keys: edit char 119 scan 0"
+    ;; a click on the second one, and one beside them
+    "other: main down 69 scan 18" "CONSOLE clicked (#\\r)"
+    ;; Dvorak: the key of QWERTY's K types T
+    "keys: edit down 84 scan 37" "keys: edit char 116 scan 0" "keys: edit sysdown 115 scan 62" "keys: edit \"hiwt\""
+    "FIRST-EXIT 3" "CONSOLE closed (#\\m)" "other: edit \"\"" "SECOND-EXIT 3" "CONSOLE after (#\\f)" "KEYS-DONE")
+  "What WIN32-KEYBOARD's guest prints, in this order, other lines between them.")
+
+(test win32-keyboard
+  "D198: the keyboard types at Win32 programs.  Keys pressed on QEMU's PS/2 keyboard through its monitor reach the program
+that has the keyboard, with their scan codes, by the layout, and TranslateMessage makes their characters; accelerators ask
+for their modifiers; an edit control takes text; Alt+F4 closes.  A new program takes the keyboard, Scroll Lock and Alt+Tab
+move it on, a click takes it to a window or the console, and it is the console's when the program's windows are gone."
+  (let* ((asked 0)
+         (output (remove #\Return
+                         (boot-with-mouse *keyboard-forms* 45983
+                                          (lambda (monitor serial)
+                                            (with-input-from-string (in serial)
+                                              (loop for (line partial?) = (multiple-value-list (read-line in nil)) while line
+                                                    when (and (not partial?) (eql 0 (search "KEY " line)))
+                                                      do (let* ((space (position #\Space line :start 4))
+                                                                (n (and space (parse-integer line :start 4 :end space :junk-allowed t))))
+                                                           (when (and n (> n asked))
+                                                             (setq asked n)
+                                                             (format monitor "sendkey ~A~%" (string-trim '(#\Return #\Space) (subseq line space)))
+                                                             (finish-output monitor))))))
+                                          :extra-files (win32-fixture-files '("keys"))
+                                          :memory 1024 :timeout 120)))
+         (at 0))
+    (dolist (line *keyboard-lines*)
+      (let ((found (search line output :start2 at)))
+        (is (not (null found)) "Missing ~A after: ~A" line (subseq output at (min (length output) (+ at 1500))))
+        (when found (setq at (+ found (length line))))))
+    (is (not (search "DJOS lacks" output)))
+    (is (not (search "keys: main char 19" output)) "An accelerator's key typed its character")))
+
 (defparameter *win32-owned-output*
   '("one owned: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
     "chain: d:destroy(5,hidden,first hidden) d:ncdestroy c:destroy(4,hidden,first hidden) c:ncdestroy b:destroy(3,hidden,first hidden) b:ncdestroy a:destroy(2,hidden,first hidden) a:ncdestroy | left other, focus other"

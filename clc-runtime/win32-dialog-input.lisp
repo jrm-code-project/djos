@@ -270,6 +270,7 @@ WM_CLOSE and the close box are IDCANCEL; its title, wide or narrow; its result."
     (#x201 (w-close-drops dialog nil) 0)                                  ; WM_LBUTTONDOWN
     (#x10 (w-dialog-command dialog 2 0 nil) 0)                            ; WM_CLOSE: IDCANCEL
     (#x112 (when (= (logand wparam #xFFF0) #xF060) (w-dialog-command dialog 2 0 nil)) 0) ; SC_CLOSE
+    (#x104 (w-default-system-key (w-dialog/window dialog) wparam))         ; WM_SYSKEYDOWN: Alt+F4 (D198)
     (t 0)))
 
 (defun w-dialog-code (control)
@@ -315,6 +316,7 @@ W-CONTROL-MESSAGE serves; its result."
                0)
         (#x100 (w-control-key dialog control (ldb (byte 16 0) wparam)) 0) ; WM_KEYDOWN
         (#x102 (w-control-char dialog control (ldb (byte 16 0) wparam)) 0) ; WM_CHAR
+        (#x104 (w-default-system-key (w-dialog/window dialog) wparam))    ; WM_SYSKEYDOWN: Alt+F4 (D198)
         (#x87 (w-dialog-code control))                                    ; WM_GETDLGCODE
         (#xF (let ((*w-painting* t)) (w-redraw-control control)) 0)      ; WM_PAINT
         (#x7 (w-set-focus dialog control) 0)                              ; WM_SETFOCUS
@@ -340,9 +342,10 @@ for it, when that is another of the program's."
 
 (defun w-deliver (dialog target message wparam lparam)
   "Deliver MESSAGE to TARGET, a control or a window under DIALOG's window, as IsDialogMessage does: the dialog
-manager takes the keys it navigates by, the target's procedure gets the rest."
+manager takes the keys it navigates by, the target's procedure gets the rest, a key's character after it (D198)."
   (w-click-activates (w-target-window target) message)
   (unless (and (member message '(#x100 #x102 #x104)) (w-dialog-navigate dialog message wparam))
+    (w-translate-key (current-w-gui) (w-target-handle target) message wparam)
     (if (w-control? target)
         (w-send-control target message wparam lparam)
         (w-send target message wparam lparam))))

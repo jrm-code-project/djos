@@ -14,15 +14,26 @@
   "The decoder's place in a multi-byte sequence (boot state): 0 none, 1 after E0, 2 after E1,
 3 after E1 1D, 4 after E1 9D.")
 
+(defvar *keyboard-hook* nil
+  "NIL, or a function of (keystate key-id index make? event) given each key's transition, a modifier's too, after the
+KEYSTATE has it: INDEX is the key's in KEYSTATE/KEYS, EVENT the key event it makes or NIL.  True when it took the
+transition, which the console then does not get (win32-gui.lisp, D198; boot state).  Text without a key, which a
+hypervisor types, comes with the KEY-ID :TEXT and the index 0.")
+
+(defun keyboard-event-left (ks key-id index make? event)
+  "EVENT, unless *KEYBOARD-HOOK* takes the transition: then NIL."
+  (if (and *keyboard-hook* (funcall *keyboard-hook* ks key-id index make? event)) nil event))
+
 (defun scancode-key-transition (ks code extended?)
   "Applies the set 1 byte CODE (a make code, or a break code with bit 7 set), after E0 when
 EXTENDED?, to the keystate KS; returns the key event, or NIL."
   (let ((key-id (set1-key-id (logand code #x7F) extended?))
+        (index (+ (logand code #x7F) (if extended? 128 0)))
         (make? (not (logtest code #x80))))
     (and key-id
          (progn
-           (keystate-note-key ks (+ (logand code #x7F) (if extended? 128 0)) make?)
-           (process-key-transition ks key-id make?)))))
+           (keystate-note-key ks index make?)
+           (keyboard-event-left ks key-id index make? (process-key-transition ks key-id make?))))))
 
 (defun scancode-decode (ks code)
   "Feeds the set 1 byte CODE to the decoder's state and the keystate KS; returns the key event that

@@ -397,6 +397,7 @@ is a window."
     (cond ((null window) (w-fail 1400 0))
           (t (let ((top (w-top-level window)))
                (w-foreground (w-window/gui top))
+               (when (eq *w-keyboard* (main-w-gui)) (w-give-keyboard (w-gui/main (w-window/gui top))))   ; D198
                (if (w-may-activate? top)
                    (w-activate top)
                    (progn (w-restack top :top)
@@ -751,7 +752,9 @@ range of messages, W-FILTERED-MESSAGE's."
                        (#x12 (setf (w-gui/quit gui) (third m)))
                        (#xF)
                        (t (call-with-mutex (w-gui/lock gui)
-                            (lambda () (push m (w-gui/posted gui)) (push m (w-gui/seen gui)))))))
+                            (lambda ()
+                              (push m (w-gui/posted gui)) (push m (w-gui/seen gui))
+                              (setf (w-gui/kept gui) m))))))
                    m)
                  (w-filtered-message gui hwnd first last remove?))))
       (cond (m (w-write-message gui msg m wide?) 1)

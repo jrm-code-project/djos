@@ -2389,10 +2389,11 @@ redistributable). Beyond D122 it needs:
   - **Bitmaps.** DIBs (1/4/8/16/24/32 bits, palettes, bottom-up or top-down) become pixels in the
     screen's format.
   - **Other resources.** LoadStringW reads string tables; menus are parsed into items (GetMenu,
-    CheckMenuItem); accelerators are virtual keys (TranslateAcceleratorW sends WM_COMMAND).
+    CheckMenuItem); accelerators are virtual keys, since D198 with their
+    modifiers, or characters (TranslateAcceleratorW sends WM_COMMAND).
   - **Messages.** GetMessageW waits on the program's thread, looking every 10 ms. In order it takes:
     input, posted messages, WM_QUIT, WM_PAINT, then due timers (SetTimer).
-  - **Input.** Input is injected from Lisp: `win32-mouse`, `win32-click` and `win32-key`, routed to
+  - **Input.** Input is injected from Lisp (since D124 it comes from the mouse too, since D198 from the keyboards): `win32-mouse`, `win32-click` and `win32-key`, routed to
     the window under the point or the one holding the capture. A left click on the close box is
     WM_SYSCOMMAND SC_CLOSE. `win32-wait-idle` waits until the program waits with nothing to do.
   - **The registry.** It is a Lisp table (`*w-registry*`, kept in images; `win32-registry-set`,
@@ -4209,3 +4210,39 @@ delayed rendering however it is destroyed, WM_CLOSE included, no longer only by 
 
 **Not yet.** When the active window goes and its owner is hidden, DJOS activates the topmost window left; Windows passes over
 the owner's own owner.
+
+## D198. The keyboards type at Win32 windows (D123, D132, D156, D159, D193)
+
+Until now only `win32-key` and `win32-type` made keys for a Win32 program; the keyboards' went to the console, whatever
+window was on top.
+
+**Where a key goes.** `scancode-key-transition` offers each transition, a modifier's too, to `*keyboard-hook*` after the
+keystate has it; what the hook takes makes no console event. `w-screen` sets it to `w-keyboard-hook` when there is a
+framebuffer. PS/2, USB and Hyper-V keyboards all come through there, and so does text Hyper-V types without keys. COM1 does
+not: it is the listener's always.
+
+**Who has the keyboard.** One program (`*w-keyboard*`) or the console. In the program, the thread last in the foreground gets
+the keys, for its focus window (D157, D193). A program's first window takes the keyboard when it shows; a later one does not
+take it from another program or the console, so that a dialog in the background does not catch what is typed at the listener.
+A click takes it to the window under it, or beside all windows to the console. SetForegroundWindow moves it only for the
+program that has it. When that program has no visible window left the console has it again. Alt+Tab goes through the windows
+in the order they were made and then the console, with Shift backwards. Scroll Lock does the same, since the host of a virtual
+machine usually keeps Alt+Tab. A window's caption is blue while its program has the keyboard, else gray. A key's release goes
+where its press went.
+
+**What the program hears.** WM_KEYDOWN and WM_KEYUP, or their WM_SYS forms with Alt, with the scan code, the extended bit and
+the repeat bit. Virtual keys follow DJOS's layout, as Windows' do: the key that types an A is VK_A. TranslateMessage, which
+did nothing, now makes WM_CHAR or WM_SYSCHAR the next message to the same window, Ctrl with a letter its control character;
+IsDialogMessage and modal dialogs do it for keys they do not navigate by. `win32-key` types no character, as before.
+Alt+F4 closes the window by default.
+
+**What typing brought out.**
+- TranslateAccelerator ignored Shift, Ctrl and Alt, so that a plain S would have been Ctrl+S. It asks for them now, and knows
+  accelerators that are characters.
+- A message PeekMessage left in the queue came after newer input, a key's release before its press. It now comes first.
+- `mouse-enable` took a key typed just then for the i8042's command byte and wrote it back, which could end the translation to
+  scan-code set 1 until the next boot. The keyboard is held meanwhile.
+
+**Not yet.** WM_ACTIVATE, and WM_KILLFOCUS when the keyboard leaves a program; the toggle bit of GetKeyState; ToUnicode and
+MapVirtualKey; menus by key; dead keys. Shift, Ctrl or Alt held while the keyboard moves is not known to the program it moves
+to. PeekMessage with a window or a range of messages still sees no input (D123).
