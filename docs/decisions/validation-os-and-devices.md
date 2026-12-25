@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A program's windows hear when another of them becomes active (D201, 2026-12-24).
+  - CLC-QEMU `win32-activation` (5/5): activate.c prints Windows 11's lines, for SetActiveWindow, SetFocus, BringWindowToTop,
+    SetWindowPos, showing, hiding, destroying, an owned window, a modal dialog and a window that refuses. The clicks, inside a
+    window and on a caption, were not recorded on Windows; WA_CLICKACTIVE is from its documentation.
+  - A click on a caption first hung the program: the request was queued under the lock of the queue it goes to.
+- Programs hear when they get and lose the keyboard (D200, 2026-12-24).
+  - CLC-QEMU `win32-keyboard` (53/53): two copies of `keys.c` list what their windows and a subclassed edit control heard, with
+    GetFocus's answer each time, as Scroll Lock, Alt+Tab and clicks moved the keyboard. The expected order is from Windows'
+    documentation; it was not compared with Windows.
+  - The 20 other GUI tests, `win32-library`, `console-under-windows`, `genesis-disk-listener` and smoke pass; attach.c and
+    raise.c, whose lines are Windows 11's, among them. The full suite, with LAP's and the self-hosting tests, passes with D201
+    and the fix of inline calls (validation-clc.md).
+  - On the listener disk the caret of an edit control goes when the listener gets the keyboard, and comes back with it.
 - The console's text is the desktop under the windows (D199, 2026-12-24).
   - CLC-QEMU `console-under-windows` (7/7), by screendumps of the listener disk: 60 lines scroll by under a window whose pixels do
     not change, and show beside it; every line is whole once it is closed; Page Up works after that.

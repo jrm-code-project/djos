@@ -871,6 +871,63 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
     (is (search "RECURSIVE :DONE :DONE" output))
     (is (search "LOCAL (5 9 10 10)" output))))
 
+(defparameter *inline-evaluation-cases*
+  '((order (defun f1 (a b c) (list c b a a)) (f1 (tr 1) (tr 2) (tr 3)))
+    (unused (defun f1 (a b) (declare (ignore a)) b) (f1 (tr 1) (tr 2)))
+    (optional (defun f1 (a &optional (b (tr (+ a 1)) b?) (c (tr (+ b 1)))) (list a b b? c))
+     (list (f1 (tr 1)) (f1 (tr 1) (tr 9)) (f1 (tr 1) (tr nil) (tr 3))))
+    (key (defun f1 (a &key (b (tr 5)) (c (tr b) c?)) (list a b c c?)) (list (f1 (tr 1) :c (tr 2) :b (tr 3)) (f1 0 :b (tr 1) :b (tr 2))))
+    (rest (defun f1 (a &rest r) (setf (car r) :x) (list a r r)) (f1 (tr 1) (tr 2) (tr 3)))
+    (assigned (defun f1 (a) (setq a (+ a 1)) (incf a) a) (cl:let ((x 5)) (list (f1 x) x (f1 (tr x)) x)))
+    (arguments (defun f1 (a b) (list a b)) (cl:let ((x 1)) (list (f1 x (setq x 2)) (f1 (incf x) (incf x)) x)))
+    (caller-assigns (defun f1 (a g) (funcall g) a) (cl:let ((x 1)) (list (f1 x (lambda () (setq x 2))) x)))
+    (special-argument (defvar *inlined* 1) (defun f1 (a) (cl:let ((*inlined* 2)) (list a *inlined*)))
+     (list (f1 *inlined*) (cl:let ((*inlined* 5)) (f1 *inlined*))))
+    (nested (defun f1 (a b) (- a b)) (f1 (f1 (tr 10) (tr 3)) (f1 (tr 5) (tr 1))))
+    (exits (defun f1 (a b) (when (= a 1) (return-from f1 (tr :early))) (list a b))
+     (list (f1 (tr 1) (tr 2)) (block nil (f1 (tr 3) (return (tr 4))))))
+    (values (defun f1 (a) (values a (+ a 1))) (multiple-value-call #'list (f1 (tr 1)) (values (f1 2))))
+    (captures (defun g1 (x) (list :global x)) (defun f1 (x) (cl:let ((y (* x 10))) (g1 (+ x y))))
+     (cl:let ((y 3)) (flet ((g1 (x) (list :local x))) (list (f1 y) (g1 y)))))
+    (setter (defun f1 (x) (car x)) (defun (setf f1) (v x) (setf (car x) v))
+     (cl:let ((c (list 1 2))) (list (incf (f1 (progn (tr :c) c))) c)))
+    (cleanup (defun f1 (a) (unwind-protect (tr a) (tr :cleanup))) (list (f1 (tr 1)) (block nil (f1 (return (tr 2))))))
+    ;; a DEFUN that is not at toplevel replaces the body too
+    (redefined (defun f1 (x) (list :old x)) (cl:let ((n 0)) (defun f1 (x) (list :new x (incf n)))) (list (f1 (tr 1)) (f1 (tr 2)))))
+  "(name definition... call): what F1 and G1 are, and a form that calls them; TR notes its argument and returns it.")
+
+(defun inline-evaluation-forms ()
+  "The cases, each with calls declaimed INLINE, NOTINLINE and neither, printing a line: the value and what TR noted."
+  (labels ((renamed (form suffix)
+             (cond ((member form '(f1 g1)) (intern (format nil "~A-~A" form suffix) (symbol-package 'f1)))
+                   ((consp form) (cons (renamed (car form) suffix) (renamed (cdr form) suffix)))
+                   (t form))))
+    `((defvar *noted* '())
+      (defun tr (x) (push x *noted*) x)
+      ,@(loop for (name . forms) in *inline-evaluation-cases*
+              append (loop for policy in '(nil inline notinline)
+                           for suffix = (format nil "~A-~A" name policy)
+                           for f = (renamed 'f1 suffix)
+                           append `(,@(when policy `((declaim (,policy ,f (setf ,f)))))
+                                    ,@(renamed (butlast forms) suffix)
+                                    (defun ,(renamed 'g1 (format nil "RUN-~A" suffix)) () ,@(renamed (last forms) suffix))
+                                    (setq *noted* '())
+                                    (format t "~&EVALUATED ~A ~S ~S~%" ,suffix (,(renamed 'g1 (format nil "RUN-~A" suffix)))
+                                            (reverse *noted*))))))))
+
+(test inline-evaluation
+  "A call evaluates its arguments once, in order and in the caller's scope whatever is declared INLINE: the host's results."
+  (flet ((evaluated (text)
+           (with-input-from-string (in (remove #\Return text))
+             (loop for line = (read-line in nil) while line when (eql (search "EVALUATED " line) 0) collect line))))
+    (let* ((forms (inline-evaluation-forms)) (djos-clc::*verify-ir* t)
+           (host (evaluated (with-output-to-string (*standard-output*)
+                              (let ((*print-pretty* nil) (*error-output* (make-broadcast-stream)))
+                                (handler-bind ((warning #'muffle-warning)) (mapc #'eval forms))))))
+           (guest (evaluated (boot-split (cons '(in-package "DJOS-CLC-TEST") forms)))))
+      (is (= (* 3 (length *inline-evaluation-cases*)) (length host) (length guest)))
+      (loop for line in host for other in guest do (is (string= line other))))))
+
 (test compiler-let
   "Compile under nested, parallel dynamic bindings without emitting them."
   (let ((output

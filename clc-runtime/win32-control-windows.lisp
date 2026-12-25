@@ -294,8 +294,8 @@ activate it (unless SWP_NOACTIVATE), which raises it; children keep their order.
 
 (define-win32 w-get-focus ("user32.dll" "GetFocus") ()
   "The control or window with the focus: SetFocus's window (or its focused control) while it is in the program's
-topmost window, else that window or its focused control; 0 for none."
-  (w-focus-handle (current-w-gui)))
+topmost window, else that window or its focused control; 0 for none, and once the program lost the keyboard (D200)."
+  (if (w-lost?) 0 (w-focus-handle (current-w-gui))))
 
 (define-win32 w-get-client-rect ("user32.dll" "GetClientRect") (hwnd rect)
   "The client area's size of a window or child control, as a RECT from 0, 0."

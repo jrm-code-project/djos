@@ -526,7 +526,7 @@ program's other windows get their paints and timers, not their input."
                  (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
              0)
             ((null (lookup-w-window handle)) 0)                              ; destroyed, as with its owner (D195)
-            (t (let ((m (w-next-message gui)))
+            (t (let ((m (progn (w-serve-requests gui) (w-next-message gui))))
                  (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
                        ;; WM_QUIT ends the dialog and is posted again for the loop outside, as Windows' modal loops do
                        ((= (second m) #x12) (w-post-quit gui (third m))
@@ -603,11 +603,15 @@ program's other windows get their paints and timers, not their input."
   (declare (ignore instance))
   (w-window/handle (w-dialog/window (w-make-dialog (w-parse-template (w-memory-fetch template)) procedure param owner nil wide?))))
 
-(define-win32 w-end-dialog ("user32.dll" "EndDialog") (hwnd result)
-  "End the dialog HWND with RESULT: a modal one's loop returns it, a modeless one is hidden."
+(define-win32 w-end-dialog ("user32.dll" :callback "EndDialog") (hwnd result)
+  "End the dialog HWND with RESULT: a modal one's loop returns it, a modeless one is hidden.  The focus goes from its control
+to it first, as on Windows."
   (let ((dialog (w-dialog-of hwnd)))
     (cond ((null dialog) (w-fail 1400 0))
           (t (setf (w-dialog/ended dialog) t (w-dialog/result dialog) result)
+             (let ((control (w-control-of (w-focus-handle (current-w-gui)))))
+               (when (and control (eq (w-control/dialog control) dialog) (w-shown? (w-dialog/window dialog)))
+                 (w-give-focus (w-dialog/window dialog))))
              (unless (w-dialog/modal? dialog) (w-show (w-dialog/window dialog) nil))
              1))))
 

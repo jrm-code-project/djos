@@ -172,12 +172,16 @@ order they were made, a child window with WS_EX_CONTROLPARENT replaced by its ow
                        focusable)
         (remove-if-not #'w-control? focusable))))
 
-(defun w-give-focus (target &optional again?)
+(defun w-give-focus (target &key again? (how 1) force?)
   "Give TARGET, a control or a window, the program's focus (W-MOVE-FOCUS: WM_KILLFOCUS and WM_SETFOCUS), its top-level
-window becoming active; a combo box list of the old focus's window that is down closes.  From the program's Lisp thread
-only."
-  (let* ((window (w-target-window target)) (old (w-target-of (w-focus-handle (current-w-gui))))
-         (old-host (and old (w-dialog-of (w-window/handle (w-target-window old))))))
+window becoming active, by WM_ACTIVATE's HOW (W-SWITCH-ACTIVE, D201); a combo box list of the old focus's window that is
+down closes.  What had the focus, or NIL when the active window refused to give way.  A program that moved the focus while
+it heard WM_ACTIVATE keeps it where it put it.  From the program's Lisp thread only."
+  (let* ((window (w-target-window target)) (top (w-top-level window)) (before (w-focus-handle (current-w-gui)))
+         (old (w-target-of before)) (old-host (and old (w-dialog-of (w-window/handle (w-target-window old)))))
+         (switched (if (w-shown? top) (w-switch-active top how force?) t)))
+    (when (or (null switched) (eq switched :moved))
+      (return-from w-give-focus (and switched before)))
     (when old-host (w-close-drops old-host target))
     (w-move-focus (w-target-handle target)
                   (lambda ()
@@ -188,13 +192,44 @@ only."
                             (host (w-set-focus host nil)))))
                   again?)))
 
-(defun w-activate (window)
-  "Make the top-level WINDOW, of this thread or one attached to it, the active one and bring it to the top; the focus goes
-to it, in a dialog to the control that had it."
-  (w-restack window :top)
+(defun w-activation-target (window)
+  "What gets the focus when the top-level WINDOW becomes active: in a dialog the control that had it, else WINDOW."
   (let ((dialog (w-dialog-of (w-window/handle window))))
-    (unless (eq window (w-active-window (current-w-gui)))
-      (w-give-focus (or (and dialog (w-dialog/real? dialog) (w-dialog/focus dialog)) window)))))
+    (or (and dialog (w-dialog/real? dialog) (w-dialog/focus dialog)) window)))
+
+(defun w-active? (window)
+  "Whether the top-level WINDOW is the active one and knows it."
+  (let ((gui (current-w-gui)))
+    (and (eq window (w-active-window gui)) (eql (w-window/handle window) (w-gui/heard gui)))))
+
+(defun w-activate (window &optional (how 1))
+  "Make the top-level WINDOW, of this thread or one attached to it, the active one, by WM_ACTIVATE's HOW, and bring it to the
+top; the focus goes to it, in a dialog to the control that had it."
+  (w-restack window :top)
+  (unless (w-active? window) (w-give-focus (w-activation-target window) :how how)))
+
+(defun w-shown-active (window)
+  "The top-level WINDOW was shown and becomes active.  The focus it was given while it was hidden, as in WM_CREATE, stays."
+  (when (w-may-activate? window)
+    (let* ((gui (current-w-gui)) (focus (lookup-w-window (w-gui/focus gui))))
+      (cond ((null *w-invokes*) (setf (w-gui/active gui) (w-window/handle window) (w-gui/heard gui) (w-window/handle window)))
+            ((and focus (eql (w-gui/active gui) (w-window/handle window)) (eq (w-top-level focus) window))
+             (w-switch-active window 1 t)
+             (setf (w-gui/held gui) nil))
+            (t (w-give-focus (w-activation-target window)))))))
+
+(defun w-leave-active (window)
+  "The active top-level WINDOW is about to be hidden: its owner becomes active, else the topmost other window that can; if
+none can, WINDOW and the focus hear that nothing has them."
+  (let* ((gui (current-w-gui)) (owner (w-window/owner window))
+         (next (flet ((can? (w) (and (not (eq w window)) (w-may-activate? w))))
+                 (if (and owner (can? owner)) owner (find-if #'can? *w-windows*)))))
+    (cond ((null *w-invokes*) (setf (w-gui/active gui) (and next (w-window/handle next)) (w-gui/heard gui) (or (w-gui/active gui) 0)))
+          (next (w-give-focus (w-activation-target next) :force? t))
+          (t (w-switch-active nil 0 t)
+             (w-move-focus 0 (lambda () (setf (w-gui/focus gui) 0)))
+             ;; a window shown without being activated gets the keys
+             (when (eq (w-gui/active gui) :none) (setf (w-gui/active gui) nil))))))
 
 (defun w-may-activate? (window)
   "Whether W-ACTIVATE may take WINDOW: a top-level one that shows and takes input."
@@ -204,8 +239,8 @@ to it, in a dialog to the control that had it."
 (defun w-click-activates (window message)
   "Before MESSAGE goes to WINDOW: a button that went down activates its top-level window."
   (when (and (member message '(#x201 #x204 #x207)) (w-may-activate? (w-top-level window))
-             (not (eq (w-top-level window) (w-active-window (current-w-gui)))))
-    (w-activate (w-top-level window))))
+             (not (w-active? (w-top-level window))))
+    (w-activate (w-top-level window) 2)))                                 ; WA_CLICKACTIVE
 
 (defun w-dialog-code-of (target)
   "WM_GETDLGCODE's answer for TARGET: a control's own, a window's procedure's."
@@ -271,6 +306,7 @@ WM_CLOSE and the close box are IDCANCEL; its title, wide or narrow; its result."
     (#x10 (w-dialog-command dialog 2 0 nil) 0)                            ; WM_CLOSE: IDCANCEL
     (#x112 (when (= (logand wparam #xFFF0) #xF060) (w-dialog-command dialog 2 0 nil)) 0) ; SC_CLOSE
     (#x104 (w-default-system-key (w-dialog/window dialog) wparam))         ; WM_SYSKEYDOWN: Alt+F4 (D198)
+    (#x86 1)                                                              ; WM_NCACTIVATE: it gives way (D201)
     (t 0)))
 
 (defun w-dialog-code (control)

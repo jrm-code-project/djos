@@ -108,7 +108,8 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
              (ink (if (and colors (w-control/enabled control)) (car colors) (w-ink control)))
              (face (if colors (cdr colors) (or (w-dialog/paper dialog) gray)))   ; behind labels, and buttons' faces
              (field (if colors (cdr colors) white))                              ; inside fields and lists
-             (focus? (eq control (w-dialog/focus dialog))))
+             ;; shown only while the program has the keyboard (D200)
+             (focus? (and (eq control (w-dialog/focus dialog)) (w-keyed? (w-dialog/window dialog)))))
         (when (and (plusp width) (plusp height))
           (case (w-control/kind control)
             ((:button :default-button)

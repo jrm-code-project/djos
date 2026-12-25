@@ -2174,6 +2174,211 @@ hangs over the desktop, which shows again; and before that a click on a window b
         (is (search line output) "Missing ~A: ~A" line (after "RAISE-EXIT")))
       (is (not (search "DJOS lacks" output)) "~A" output))))
 
+(defparameter *win32-activate-output*
+  '("ACTIVATE"
+    "b shown: active b focus b"
+    "  a frame0: a a"
+    "  a active0(b): a a"
+    "  b frame1: b a"
+    "  b active1(a): b a"
+    "  a unfocus(b): b b"
+    "  b focus(a): b b"
+    "c shown: active c focus c"
+    "  b frame0: b b"
+    "  b active0(c): b b"
+    "  c frame1: c b"
+    "  c active1(b): c b"
+    "  b unfocus(c): c c"
+    "  c focus(b): c c"
+    "was c"
+    "a active: active a focus a"
+    "  c frame0: c c"
+    "  c active0(a): c c"
+    "  a frame1: a c"
+    "  a active1(c): a c"
+    "  c unfocus(a): a a"
+    "  a focus(c): a a"
+    "a again: active a focus a"
+    "focus b: active b focus b"
+    "  a frame0: a a"
+    "  a active0(b): a a"
+    "  b frame1: b a"
+    "  b active1(a): b a"
+    "  a unfocus(b): b b"
+    "  b focus(a): b b"
+    "  b unfocus(b): b b"
+    "  b focus(b): b b"
+    "focus edit: active b focus edit"
+    "  b unfocus(edit): b edit"
+    "  edit focus(b): b edit"
+    "focus c: active c focus c"
+    "  b frame0: b edit"
+    "  b active0(c): b edit"
+    "  c frame1: c edit"
+    "  c active1(b): c edit"
+    "  edit unfocus(c): c c"
+    "  c focus(edit): c c"
+    "  c unfocus(c): c c"
+    "  c focus(c): c c"
+    "focus edit from c: active b focus edit"
+    "  c frame0: c c"
+    "  c active0(b): c c"
+    "  b frame1: b c"
+    "  b active1(c): b c"
+    "  c unfocus(b): b b"
+    "  b focus(c): b b"
+    "  b unfocus(edit): b edit"
+    "  edit focus(b): b edit"
+    "a to the top: active a focus a"
+    "  b frame0: b edit"
+    "  b active0(a): b edit"
+    "  a frame1: a edit"
+    "  a active1(b): a edit"
+    "  edit unfocus(a): a a"
+    "  a focus(edit): a a"
+    "b foreground: active b focus b"
+    "  a frame0: a a"
+    "  a active0(b): a a"
+    "  b frame1: b a"
+    "  b active1(a): b a"
+    "  a unfocus(b): b b"
+    "  b focus(a): b b"
+    "c by SetWindowPos: active c focus c"
+    "  b frame0: b b"
+    "  b active0(c): b b"
+    "  c frame1: c b"
+    "  c active1(b): c b"
+    "  b unfocus(c): c c"
+    "  c focus(b): c c"
+    "a on top only: active c focus c"
+    "b, which moves the focus: active b focus edit"
+    "  c frame0: c c"
+    "  c active0(b): c c"
+    "  b frame1: b c"
+    "  b active1(c): b c"
+    "  c unfocus(edit): b edit"
+    "  edit focus(c): b edit"
+    "was b"
+    "b refuses: active b focus edit"
+    "  b frame0: b edit"
+    "b and a: active a focus a"
+    "  b frame0: b edit"
+    "  b active0(a): b edit"
+    "  a frame1: a edit"
+    "  a active1(b): a edit"
+    "  edit unfocus(a): a a"
+    "  a focus(edit): a a"
+    "a hidden: active b focus b"
+    "  a frame0: a a"
+    "  a active0(b): a a"
+    "  b frame1: b a"
+    "  b active1(a): b a"
+    "  a unfocus(b): b b"
+    "  b focus(a): b b"
+    "a shown inactive: active b focus b"
+    "a shown again: active b focus b"
+    "owned made: active owned focus owned"
+    "  b frame0: b b"
+    "  b active0(other): b b"
+    "  other frame1: other b"
+    "  other active1(b): other b"
+    "  b unfocus(other): other other"
+    "  other focus(b): other other"
+    "owner active: active a focus a"
+    "  owned frame0: owned owned"
+    "  owned active0(a): owned owned"
+    "  a frame1: a owned"
+    "  a active1(owned): a owned"
+    "  owned unfocus(a): a a"
+    "  a focus(owned): a a"
+    "owned active: active owned focus owned"
+    "  a frame0: a a"
+    "  a active0(owned): a a"
+    "  owned frame1: owned a"
+    "  owned active1(a): owned a"
+    "  a unfocus(owned): owned owned"
+    "  owned focus(a): owned owned"
+    "owner disabled: active owned focus owned"
+    "owned gone: active a focus a"
+    "  owned frame0: owned owned"
+    "  owned active0(a): owned owned"
+    "  a frame1: a owned"
+    "  a active1(owned): a owned"
+    "  owned unfocus(a): a a"
+    "  a focus(owned): a a"
+    "focus edit again: active b focus edit"
+    "  a frame0: a a"
+    "  a active0(b): a a"
+    "  b frame1: b a"
+    "  b active1(a): b a"
+    "  a unfocus(b): b b"
+    "  b focus(a): b b"
+    "  b unfocus(edit): b edit"
+    "  edit focus(b): b edit"
+    "result 7"
+    "dialog over b: active b focus b"
+    "  b frame0: b edit"
+    "  b active0(dialog): b edit"
+    "  dialog frame1: dialog edit"
+    "  dialog active1(b): dialog edit"
+    "  edit unfocus(button): dialog button"
+    "  dialog focus(button): dialog dialog"
+    "  dialog frame0: dialog dialog"
+    "  dialog active0(b): dialog dialog"
+    "  b frame1: b dialog"
+    "  b active1(dialog): b dialog"
+    "  dialog unfocus(b): b b"
+    "  b focus(dialog): b b"
+    "c active: active c focus c"
+    "  b frame0: b b"
+    "  b active0(c): b b"
+    "  c frame1: c b"
+    "  c active1(b): c b"
+    "  b unfocus(c): c c"
+    "  c focus(b): c c"
+    "c gone: active b focus b"
+    "  c frame0: c c"
+    "  c active0(b): c c"
+    "  b frame1: b c"
+    "  b active1(c): b c"
+    "  c unfocus(b): b b"
+    "  b focus(c): b b"
+    "b active: active b focus b"
+    "a gone: active b focus b"
+    "b gone: active none focus none"
+    "  b frame0: b b"
+    "  b active0(none): b b"
+    "  b unfocus(none): none none"
+    "ACTIVATE-END 4")
+  "What clc-tests/win32/activate.c printed on Windows 11.")
+
+(test win32-activation
+  "activate.c (D201): when another of a program's windows becomes active, by SetActiveWindow, SetFocus, showing, hiding,
+destroying or a modal dialog, both hear WM_NCACTIVATE and WM_ACTIVATE with the other's handle before the focus moves, and one
+may refuse: Windows 11's lines.  Then clicks inside a window and on a caption, WA_CLICKACTIVE."
+  (let ((output (remove #\Return
+                        (boot-split
+                         '((in-package "DJOS-CL-USER")
+                           (djos-system::load-warm-modules :verbose nil)
+                           (format t "~&ACTIVATE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/activate.exe" :root "/w")))
+                           (dolist (y '(150 90))                         ; the client area, the caption
+                             (let ((p (djos-system::run-program "/activate.exe" :root "/w" :arguments '("click") :wait nil)))
+                               (loop repeat 1000 until (find "click" (djos-system::win32-windows) :key #'second :test #'equal) do (sleep 1/50))
+                               (format t "~&CLICK ~D~%" y)
+                               (djos-system::win32-click 100 y)
+                               (djos-system::process-wait p)))
+                           (format t "~&ACTIVATE-LEFT ~S~%" (djos-system::win32-windows)))
+                         :extra-files (win32-fixture-files '("activate"))
+                         :memory 1024 :timeout 120)))
+        (clicked (format nil "clicked: active a focus a~%~{  ~A~%~}"
+                         '("b frame0: b b" "b active0(a): b b" "a frame1: a b" "a active2(b): a b" "b unfocus(a): a a" "a focus(b): a a"))))
+    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
+      (is (search (format nil "~{~A~%~}" *win32-activate-output*) output) "activate.exe: ~A" (after "ACTIVATE"))
+      (is (search clicked (after "CLICK 150")) "Inside: ~A" (after "CLICK 150"))
+      (is (search clicked (after "CLICK 90")) "On the caption: ~A" (after "CLICK 90"))
+      (is (search "ACTIVATE-LEFT NIL" output) "~A" (after "CLICK 90"))
+      (is (not (search "DJOS lacks" output)) "~A" output))))
+
 (defparameter *keyboard-forms*
   (append *guest-mouse-forms*
           '((defvar *keys-asked* 0)
@@ -2239,8 +2444,24 @@ hangs over the desktop, which shows again; and before that a click on a window b
             (format t "~&KEYS-DONE~%")))
   "Guest forms for WIN32-KEYBOARD: a keys.exe, then a second one, typed at on QEMU's keyboard.")
 
+(defparameter *keyboard-first-heard*
+  (concatenate 'string "keys: heard app1/none frame1/none active1/none main-focus/main main-unfocus/edit edit-focus/edit"
+               " frame0/edit active0/edit app0/edit edit-unfocus/none"          ; the second program shows its window
+               " app1/edit frame1/edit active1/edit edit-focus/edit"            ; Scroll Lock
+               " frame0/edit active0/edit app0/edit edit-unfocus/none"          ; a click on the second program
+               " app1/edit frame1/edit active1/edit edit-focus/edit")           ; Alt+Tab
+  "What the first program of WIN32-KEYBOARD heard of the keyboard (D200).")
+
+(defparameter *keyboard-second-heard*
+  (concatenate 'string "other: heard app1/none frame1/none active1/none main-focus/main"
+               " frame0/main active0/main app0/main main-unfocus/none"          ; Scroll Lock, to the console
+               " app1/main frame1/main active1/main main-focus/main"            ; a click on it
+               " frame0/main active0/main app0/main main-unfocus/none"          ; a click beside the windows
+               " app1/main frame1/main active1/main main-focus/main")           ; Alt+Tab
+  "What the second program of WIN32-KEYBOARD heard of the keyboard (D200).")
+
 (defparameter *keyboard-lines*
-  '("CONSOLE before (#\\x)"
+  `("CONSOLE before (#\\x)"
     ;; the first program
     "keys: main down 65 scan 30" "keys: main char 97 scan 0" "keys: main up 65 scan 30"
     "keys: main down 16 scan 42 shift" "keys: main down 66 scan 48 shift" "keys: main char 66 scan 0 shift"
@@ -2259,15 +2480,16 @@ hangs over the desktop, which shows again; and before that a click on a window b
     ;; a click on the second one, and one beside them
     "other: main down 69 scan 18" "CONSOLE clicked (#\\r)"
     ;; Dvorak: the key of QWERTY's K types T
-    "keys: edit down 84 scan 37" "keys: edit char 116 scan 0" "keys: edit sysdown 115 scan 62" "keys: edit \"hiwt\""
-    "FIRST-EXIT 3" "CONSOLE closed (#\\m)" "other: edit \"\"" "SECOND-EXIT 3" "CONSOLE after (#\\f)" "KEYS-DONE")
+    "keys: edit down 84 scan 37" "keys: edit char 116 scan 0" "keys: edit sysdown 115 scan 62" "keys: edit \"hiwt\"" ,*keyboard-first-heard*
+    "FIRST-EXIT 3" "CONSOLE closed (#\\m)" "other: edit \"\"" ,*keyboard-second-heard* "SECOND-EXIT 3" "CONSOLE after (#\\f)" "KEYS-DONE")
   "What WIN32-KEYBOARD's guest prints, in this order, other lines between them.")
 
 (test win32-keyboard
   "D198: the keyboard types at Win32 programs.  Keys pressed on QEMU's PS/2 keyboard through its monitor reach the program
 that has the keyboard, with their scan codes, by the layout, and TranslateMessage makes their characters; accelerators ask
 for their modifiers; an edit control takes text; Alt+F4 closes.  A new program takes the keyboard, Scroll Lock and Alt+Tab
-move it on, a click takes it to a window or the console, and it is the console's when the program's windows are gone."
+move it on, a click takes it to a window or the console, and it is the console's when the program's windows are gone.
+D200: each program hears when it gets and loses the keyboard, by WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS and WM_KILLFOCUS."
   (let* ((asked 0)
          (output (remove #\Return
                          (boot-with-mouse *keyboard-forms* 45983

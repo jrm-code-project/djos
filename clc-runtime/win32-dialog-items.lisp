@@ -421,8 +421,15 @@ is a window."
           (t 0))))
 
 (define-win32 w-get-active-window ("user32.dll" "GetActiveWindow") ()
-  "The active window of this thread and those attached to it, or 0."
-  (let ((window (w-active-window (current-w-gui)))) (if window (w-window/handle window) 0)))
+  "The active window of this thread and those attached to it, or 0, also once the program lost the keyboard (D200)."
+  (let* ((gui (current-w-gui))
+         ;; while windows hear that another becomes active, the one that heard it last (D201)
+         (window (cond ((w-lost?) nil) ((w-gui/held gui) (lookup-w-window (w-gui/heard gui))) (t (w-active-window gui)))))
+    (if window (w-window/handle window) 0)))
+
+(define-win32 w-get-foreground-window ("user32.dll" "GetForegroundWindow") ()
+  "The active window of the program that has the keyboard, any program's (D200), or 0 while the console has it."
+  (let* ((gui (w-front-gui *w-keyboard*)) (window (and gui (w-active-window gui)))) (if window (w-window/handle window) 0)))
 
 (define-win32-both w-set-window-text ("user32.dll" (:callback "SetWindowTextA") (:callback "SetWindowTextW")) (hwnd text)
   "Set a window's title or a control's text by WM_SETTEXT.  1 whatever the procedure answered, and even for no such window
@@ -514,21 +521,25 @@ it was disabled."
 
 (defun w-focus-handle (gui)
   "The handle of the window or control with GUI's focus, or 0: the focused control of the focus window's host, else
-that window."
-  (let* ((window (w-key-window gui))
-         (dialog (and window (w-dialog-of (w-window/handle window))))
-         (focus (and dialog (w-dialog/focus dialog))))
+that window.  While windows hear that another becomes active, what had it still has it (D201)."
+  (or (w-gui/held gui) (w-focus-at (w-key-window gui))))
+
+(defun w-focus-at (window)
+  "The handle of the focused control of WINDOW's host, else of WINDOW, or 0 for NIL."
+  (let* ((dialog (and window (w-dialog-of (w-window/handle window)))) (focus (and dialog (w-dialog/focus dialog))))
     (cond (focus (w-control/handle focus)) (window (w-window/handle window)) (t 0))))
 
 (defun w-move-focus (handle thunk &optional again?)
   "Move the program's focus to HANDLE, a window or a control, by calling THUNK, which sets it; WM_KILLFOCUS to what
-had it (when that changes, or AGAIN?, and it still exists), then WM_SETFOCUS to a window that took it, each in its own
-thread.  From the program's Lisp thread only.  The handle that had it."
-  (let ((old (w-focus-handle (current-w-gui))))
+had it (when that changes, or AGAIN?, and it still exists), then WM_SETFOCUS to what took it, a control too (D200), each
+in its own thread; neither while the program knows it lost the keyboard, whose return tells the focus (D200).  From the
+program's Lisp thread only.  The handle that had it."
+  (let* ((gui (current-w-gui)) (old (w-focus-handle gui)))
+    (setf (w-gui/held gui) nil)
     (funcall thunk)
-    (when (or again? (/= old handle))
+    (when (and (or again? (/= old handle)) (not (w-lost?)))
       (w-tell-focus old #x8 handle)                                        ; WM_KILLFOCUS
-      (when (lookup-w-window handle) (w-tell-focus handle #x7 old)))       ; WM_SETFOCUS
+      (when (w-target-of handle) (w-tell-focus handle #x7 old)))           ; WM_SETFOCUS
     old))
 
 (defun w-tell-focus (handle message other &optional later?)
@@ -537,6 +548,76 @@ LATER?: when its thread next looks for messages or waits."
   (let ((control (w-control-of handle)) (window (lookup-w-window handle)) (gui (w-handle-gui handle)))
     (when (or control window)
       (w-ask gui (lambda () (if control (w-send-control control message other 0) (w-send window message other 0))) :wait? (not later?)))))
+
+;;; ---- D200: a program hears that it got or lost the keyboard
+
+(defun w-lost? ()
+  "Whether the running program was told that it lost the keyboard."
+  (eq (w-gui/told (main-w-gui)) :lost))
+
+(defun w-switch-active (window how &optional force?)
+  "The top-level WINDOW, or NIL for none, becomes the active one of the running thread and those attached to it (D201).  The
+one that was hears WM_NCACTIVATE and WM_ACTIVATE with 0, then WINDOW both with 1, WM_ACTIVATE with HOW (1, or 2 for a
+click), each with the other's handle.  Meanwhile the focus stays (W-GUI/HELD), for W-MOVE-FOCUS to move next.  NIL when the
+old one answered WM_NCACTIVATE with 0, which without FORCE? keeps it active; :MOVED when the program moved the focus
+itself; else T.  A program that knows it lost the keyboard hears nothing.  From the program's Lisp thread only."
+  (let* ((gui (current-w-gui)) (main (main-w-gui)) (handle (if window (w-window/handle window) 0))
+         (old (lookup-w-window (w-gui/heard gui))) (old-handle (if old (w-window/handle old) 0)))
+    (flet ((tell (w message wparam other) (if (and w (member w *w-windows*)) (w-send w message wparam other) 1))
+           (become () (setf (w-gui/active gui) (if window handle :none) (w-gui/heard gui) handle)))
+      (cond ((or (eq old window) (w-lost?)) (become) t)
+            (t (let ((focus (or (w-gui/held gui)
+                                (let ((at (lookup-w-window (w-gui/focus gui))))
+                                  (w-focus-at (if (and at old (eq (w-top-level at) old) (w-shown? at)) at old))))))
+                 (setf (w-gui/held gui) focus)
+                 (cond ((and (= (ldb (byte 32 0) (tell old #x86 0 0)) 0) (not force?))     ; WM_NCACTIVATE
+                        (setf (w-gui/held gui) nil)
+                        nil)
+                       (t (tell old #x6 0 handle)                                          ; WM_ACTIVATE
+                          (become)
+                          ;; the program's first window: all of it is active now (D200)
+                          (when (and window *keyboard-hook* (eq *w-keyboard* main) (null (w-gui/told main)))
+                            (setf (w-gui/told main) t)
+                            (w-tell-activation main gui #x1C 1))                           ; WM_ACTIVATEAPP
+                          (tell window #x86 1 0)
+                          (tell window #x6 how old-handle)
+                          (if (eql (w-gui/held gui) focus) t :moved)))))))))
+
+(defun w-tell-activation (main gui message wparam)
+  "Send MESSAGE with WPARAM to every top-level window of the program MAIN, those of GUI, the running thread's, now."
+  (dolist (window (remove-if-not (lambda (w) (and (null (w-window/parent w)) (eq (w-gui/main (w-window/gui w)) main))) *w-windows*))
+    (let ((window window))
+      (when (member window *w-windows*)                                 ; the last one may have destroyed it
+        (w-ask (w-window/gui window) (lambda () (when (member window *w-windows*) (w-send window message wparam 0)))
+               :wait? (eq (w-window/gui window) gui))))))
+
+(defun w-tell-keyboard (main gui)
+  "Tell the program whose main W-GUI is MAIN whether it has the keyboard, unless it knows, on GUI's thread, the one in its
+foreground.  Its active window hears WM_NCACTIVATE and WM_ACTIVATE, all its top-level ones WM_ACTIVATEAPP, and what has the
+focus WM_SETFOCUS or WM_KILLFOCUS, in Windows' order.  While it hears WM_ACTIVATE for the loss, GetFocus still answers."
+  (let* ((has? (eq *w-keyboard* main)) (told (w-gui/told main)) (window (w-active-window gui)) (focus (w-focus-handle gui)))
+    (flet ((tell (message wparam)
+             (when (and window (member window *w-windows*)) (w-send window message wparam 0)))
+           (tell-focus (message)
+             (w-tell-focus focus message 0 (not (eq (w-handle-gui focus) gui))))
+           (redraw ()
+             (let ((control (w-control-of focus))) (when control (w-redraw-control control)))))
+      (cond ((and has? (not (eq told t)))
+             (setf (w-gui/told main) t (w-gui/heard gui) (if window (w-window/handle window) 0))
+             (w-tell-activation main gui #x1C 1)                          ; WM_ACTIVATEAPP
+             (tell #x86 1) (tell #x6 1)                                   ; WM_NCACTIVATE, WM_ACTIVATE
+             ;; its WM_ACTIVATE may have called SetFocus, which told the new focus itself
+             (when (= focus (w-focus-handle gui)) (tell-focus #x7))       ; WM_SETFOCUS
+             (redraw))
+            ((and (not has?) (eq told t))
+             (tell #x86 0) (tell #x6 0)
+             (w-tell-activation main gui #x1C 0)
+             (setf (w-gui/told main) :lost)
+             (tell-focus #x8)                                             ; WM_KILLFOCUS
+             (let* ((target (w-target-of focus)) (host (and target (w-dialog-of (w-window/handle (w-target-window target))))))
+               (when host (w-close-drops host nil)))
+             (redraw))
+            ((not has?) (setf (w-gui/told main) :lost))))))
 
 (define-win32 w-set-focus-call ("user32.dll" :callback "SetFocus") (hwnd)
   "Give a control or a window the focus (a window's own controls lose it); WM_KILLFOCUS to what had it, WM_SETFOCUS
@@ -552,7 +633,7 @@ Windows does it."
                      (t (w-restack top :top)
                         (if (and dialog (w-dialog/real? dialog))
                             (w-give-focus target)
-                            (progn (w-give-focus top) (w-give-focus target t))))))))))
+                            (if (w-give-focus top) (w-give-focus target :again? t) 0)))))))))
 
 (define-win32 w-get-parent ("user32.dll" "GetParent") (hwnd)
   "A control's dialog or window, a child window's parent, else 0."

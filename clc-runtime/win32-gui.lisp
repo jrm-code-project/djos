@@ -17,6 +17,8 @@
   "What AttachThreadInput makes threads share (W-ATTACH): the focus, the capture, the keys and buttons down."
   (focus 0)                             ; the window SetFocus gave the focus (D157), or 0
   (active nil)                          ; the top-level window last shown or given the focus; :NONE after threads parted
+  (heard 0)                             ; the top-level window that last heard from WM_ACTIVATE that it is active, or 0 (D201)
+  (held nil)                            ; while windows hear that another becomes active: what still has the focus, or 0
   (front 0)                             ; when it last came to the foreground (W-FOREGROUND), 0 never
   (capture 0)
   (keys '())                            ; the virtual keys down, as the input events said (D159)
@@ -32,6 +34,8 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
   (classes '())                         ; W-CLASS
   (posted '())                          ; posted messages, oldest first: (hwnd message wparam lparam)
   (kept nil)                            ; the one of POSTED that PeekMessage looked at and left: the next message (D198)
+  (told nil)                            ; in the first: T once the program heard that it has the keyboard, :LOST once that it lost
+                                        ; it (W-TELL-KEYBOARD, D200)
   (typed '())                           ; what the keys that went down type, (vk . character code), for TranslateMessage
   (input '())                           ; input messages, oldest first
   (quit nil)                            ; PostQuitMessage's code, once called
@@ -57,6 +61,10 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
 (defun (setf w-gui/focus) (value gui) (setf (w-input/focus (w-gui/shared gui)) value))
 (defun w-gui/active (gui) "GUI's input state's W-INPUT/ACTIVE." (w-input/active (w-gui/shared gui)))
 (defun (setf w-gui/active) (value gui) (setf (w-input/active (w-gui/shared gui)) value))
+(defun w-gui/heard (gui) "GUI's input state's W-INPUT/HEARD." (w-input/heard (w-gui/shared gui)))
+(defun (setf w-gui/heard) (value gui) (setf (w-input/heard (w-gui/shared gui)) value))
+(defun w-gui/held (gui) "GUI's input state's W-INPUT/HELD." (w-input/held (w-gui/shared gui)))
+(defun (setf w-gui/held) (value gui) (setf (w-input/held (w-gui/shared gui)) value))
 (defun w-gui/capture (gui) "GUI's input state's W-INPUT/CAPTURE." (w-input/capture (w-gui/shared gui)))
 (defun (setf w-gui/capture) (value gui) (setf (w-input/capture (w-gui/shared gui)) value))
 (defun w-gui/keys (gui) "GUI's input state's W-INPUT/KEYS." (w-input/keys (w-gui/shared gui)))
@@ -890,18 +898,33 @@ NIL for a switching key.")
   "Whether WINDOW's program has the keyboard, as its caption's color says; true where no keyboard is routed."
   (or (null *keyboard-hook*) (eq *w-keyboard* (w-gui/main (w-window/gui window)))))
 
-(defun w-give-keyboard (main)
-  "The keyboard goes to the program whose main W-GUI is MAIN, or with NIL to the console; the frames of the programs that
-lost and got it are drawn again, each by its window's thread."
+(defun w-front-gui (main)
+  "The W-GUI of the program whose main one is MAIN that was last in the foreground, of those with visible top-level windows,
+enabled ones if any is; or NIL."
+  (let* ((windows (and main (w-program-windows main))) (enabled (or (remove-if-not #'w-window/enabled windows) windows)))
+    (and enabled
+         (reduce (lambda (a b) (if (> (w-input/front (w-gui/shared b)) (w-input/front (w-gui/shared a))) b a))
+                 (mapcar #'w-window/gui enabled)))))
+
+(defun w-give-keyboard (main &optional gui)
+  "The keyboard goes to the program whose main W-GUI is MAIN, or with NIL to the console.  The programs that lost and got it
+are told (W-TELL-KEYBOARD, D200) and their frames drawn again, each by its windows' threads.  GUI is the thread that is
+about to show MAIN's first window."
   (let ((old *w-keyboard*))
     (setq *w-chosen* nil)
-    (unless (eq old main)
+    (when gui (setf (w-gui/told main) nil))
+    (when (or gui (not (eq old main)))
       (setq *w-keyboard* main)
       (when *keyboard-hook*
-        (dolist (program (list old main))
-          (dolist (window (and program (w-program-windows program)))
-            (let ((window window))
-              (w-ask (w-window/gui window) (lambda () (when (member window *w-windows*) (w-refresh-frame window))) :wait? nil))))))))
+        (dolist (program (if (eq old main) (list main) (remove nil (list old main))))
+          (unless (eq old main)
+            (dolist (window (w-program-windows program))
+              (let ((window window))
+                (w-ask (w-window/gui window) (lambda () (when (member window *w-windows*) (w-refresh-frame window))) :wait? nil))))
+          (let ((program program) (teller (if (and gui (eq program main)) gui (w-front-gui program))))
+            (if teller
+                (w-ask teller (lambda () (w-tell-keyboard program teller)) :wait? nil)
+                (setf (w-gui/told program) nil))))))))
 
 (defun w-attach (gui to)
   "Have the threads of GUI and TO share their input state: that of the one last in the foreground, as Windows does.  The input state given up, or NIL when they shared one already."
@@ -924,6 +947,7 @@ the focus and the capture when a window of theirs has them."
       (when (ours? (w-input/capture old)) (setf (w-input/capture new) (w-input/capture old)))
       (let ((active (w-active-window (first guis))))
         (setf (w-input/active new) (if (and active (member (w-window/gui active) guis)) (w-window/handle active) :none)))
+      (when (ours? (w-input/heard old)) (setf (w-input/heard new) (w-input/heard old)))
       (unless (eq (w-input/active new) :none) (setf (w-input/front new) (w-input/front old))))
     new))
 
@@ -1591,20 +1615,23 @@ delayed rendering (WM_RENDERALLFORMATS, D164)."
 
 (defun w-show (window show &optional (activate? t))
   "Set WINDOW's visibility from SHOW; when it changes, have painted what shows now.  A top-level window shown becomes the
-active one, whose keys these are, if ACTIVATE?."
+active one, whose keys these are, if ACTIVATE?; when the active one is hidden, another becomes it (D201)."
   (unless (eq (not show) (not (w-window/visible window)))
     (let ((before (and (w-shown? window) (w-frame-pieces window))))
       ;; a program's first window takes the keyboard, a later one only the program's own (D198)
       (when (and show activate? (null (w-window/parent window)))
         (let ((main (w-gui/main (w-window/gui window))))
-          (unless (or (eq main *w-keyboard*) (w-program-windows main)) (w-give-keyboard main))))
+          (unless (w-program-windows main) (w-give-keyboard main (w-window/gui window)))))
+      (when (and (not show) (eql (w-gui/heard (w-window/gui window)) (w-window/handle window)))
+        (w-ask (w-window/gui window) (lambda () (w-leave-active window))))
       (setf (w-window/visible window) (and show t))
       (when (and show activate? (null (w-window/parent window)))
         (w-restack window :top)
-        (w-foreground (w-window/gui window))
-        (setf (w-gui/active (w-window/gui window)) (w-window/handle window)))
+        (w-foreground (w-window/gui window)))
       (cond ((not show) (when before (w-disappeared window before)))
             ((w-shown? window) (w-appear window)))
+      (when (and show activate? (null (w-window/parent window)))
+        (w-ask (w-window/gui window) (lambda () (w-shown-active window))))
       (dolist (control *w-popups*) (when (w-control/popup control) (w-compose (w-canvas-rect (w-control/popup control))))))))
 
 (defun w-paint-now (window)
@@ -1672,6 +1699,7 @@ the call is DefWindowProcA, its text narrow."
            (w-send window #x10 0 0) 0)
           ((= message #x20) (w-default-set-cursor window (%w-arg 2) (%w-arg 3))) ; WM_SETCURSOR (D161)
           ((= message #x104) (w-default-system-key window (%w-arg 2)))           ; WM_SYSKEYDOWN (D198)
+          ((= message #x86) 1)                                      ; WM_NCACTIVATE (D200)
           ((= message #xF)                                          ; WM_PAINT
            (w-erase-region window)
            (w-painted window)
@@ -1799,7 +1827,10 @@ key's scan code, plus 256 for an extended one."
               (w-foreground gui)
               (destructuring-bind (x1 y1 x2 y2) (w-client-rect top)
                 (unless (and (<= x1 x) (< x x2) (<= y1 y) (< y y2))
-                  (setf (w-gui/active gui) (w-window/handle top)))))))
+                  ;; the program hears of it before its next message (D201); W-ASK would take GUI's lock again
+                  (setf (w-gui/requests gui)
+                        (append (w-gui/requests gui)
+                                (list (make-w-request (lambda () (when (member top *w-windows*) (w-click-activates top message))))))))))))
         (let ((window (or (and (/= (w-gui/capture gui) 0) (lookup-w-window (w-gui/capture gui)))
                           (w-window-at x y))))
           (when (and window (eq (w-window/gui window) gui) (w-usable? window))
@@ -1942,10 +1973,12 @@ WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
 
 (defun w-get-message (&optional (wide? t))
   "Poll for a message and write a timestamped MSG; return zero for WM_QUIT or process termination,
-one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character narrow."
+one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character narrow.  What other threads sent comes first,
+as on Windows: a program hears that it has the keyboard before its first key (D200)."
   ;; GetMessageW (msg, window, first, last): waits for a message
   (let ((gui (current-w-gui)) (process *w-process*) (address (%w-arg 0)))
     (loop
+      (w-serve-requests gui)                                              ; D164: other programs' sent messages
       (let ((m (w-next-message gui)))
         (when m
           (w-write-message gui address m wide?)
@@ -1953,7 +1986,7 @@ one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character nar
       (when (or (process/exit-code process) (process/signal process)
                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
         (return 0))
-      (unless (w-serve-requests gui)                                      ; D164: other programs' sent messages
+      (unless (w-serve-requests gui)
         (w-unlocked (lambda () (sleep 1/100)))))))
 
 (defun w-translate-key (gui handle message vk)
@@ -2478,10 +2511,7 @@ is; the keypad's follow Num Lock; NIL for none."
   "The W-GUI the keyboards' keys go to: in the program that has the keyboard the thread last in the foreground, or one
 attached to it whose window has the focus; the program in DoDragDrop during a drag; NIL for the console, to which the
 keyboard of a program without visible windows returns."
-  (let* ((windows (and *w-keyboard* (w-program-windows *w-keyboard*)))
-         (enabled (or (remove-if-not #'w-window/enabled windows) windows))
-         (front (and enabled (reduce (lambda (a b) (if (> (w-input/front (w-gui/shared b)) (w-input/front (w-gui/shared a))) b a))
-                                     (mapcar #'w-window/gui enabled)))))
+  (let ((front (w-front-gui *w-keyboard*)))
     (cond (*w-dragging*)
           (front (let ((window (w-key-window front))) (if window (w-window/gui window) front)))
           (t (when *w-keyboard* (w-give-keyboard nil)) nil))))

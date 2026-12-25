@@ -224,15 +224,23 @@ consulting global expansions, constants and dynamic values."
   "Opt in to compiler macro expansion of eligible global calls.")
 (defvar *optimize*)
 
-(defun convert-toplevel (form env)
-  "Keep the converted closure of a top-level DEFUN for later calls in this unit.
-Invalidate a previous definition before converting a replacement, including recursive calls."
-  (let ((name (and *inline-definitions* (consp form) (eq (first form) 'djos-system::install-definition)
-                   (consp (second form)) (eq (first (second form)) 'quote) (second (second form)))))
+(defun defined-name (form)
+  "The function name that FORM, what a DEFUN or DEFMACRO expands into, defines, as a cell's symbol; or NIL."
+  (and (consp form) (eq (first form) 'djos-system::install-definition)
+       (consp (second form)) (eq (first (second form)) 'quote) (second (second form))))
+
+(defun forget-definition (form)
+  "FORM may replace a function: later calls in this unit no longer get the body or the slot access it had."
+  (let ((name (and *inline-definitions* (defined-name form))))
     (when name
       (remhash name *inline-definitions*)
       ;; a function of an accessor's name replaces it
-      (remhash name *structure-functions*))
+      (remhash name *structure-functions*))))
+
+(defun convert-toplevel (form env)
+  "Keep the converted closure of a top-level DEFUN for later calls in this unit.  Converting it forgets a previous
+definition first (FORGET-DEFINITION), so that recursive calls are calls."
+  (let ((name (and *inline-definitions* (defined-name form))))
     (let ((node (convert form env)))
       (when (and name (gcall-node? node) (null (fourth form)))
         (let ((closure (second (gcall-node/args node))))
@@ -443,6 +451,8 @@ NIL. AREF itself takes more than one as a list. CHAR reads like AREF (D182)."
 
 (defun convert-global-call (form env)
   "NOTINLINE requires a late global lookup, even for primitives and compiler macros."
+  ;; a DEFUN anywhere, also one inside a LET or a function, which has no body to keep
+  (forget-definition form)
   (let* ((op (first form)) (args (rest form)) (policy (inline-policy op env)))
     (cond ((eq policy 'notinline) (make-gcall-node op (convert-arguments args env)))
           ;; ATOM is (NOT (CONSP x)): as the test of an IF, the optimizer drops the NOT

@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Inline calls evaluate as calls do (2026-12-24). A DEFUN that is not at
+  toplevel, inside a LET or a function, now forgets the body kept for later
+  INLINE calls and a slot reader of that name; before, those calls ran the
+  old body. No duplicate evaluation was found: 1,440 runs of random programs
+  (assignments, exits, specials, local functions, optional and keyword
+  parameters; eight seeds; calls INLINE, NOTINLINE and neither; 3,557 copied
+  bodies) gave SBCL's values and its order of evaluation. New CLC-QEMU test
+  `inline-evaluation`: 16 cases, each three ways, against the host.
 - Restarts that ask (2026-12-24, D81, D196). USE-VALUE for an unbound variable
   or undefined function was called without a value when chosen by number, and
   signalled an arity error instead. It asks now, as does the new STORE-VALUE;

@@ -4243,7 +4243,7 @@ Alt+F4 closes the window by default.
 - `mouse-enable` took a key typed just then for the i8042's command byte and wrote it back, which could end the translation to
   scan-code set 1 until the next boot. The keyboard is held meanwhile.
 
-**Not yet.** WM_ACTIVATE, and WM_KILLFOCUS when the keyboard leaves a program; the toggle bit of GetKeyState; ToUnicode and
+**Not yet.** WM_ACTIVATE, and WM_KILLFOCUS when the keyboard leaves a program (done in D200); the toggle bit of GetKeyState; ToUnicode and
 MapVirtualKey; menus by key; dead keys. Shift, Ctrl or Alt held while the keyboard moves is not known to the program it moves
 to. PeekMessage with a window or a range of messages still sees no input (D123).
 
@@ -4267,3 +4267,49 @@ What is printed just before a reset may not reach the screen; COM1 has it. The p
 
 **Alternative.** *The console skipping the cells under a window.* It would have to draw them when the window goes, and it draws
 under the kernel lock, where it cannot look at the windows.
+
+## D200. A program hears that it got or lost the keyboard (D164, D193, D198)
+
+**Problem.** The keyboard moved between programs and the console, and only a caption's color said so. A game could not pause, an
+editor kept its caret, and `GetFocus` answered as if nothing had happened.
+
+**Decision.** `w-give-keyboard` asks the foreground thread of the program that lost the keyboard, and of the one that got it, to
+tell it (`w-tell-keyboard`), as another program's sent message (D164).
+- **Losing it**, the active window hears WM_NCACTIVATE and WM_ACTIVATE with 0, all the program's top-level windows WM_ACTIVATEAPP
+  with 0, and what had the focus WM_KILLFOCUS. A combo box's list closes. GetFocus still answers during WM_ACTIVATE, since
+  programs save the focus there, and is 0 from WM_KILLFOCUS on, as GetActiveWindow is.
+- **Getting it**, they hear WM_ACTIVATEAPP, WM_NCACTIVATE and WM_ACTIVATE with 1, then WM_SETFOCUS for what had the focus, unless
+  the program moved the focus itself meanwhile. A program's first window hears this when it shows.
+- **What it knows** is kept (`w-gui/told`), and compared when the request is served: a program that was busy while the keyboard
+  left and came back hears nothing.
+- **Order.** GetMessage and modal dialogs serve sent messages before input, as PeekMessage did and Windows does, so WM_SETFOCUS
+  comes before the first key.
+- **Carets** and other marks of the focus are drawn only while the program has the keyboard.
+- GetForegroundWindow is new. SetFocus on a control now sends it WM_SETFOCUS, which only a subclassed one can see.
+
+**Not yet.** WM_ACTIVATE when another window of the same program becomes active, WA_CLICKACTIVE and a window's refusal by
+WM_NCACTIVATE (done in D201). A click that also brings the keyboard activates the program's last active window first. The other
+program's window is 0 in WM_ACTIVATE, and its thread in WM_ACTIVATEAPP. A control's parent does not hear EN_KILLFOCUS and the
+like. The mouse capture stays with a program that loses the keyboard.
+
+## D201. A program's windows hear when another of them becomes active (D157, D193, D200)
+
+**Problem.** WM_ACTIVATE came only when the keyboard moved between programs. Between two windows of one program the focus moved
+without it, and showing, hiding or destroying a window or running a dialog moved the focus without a message at all.
+
+**Decision.** Every such change goes through `w-switch-active`, in the order recorded on Windows 11 (clc-tests/win32/activate.c):
+- The old window hears WM_NCACTIVATE and WM_ACTIVATE with 0, then the new one both with 1, WM_ACTIVATE with the other's handle.
+  A click says WA_CLICKACTIVE. Then WM_KILLFOCUS and WM_SETFOCUS. Until then GetFocus answers what had the focus (`w-gui/held`).
+- A window that answers WM_NCACTIVATE with 0 when it should give way stays active, unless it is being hidden or destroyed.
+- A program that calls SetFocus while it hears WM_ACTIVATE keeps the focus where it put it.
+- When the active window is hidden or destroyed its owner becomes active, else the topmost window that can, else none.
+- `w-gui/heard` is the window that last heard it is active. A modal dialog disables its owner before it shows; the owner still
+  hears WM_ACTIVATE then, as the one that was active.
+- EndDialog gives the focus to the dialog itself first. A program's first window hears all this when it shows, not at its first
+  GetMessage as in D200.
+
+**Consequence.** After a dialog the focus is on the owner window, not on the control that had it, as on Windows, unless the owner
+is a dialog too.
+
+**Not yet.** Windows of threads that do not share their input: a switch between them sends nothing. SetActiveWindow of a disabled
+window, which Windows allows. A disabled window keeping GetActiveWindow. WM_MOUSEACTIVATE and WM_NCLBUTTONDOWN.
