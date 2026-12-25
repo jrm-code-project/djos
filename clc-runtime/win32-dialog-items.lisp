@@ -291,17 +291,19 @@ edit's name) without its procedure; the result."
                               (let ((there (copy-list parameters)) (blocks '()))
                                 (unwind-protect
                                      (progn
-                                       (loop for (k bytes) in memory for data in octets
-                                             do (let ((block (w-allocate bytes)))
-                                                  (push block blocks)
-                                                  (w-write block data)
-                                                  (setf (nth k there) block)))
+                                       (mapc (lambda (carried data)
+                                               (let ((block (w-allocate (second carried))))
+                                                 (push block blocks)
+                                                 (w-write block data)
+                                                 (setf (nth (first carried) there) block)))
+                                             memory octets)
                                        (let ((result (funcall send message (first there) (second there))))
-                                         (cons result (loop for (k bytes) in memory collect (w-read (nth k there) bytes)))))
+                                         (cons result (mapcar (lambda (carried) (w-read (nth (first carried) there) (second carried))) memory))))
                                   (mapc #'w-free blocks)))))))
     (cond ((atom answer) answer)
-          (t (loop for (k nil back?) in memory for data in (cdr answer)
-                   when back? do (w-write (nth k parameters) data))
+          (t (mapc (lambda (carried data)
+                     (when (third carried) (w-write (nth (first carried) parameters) data)))
+                   memory (cdr answer))
              (car answer)))))
 
 (defun w-send-copydata (gui send wparam lparam)
@@ -448,8 +450,10 @@ is a window."
 
 (defun w-thread-gui (id)
   "The GUI state of the running thread ID of any program; NIL when there is none or it made no USER32 call that needs it."
-  (let ((thread (loop for entry in *processes* for thread = (process-task/win32 (cdr entry))
-                      when (and (w-thread? thread) (= (w-thread/id thread) id) (null (w-thread/exit-code thread))) return thread)))
+  (let ((thread (some (lambda (entry)
+                        (let ((thread (process-task/win32 (cdr entry))))
+                          (and (w-thread? thread) (= (w-thread/id thread) id) (null (w-thread/exit-code thread)) thread)))
+                      *processes*)))
     (and thread (if (eq thread *w-thread*) (current-w-gui) (w-thread/gui thread)))))
 
 (define-win32 w-attach-thread-input ("user32.dll" :callback "AttachThreadInput") ((id :uint) (to :uint) (attach :int))
@@ -487,7 +491,7 @@ queue yet: it has one from its first USER32 call that needs it."
 
 (define-win32 w-set-rect ("user32.dll" "SetRect") (rect (left :int) (top :int) (right :int) (bottom :int))
   "Fill the RECT."
-  (loop for value in (list left top right bottom) for at from rect by 4 do (w-put-u32 at value))
+  (for-each-from rect 4 (list left top right bottom) (lambda (at value) (w-put-u32 at value)))
   1)
 
 (define-win32 w-in-send-message ("user32.dll" "InSendMessage") ()

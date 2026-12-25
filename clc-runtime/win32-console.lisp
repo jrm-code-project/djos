@@ -494,10 +494,13 @@ is not the root; NIL with the last error set when nothing does."
       (if (not there)
           (w-fail 3 nil)
           (or (if (find-if (lambda (c) (find c "*?")) names)
-                  (loop for name in (append (unless (string= (w-drive-path place) "/") '("." ".."))
-                                            (w-directory-names directory))
-                        for key = (normalize-path name directory)
-                        when (w-matches? names name) collect (list name key (path-directory? key)))
+                  (mapcan (lambda (name)
+                            (let ((key (normalize-path name directory)))
+                              (if (w-matches? names name)
+                                  (list (list name key (path-directory? key)))
+                                  '())))
+                          (append (unless (string= (w-drive-path place) "/") '("." ".."))
+                                  (w-directory-names directory)))
                   (multiple-value-bind (key is-directory) (w-find-path pattern)
                     (and key (not (string= names ""))
                          (list (list (subseq key (1+ (position #\/ key :from-end t))) key is-directory)))))
@@ -699,7 +702,7 @@ DIRECTORIES (Windows paths) that has it, or NIL; a NAME with a directory is look
   "Set or remove an environment variable, narrow." (w-set-environment-value name value))
 (define-win32 w-get-environment-strings ("kernel32.dll" "GetEnvironmentStringsW") ()
   "A block of the environment's strings, each with its NUL, and a NUL."
-  (let* ((octets (w-wide-octets (format nil "~{~A~C~}" (loop for e in (win32/environment *w*) collect e collect (code-char 0)))))
+  (let* ((octets (w-wide-octets (format nil "~{~A~C~}" (mapcan (lambda (e) (list e (code-char 0))) (win32/environment *w*)))))
          (address (w-allocate (+ 2 (length octets)))))
     (w-write address octets)
     address))
@@ -789,8 +792,9 @@ output is redirected."
     (cond ((null terminal) (w-fail 6))
           (t (let ((b (make-array 22 :element-type '(unsigned-byte 8) :initial-element 0))
                    (columns (tty/columns terminal)) (rows (tty/rows terminal)))
-               (loop for (o v) on (list 0 columns 2 rows 8 7 14 (1- columns) 16 (1- rows) 18 columns 20 rows) by #'cddr
-                     do (put-u16 b o v))
+               (mapc (lambda (o v) (put-u16 b o v))
+                     '(0 2 8 14 16 18 20)
+                     (list columns rows 7 (1- columns) (1- rows) columns rows))
                (w-write result b)
                1)))))
 
@@ -925,7 +929,7 @@ no extension: its path, or NIL."
 and the PROCESS_INFORMATION."
   (let* ((flags (w-u32 (+ startup 60)))
          (handles (if (logtest flags #x100)                ; STARTF_USESTDHANDLES
-                      (loop for o in '(80 88 96) collect (w-u64 (+ startup o)))
+                      (mapcar (lambda (o) (w-u64 (+ startup o))) '(80 88 96))
                       (win32/standard *w*)))
          (files (mapcar (lambda (h) (let ((o (w-handle-object h))) (if (w-file? o) o (make-w-file nil :null)))) handles))
          (program (or application (w-find-program command-line)))
@@ -1142,11 +1146,11 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
     0))
 (define-win32 w-rtl-get-version ("ntdll.dll" "RtlGetVersion") (result)
   "Say Windows 10.0.19045; zero is success."
-  (loop for v in '(10 0 19045 2) for o from 4 by 4 do (w-put-u32 (+ result o) v))
+  (for-each-from 4 4 '(10 0 19045 2) (lambda (o v) (w-put-u32 (+ result o) v)))
   0)
 (define-win32 w-get-version-ex ("kernel32.dll" "GetVersionExW" "GetVersionExA") (result)
   "RtlGetVersion's answer; one is success."
-  (loop for v in '(10 0 19045 2) for o from 4 by 4 do (w-put-u32 (+ result o) v))
+  (for-each-from 4 4 '(10 0 19045 2) (lambda (o v) (w-put-u32 (+ result o) v)))
   1)
 (define-win32 w-get-version ("kernel32.dll" "GetVersion") () "Windows 10.0.19045." (logior 10 (ash 19045 16)))
 (define-win32 w-get-computer-name ("kernel32.dll" "GetComputerNameW") (buffer size)

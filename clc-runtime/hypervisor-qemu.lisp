@@ -6,9 +6,17 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defun no-hypervisor-features () nil)
-(defun no-hypervisor-initialize () nil)
-(defun no-hypervisor-crash-report (code p1 p2 p3 p4) (list code p1 p2 p3 p4) nil)
+(defun no-hypervisor-features ()
+  "The features of a machine without a hypervisor's interface: none."
+  nil)
+
+(defun no-hypervisor-initialize ()
+  "Nothing to set up without a hypervisor's interface."
+  nil)
+
+(defun no-hypervisor-crash-report (code p1 p2 p3 p4)
+  "Nobody to report a crash with CODE and P1 to P4 to; NIL."
+  (list code p1 p2 p3 p4) nil)
 
 (register-hypervisor-backend :kvm "KVMKVMKVM" 'no-hypervisor-features
                              'no-hypervisor-initialize 'no-hypervisor-crash-report)

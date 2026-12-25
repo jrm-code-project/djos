@@ -389,16 +389,16 @@ the driver gets STATUS_UNSUCCESSFUL (WINDRV.md 6.5), and the error is logged; a 
   "Runs a driver from what ENTER or RESUME returned until its function returns; serves its calls of
 Lisp exports meanwhile.  Returns the function's 32-bit result.  A function that returns at another
 IRQL than IRQL is a bug check."
-  (loop
-    (when (evenp value)
-      (let ((result (ash value -1)))
-        (unless (= (ash result -32) irql)
-          (signal-nt-bugcheck #x4A 0 (ash result -32) irql 0))   ; IRQL_GT_ZERO_AT_SYSTEM_SERVICE
-        (return (logand result #xFFFFFFFF))))
-    (let* ((frame (- value 1))
-           (result (let ((*nt-frame* frame))
-                     (nt-signed (nt-call-export (%mem-ref32 frame) frame)))))
-      (setq value (nt-resume frame result)))))
+  (let next ((value value))
+    (if (evenp value)
+        (let ((result (ash value -1)))
+          (unless (= (ash result -32) irql)
+            (signal-nt-bugcheck #x4A 0 (ash result -32) irql 0))   ; IRQL_GT_ZERO_AT_SYSTEM_SERVICE
+          (logand result #xFFFFFFFF))
+        (let* ((frame (- value 1))
+               (result (let ((*nt-frame* frame))
+                         (nt-signed (nt-call-export (%mem-ref32 frame) frame)))))
+          (next (nt-resume frame result))))))
 
 (defun nt-call-at (irql function &optional (a 0) (b 0) (c 0) (d 0))
   "Calls the Microsoft x64 FUNCTION (an address) at IRQL (CR8) with up to four integer arguments
@@ -481,21 +481,22 @@ o p c s S Z and %."
                   (when (and (< k end) (char= (char control k) #\.))
                     (incf k)
                     (do () ((or (>= k end) (not (digit-char-p (char control k))))) (incf k)))
-                  (loop
-                    (cond ((>= k end) (return))
-                          ((char= (char control k) #\h) (incf k))
-                          ((char= (char control k) #\w) (setq wide t) (incf k))
-                          ((char= (char control k) #\z) (setq long t) (incf k))
-                          ((char= (char control k) #\l)
-                           (when (and (< (+ k 1) end) (char= (char control (+ k 1)) #\l)) (setq long t) (incf k))
-                           (incf k))
-                          ((and (char= (char control k) #\I) (<= (+ k 3) end)
-                                (string= control "I64" :start1 k :end1 (+ k 3)))
-                           (setq long t) (incf k 3))
-                          ((and (char= (char control k) #\I) (<= (+ k 3) end)
-                                (string= control "I32" :start1 k :end1 (+ k 3)))
-                           (incf k 3))
-                          (t (return))))
+                  (let next ()
+                    (when (and (< k end)
+                               (cond ((char= (char control k) #\h) (incf k))
+                                     ((char= (char control k) #\w) (setq wide t) (incf k))
+                                     ((char= (char control k) #\z) (setq long t) (incf k))
+                                     ((char= (char control k) #\l)
+                                      (when (and (< (+ k 1) end) (char= (char control (+ k 1)) #\l)) (setq long t) (incf k))
+                                      (incf k))
+                                     ((and (char= (char control k) #\I) (<= (+ k 3) end)
+                                           (string= control "I64" :start1 k :end1 (+ k 3)))
+                                      (setq long t) (incf k 3))
+                                     ((and (char= (char control k) #\I) (<= (+ k 3) end)
+                                           (string= control "I32" :start1 k :end1 (+ k 3)))
+                                      (incf k 3))
+                                     (t nil)))
+                      (next)))
                   (when (< k end)
                     (let ((conversion (char control k)))
                       (incf k)
@@ -1042,12 +1043,11 @@ list."
 exceeded."
   (let ((state (+ (nt-argument frame 0) 4))
         (adjustment (logand (nt-argument frame 2) #xFFFFFFFF)))
-    (loop
+    (let next ()
       (let ((count (%mem-ref32 state)))
         (when (> (+ count adjustment) (%mem-ref32 (+ (nt-argument frame 0) #x18)))
           (signal-nt-bugcheck #x40 (nt-argument frame 0) count adjustment 0))   ; SEMAPHORE_LIMIT_EXCEEDED
-        (when (nt-cas32 state count (+ count adjustment))
-          (return count))))))
+        (if (nt-cas32 state count (+ count adjustment)) count (next))))))
 
 (defun nt-consume (object)
   "Satisfies a wait on OBJECT if it is signalled (taking what a synchronization object gives);
@@ -1055,21 +1055,26 @@ true if it did."
   (let ((state (+ object 4)))
     (case (%mem-ref8 object)
       ((0 8) (/= 0 (%mem-ref32 state)))               ; notification events and timers
-      ((1 9) (loop (let ((s (%mem-ref32 state)))       ; synchronization events and timers
-                     (when (zerop s) (return nil))
-                     (when (nt-cas32 state s 0) (return t)))))
-      (5 (loop (let ((s (%mem-ref32 state)))           ; semaphores
-                 (when (zerop s) (return nil))
-                 (when (nt-cas32 state s (- s 1)) (return t)))))
+      ((1 9) (let next ()                               ; synchronization events and timers
+               (let ((s (%mem-ref32 state)))
+                 (cond ((zerop s) nil)
+                       ((nt-cas32 state s 0) t)
+                       (t (next))))))
+      (5 (let next ()                                   ; semaphores
+           (let ((s (%mem-ref32 state)))
+             (cond ((zerop s) nil)
+                   ((nt-cas32 state s (- s 1)) t)
+                   (t (next))))))
       (t (error "DJOS cannot wait for a dispatcher object of type ~D" (%mem-ref8 object))))))
 
 (defun nt-wait (object deadline)
   "Waits until OBJECT is signalled (STATUS_SUCCESS, consuming it) or DEADLINE passes
 (STATUS_TIMEOUT)."
-  (loop
-    (when (nt-consume object) (return 0))
-    (when (and deadline (>= (nt-now) deadline)) (return #x102))
-    (%wait-word (+ object 4) (%mem-ref32 (+ object 4)) (if deadline (nt-ticks-until deadline) 10))))
+  (let next ()
+    (cond ((nt-consume object) 0)
+          ((and deadline (>= (nt-now) deadline)) #x102)
+          (t (%wait-word (+ object 4) (%mem-ref32 (+ object 4)) (if deadline (nt-ticks-until deadline) 10))
+             (next)))))
 
 (defun nt-ke-wait-for-single-object (frame)
   "Wait for the dispatcher object in FRAME using its optional timeout and return the wait status."
@@ -1205,7 +1210,7 @@ zero."
 (defun nt-run-timers ()
   "Signal due timers and invoke their DPCs, rescheduling periodic timers from their previous
 deadlines."
-  (loop
+  (let next ()
     (let ((entry (call-with-mutex *nt-lock*
                    (lambda ()
                      (let ((first (first *nt-timers*)))
@@ -1218,20 +1223,22 @@ deadlines."
                                                     (second first) (third first)))
                                         #'< :key #'first)))
                          first))))))
-      (unless entry (return))
-      (let* ((timer (second entry)) (dpc (%word (+ timer #x30))))
-        (%mem-set32 (+ timer 4) 1)
-        (unless (zerop dpc) (nt-call-dpc dpc 0 0))))))
+      (when entry
+        (let* ((timer (second entry)) (dpc (%word (+ timer #x30))))
+          (%mem-set32 (+ timer 4) 1)
+          (unless (zerop dpc) (nt-call-dpc dpc 0 0)))
+        (next)))))
 
 (defun nt-dpc-loop ()
   "Service DPCs and timers repeatedly, waiting on the wake word between passes."
   (let ((wake (+ (memory-region/address *nt-data*) 8)))
-    (loop
+    (let next ()
       (let ((seen (%mem-ref32 wake)))
         (nt-run-dpcs)
         (nt-run-timers)
-        (let ((next (first (first *nt-timers*))))
-          (%wait-word wake seen (if next (nt-ticks-until next) 10)))))))
+        (let ((due (first (first *nt-timers*))))
+          (%wait-word wake seen (if due (nt-ticks-until due) 10)))
+        (next)))))
 
 ;;; interrupts
 

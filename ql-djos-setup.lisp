@@ -16,4 +16,5 @@
   (merge-pathnames pathname *quicklisp-home*))
 
 (defun qenough (pathname)
+  "PATHNAME relative to the Quicklisp home."
   (enough-namestring pathname *quicklisp-home*))

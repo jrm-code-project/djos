@@ -5,6 +5,8 @@
 
 (defstruct (mailbox (:conc-name mailbox/) (:predicate mailboxp) (:copier nil)
                     (:constructor build-mailbox (name head tail count)))
+  "A queue of messages between threads: a linked list from HEAD to TAIL, under LOCK, with READY signaled for
+each message."
   (name nil :read-only t)
   (lock (make-mutex) :read-only t)
   (ready (make-waitqueue) :read-only t)
@@ -15,9 +17,17 @@
   (let ((messages (map 'list #'identity initial-contents)))
     (build-mailbox name messages (last messages) (length messages))))
 
-(defun mailbox-name (mailbox) (mailbox/name mailbox))
-(defun mailbox-count (mailbox) (mailbox/count mailbox))
-(defun mailbox-empty-p (mailbox) (zerop (mailbox-count mailbox)))
+(defun mailbox-name (mailbox)
+  "MAILBOX's name."
+  (mailbox/name mailbox))
+
+(defun mailbox-count (mailbox)
+  "The number of messages in MAILBOX."
+  (mailbox/count mailbox))
+
+(defun mailbox-empty-p (mailbox)
+  "Whether MAILBOX has no messages."
+  (zerop (mailbox-count mailbox)))
 
 (defun list-mailbox-messages (mailbox)
   "Snapshot pending messages in delivery order."

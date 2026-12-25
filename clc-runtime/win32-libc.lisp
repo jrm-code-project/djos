@@ -155,8 +155,8 @@ its address."
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time (+ time 2208988800) 0)
       (let ((b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0))
             (yday (- (floor (- (+ time 2208988800) (encode-universal-time 0 0 0 1 1 year 0)) 86400) 0)))
-        (loop for v in (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7) yday 0)
-              for k from 0 do (put-u32 b (* 4 k) v))
+        (for-each-from 0 1 (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7) yday 0)
+          (lambda (k v) (put-u32 b (* 4 k) v)))
         (w-write a b)))
     a))
 
@@ -181,7 +181,7 @@ its address."
 (defun w-close-all ()
   "Persist pending writes for all streams and descriptors before process exit."
   (maphash (lambda (a file) (declare (ignore a)) (w-file-store file)) (win32/files *w*))
-  (loop for file across (win32/descriptors *w*) when file do (w-file-store file)))
+  (map nil (lambda (file) (when file (w-file-store file))) (win32/descriptors *w*)))
 
 (defun w-abort ()
   "Report abnormal termination on stderr and end the program with status 3."
@@ -198,7 +198,7 @@ its address."
 (defun w-string-vector (strings)
   "A NULL-terminated vector of the STRINGS in the heap, each its own block."
   (let ((v (w-allocate (* 8 (1+ (length strings))))))
-    (loop for s in strings for k from 0 do (w-put-u64 (+ v (* 8 k)) (w-allocate-string s)))
+    (for-each-from 0 1 strings (lambda (k s) (w-put-u64 (+ v (* 8 k)) (w-allocate-string s))))
     (w-put-u64 (+ v (* 8 (length strings))) 0)
     v))
 
@@ -222,7 +222,9 @@ command lines."
     (flet ((wide (string) (let* ((o (w-wide-octets string)) (a (w-allocate (length o)))) (w-write a o) a))
            (wide-vector (strings)
              (let ((v (w-allocate (* 8 (1+ (length strings))))))
-               (loop for s in strings for k from 0 do (w-put-u64 (+ v (* 8 k)) (let* ((o (w-wide-octets s)) (a (w-allocate (length o)))) (w-write a o) a)))
+               (for-each-from 0 1 strings
+                 (lambda (k s)
+                   (w-put-u64 (+ v (* 8 k)) (let* ((o (w-wide-octets s)) (a (w-allocate (length o)))) (w-write a o) a))))
                (w-put-u64 (+ v (* 8 (length strings))) 0)
                v)))
       (w-put-u64 (+ +w-data+ +w-wargv+) (wide-vector (win32/arguments w)))

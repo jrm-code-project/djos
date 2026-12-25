@@ -40,7 +40,7 @@ is what other programs' GetWindowText and SetWindowText see, apart from its text
   (enabled t)
   (read-only nil)
   (limit 30000)
-  (items (make-array 0 :adjustable t :fill-pointer t))
+  (items (make-array 0 :adjustable t :fill-pointer t) :read-only t)
   (selection -1)
   (top 0)
   (dropped nil)
@@ -449,8 +449,9 @@ controls' procedures take and their notifications have narrow text."
                         (w-setup-control (make-w-control (w-new-handle :control) dialog id (w-control-kind class item-style)
                                                          item-style (* 2 ix) (* 2 iy) (* 2 icx) (* 2 icy) (or item-title "")))))
                     items))
-      (loop for (before control) on (cons nil (w-dialog/controls dialog))
-            when (and control before) do (w-attach-buddy control before))
+      (let ((controls (w-dialog/controls dialog)))
+        (mapc (lambda (before control) (when (and before control) (w-attach-buddy control before)))
+              controls (rest controls)))
       (dolist (c (w-dialog/controls dialog)) (setf (w-control/wide c) wide? (w-control/procedure-wide c) wide?))
       (let ((owner-window (and modal? (/= owner 0) (lookup-w-window owner))))
         (when (and owner-window (w-window/enabled owner-window))
@@ -655,16 +656,17 @@ Cancel, Cancel Try-again Continue.")
   (let* ((ids (rest (or (assoc (logand type 15) +w-message-box-buttons+) (first +w-message-box-buttons+))))
          (default (nth (min (1- (length ids)) (ldb (byte 4 8) type)) ids))
          (lines (w-wrap-lines (w-plain-text text) 48))
-         (columns (max 8 (reduce #'max lines :key #'length :initial-value 0)))
+         (columns (max 8 (fold-left #'max 0 (mapcar #'length lines))))
          (buttons (* (length ids) 40))
          (cx (max (+ 12 (* 4 columns)) (+ 12 buttons) (+ 24 (* 4 (length caption)))))
          (cy (+ 6 (* 8 (length lines)) 6 12 6))
          (row (+ 6 (* 8 (length lines)) 6)))
     (list #x10C80880 0 0 cx cy caption
           (cons (list #x50000080 6 6 (- cx 12) (* 8 (length lines)) #xFFFF #x82 text) ; SS_NOPREFIX
-                (loop for id in ids for k from 0
-                      collect (list (logior #x50010000 (if (= id default) 1 0) (if (zerop k) #x20000 0))
-                                    (+ (- cx 6 buttons) (* 40 k) 2) row 36 12 id #x80 (cdr (assoc id +w-button-names+))))))))
+                (map-from 0 1 ids
+                  (lambda (k id)
+                    (list (logior #x50010000 (if (= id default) 1 0) (if (zerop k) #x20000 0))
+                          (+ (- cx 6 buttons) (* 40 k) 2) row 36 12 id #x80 (cdr (assoc id +w-button-names+)))))))))
 
 (defun w-console-program? ()
   "Whether the program is a console program (PE subsystem 3) with no framebuffer to show a dialog on."
@@ -777,7 +779,10 @@ control or the item is not in sight."
                     (when (< -1 row (w-combo-rows control))
                       (unless dropped? (win32-click (+ x width -9) (+ y (floor +w-combo-field+ 2))))
                       ;; the list, once the program has it down, may be above the field
-                      (loop repeat 500 until (w-control/popup control) do (sleep 1/100))
+                      (let next ((tries 500))
+                        (unless (or (zerop tries) (w-control/popup control))
+                          (sleep 1/100)
+                          (next (1- tries))))
                       (let ((list (w-control/popup control)))
                         (win32-click (+ x 8) (+ (if list (canvas/y list) (+ y +w-combo-field+)) 2 (* 16 row) 8)))
                       (first entry)))))))))
@@ -792,7 +797,7 @@ control or the item is not in sight."
                     (w-process-window process)
                     (find-if #'w-window/visible *w-windows*))))
     (when window
-      (loop for c across text do (w-post-input (w-window/gui window) (list :char (char-code c))))
+      (map nil (lambda (c) (w-post-input (w-window/gui window) (list :char (char-code c)))) text)
       (w-window/handle window))))
 
 (import '(win32-controls win32-click-control win32-choose win32-type win32-window-enabled) "COMMON-LISP-USER")

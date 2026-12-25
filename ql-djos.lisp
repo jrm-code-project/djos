@@ -11,7 +11,8 @@
 
 (in-package "QL-IMPL")
 
-(defclass djos (lisp) ())
+(defclass djos (lisp) ()
+  (:documentation "The Lisp implementation Quicklisp's client dispatches on under DJOS."))
 
 (setf *implementation* (make-instance 'djos))
 
@@ -63,9 +64,8 @@
 (defimplementation (directory-write-date :for ql-impl::djos) (pathname)
   ;; DJOS keeps no write date for a directory (FILE-WRITE-DATE is NIL): the latest of its entries'
   ;; (as a Unix directory's changes when an entry is added), 0 when it has none
-  (reduce #'max (directory-entries pathname)
-          :key (lambda (entry) (or (ignore-errors (file-write-date entry)) 0))
-          :initial-value 0))
+  (djos-system::fold-left (lambda (latest entry) (max latest (or (ignore-errors (file-write-date entry)) 0)))
+                          0 (directory-entries pathname)))
 
 (in-package "QUICKLISP-CLIENT")
 
@@ -131,6 +131,7 @@ the first QUICKLOAD needs no dist installation, only the archives of what it loa
             (write-sequence octets out)))))))
 
 (defun read-octets (file)
+  "FILE's octets."
   (with-open-file (in file :element-type '(unsigned-byte 8))
     (let ((data (make-array (file-length in) :element-type '(unsigned-byte 8))))
       (read-sequence data in)
@@ -147,19 +148,20 @@ Returns true when something was written."
         (written nil))
     (when manifest
       (with-open-file (in manifest)
-        (loop for line = (read-line in nil)
-              while line
-              do (let ((name (string-trim '(#\Space #\Return) line)))
-                   (when (plusp (length name))
-                     (let* ((octets (read-octets (concatenate 'string "/boot-volume/quicklisp/local-projects/" name)))
-                            (destination (merge-pathnames name target))
-                            (existing (probe-file destination)))
-                       (unless (and existing (equalp octets (read-octets existing)))
-                         (ensure-directories-exist destination)
-                         (with-open-file (out destination :direction :output :if-exists :supersede
-                                                          :element-type '(unsigned-byte 8))
-                           (write-sequence octets out))
-                         (setf written t)))))))
+        (let next ((line (read-line in nil)))
+          (when line
+            (let ((name (string-trim '(#\Space #\Return) line)))
+              (when (plusp (length name))
+                (let* ((octets (read-octets (concatenate 'string "/boot-volume/quicklisp/local-projects/" name)))
+                       (destination (merge-pathnames name target))
+                       (existing (probe-file destination)))
+                  (unless (and existing (equalp octets (read-octets existing)))
+                    (ensure-directories-exist destination)
+                    (with-open-file (out destination :direction :output :if-exists :supersede
+                                                     :element-type '(unsigned-byte 8))
+                      (write-sequence octets out))
+                    (setf written t)))))
+            (next (read-line in nil)))))
       ;; Include user projects too, even when the old index predates a
       ;; nested .asd that did not change the top-level directory date.
       (make-system-index target))

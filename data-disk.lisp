@@ -12,22 +12,27 @@
 
 (defstruct (sparse-disk (:conc-name sparse-disk/)
                         (:predicate sparse-disk?) (:constructor make-sparse-disk (size)))
+  "A disk of SIZE bytes, of which only the blocks written so far exist: BLOCKS maps a block's number to its
+octets."
   (size 0 :type integer :read-only t)
   (blocks (make-hash-table) :type hash-table :read-only t))
 
 (defconstant +block-bytes+ (* 1024 1024))
 
 (defun sparse-block (disk b)
+  "The octets of DISK's block number B, made zero when nothing was written there yet."
   (or (gethash b (sparse-disk/blocks disk))
       (setf (gethash b (sparse-disk/blocks disk))
             (make-array +block-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))))
 
 (defun sparse-put-octets (disk offset octets)
+  "Write OCTETS at OFFSET of DISK."
   (dotimes (i (length octets))
     (let ((o (+ offset i)))
       (setf (aref (sparse-block disk (floor o +block-bytes+)) (mod o +block-bytes+)) (aref octets i)))))
 
 (defun sparse-put-integer (disk offset value bytes)
+  "Write VALUE little-endian in BYTES octets at OFFSET of DISK."
   (let ((v (make-array bytes :element-type '(unsigned-byte 8))))
     (put-integer v 0 value bytes)
     (sparse-put-octets disk offset v)))
@@ -50,7 +55,8 @@
 (defparameter *basic-data-type-guid* "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
 (defparameter *data-disk-guid* "5D4A4F53-0000-4000-8000-444A4F530006")
 (defparameter *data-partition-guid* "5D4A4F53-0000-4000-8000-444A4F530007")
-(defparameter *data-volume-serial* #x444A4F54)
+(defparameter *data-volume-serial* #x444A4F54
+  "The data disk's FAT32 volume serial number: DJOT.")
 
 (defun data-geometry (total-sectors cluster-bytes)
   "Plist for the FAT32 data partition of a disk of TOTAL-SECTORS: :first-lba :sectors
@@ -195,8 +201,8 @@ not an upper-case 8.3 name is stored as a long name with an 8.3 alias.  The volu
         (put-octets b 90 #(#xFA #xF4 #xEB #xFD))
         (put-octets b 510 #(#x55 #xAA))
         (sparse-put-octets disk (+ base (* sector +sector-bytes+)) b)))
-    (let ((used (+ 1 (reduce #'+ files :key (lambda (file) (ceiling (length (cdr file)) cluster-bytes))
-                                       :initial-value 0))))
+    (let ((used (+ 1 (fold-left (lambda (sum file) (+ sum (ceiling (length (cdr file)) cluster-bytes)))
+                                   0 files))))
       (dolist (sector '(1 7))
         (let ((f (make-array +sector-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
           (put-integer f 0 #x41615252 4)

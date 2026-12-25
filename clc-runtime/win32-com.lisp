@@ -378,7 +378,7 @@ OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clip
   "What a stream on an HGLOBAL and its clones share (D164): its BYTES (an octet vector, kept in Lisp), the first SIZE
 of them the stream's; the HGLOBAL it was made on (0: one is made when GetHGlobalFromStream asks), freed with the
 last of them when DELETE?; how many of them are OPEN."
-  (bytes nil) (size 0) (hglobal 0) (delete? nil) (open 1))
+  (bytes nil) (size 0) (hglobal 0) (delete? nil :read-only t) (open 1))
 
 (defstruct (w-stream (:conc-name w-stream/) (:constructor make-w-stream (store)) (:copier nil))
   "A DJOS IStream (D164): its STORE (W-STREAM-STORE) and its seek POSITION; D165: its NAME in its storage (NIL for

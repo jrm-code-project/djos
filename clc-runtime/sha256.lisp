@@ -11,7 +11,8 @@
             #xa2bfe8a1 #xa81a664b #xc24b8b70 #xc76c51a3 #xd192e819 #xd6990624 #xf40e3585 #x106aa070
             #x19a4c116 #x1e376c08 #x2748774c #x34b0bcb5 #x391c0cb3 #x4ed8aa4a #x5b9cca4f #x682e6ff3
             #x748f82ee #x78a5636f #x84c87814 #x8cc70208 #x90befffa #xa4506ceb #xbef9a3f7 #xc67178f2)
-          'vector))
+          'vector)
+  "SHA-256's 64 round constants (FIPS 180-4, 4.2.2).")
 
 (defun sha256-octets (octets)
   "Return the 32-byte SHA-256 digest of OCTETS in network byte order."

@@ -50,9 +50,10 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
 (defun tt-name (data name-table id)
   "The name record ID (1 family, 2 subfamily) of the name table at NAME-TABLE in DATA, Windows' UTF-16 first."
   (let* ((count (tt-u16 data (+ name-table 2))) (strings (+ name-table (tt-u16 data (+ name-table 4))))
-         (records (loop for k below count
-                        collect (let ((at (+ name-table 6 (* 12 k))))
-                                  (list (tt-u16 data at) (tt-u16 data (+ at 6)) (tt-u16 data (+ at 8)) (tt-u16 data (+ at 10))))))
+         (records (map-range 0 count
+                    (lambda (k)
+                      (let ((at (+ name-table 6 (* 12 k))))
+                        (list (tt-u16 data at) (tt-u16 data (+ at 6)) (tt-u16 data (+ at 8)) (tt-u16 data (+ at 10)))))))
          (record (or (find-if (lambda (r) (and (= (first r) 3) (= (second r) id))) records)
                      (find-if (lambda (r) (and (= (first r) 1) (= (second r) id))) records))))
     (if (null record)
@@ -110,9 +111,10 @@ CFF table), or NIL when it is not one DJOS reads."
                      (setf (tt-face/kern face) (+ sub 14) (tt-face/kern-count face) (tt-u16 data (+ sub 6))))))
                ;; the character map: Windows' full Unicode one, else its BMP one, else Unicode's, else symbols
                (let* ((count (tt-u16 data (+ cmap 2)))
-                      (maps (loop for k below count
-                                  collect (let ((at (+ cmap 4 (* 8 k))))
-                                            (list (tt-u16 data at) (tt-u16 data (+ at 2)) (+ cmap (tt-u32 data (+ at 4)))))))
+                      (maps (map-range 0 count
+                              (lambda (k)
+                                (let ((at (+ cmap 4 (* 8 k))))
+                                  (list (tt-u16 data at) (tt-u16 data (+ at 2)) (+ cmap (tt-u32 data (+ at 4))))))))
                       (chosen (or (find-if (lambda (m) (and (= (first m) 3) (= (second m) 10))) maps)
                                   (find-if (lambda (m) (and (= (first m) 3) (= (second m) 1))) maps)
                                   (find-if (lambda (m) (= (first m) 0)) maps)
@@ -158,11 +160,12 @@ worked out once: a pair whose glyphs no character maps to is left out."
                     (tt-map-codes face (lambda (code glyph)
                                          (when (and (gethash glyph wanted) (not (gethash glyph codes)))
                                            (setf (gethash glyph codes) code))))
-                    (or (loop for k below (tt-face/kern-count face)
-                              for first = (gethash (tt-u16 data (+ at (* 6 k))) codes)
-                              for second = (gethash (tt-u16 data (+ at (* 6 k) 2)) codes)
-                              when (and first second)
-                                collect (list first second (tt-s16 data (+ at (* 6 k) 4))))
+                    (or (remove nil
+                                (map-range 0 (tt-face/kern-count face)
+                                  (lambda (k)
+                                    (let* ((first (gethash (tt-u16 data (+ at (* 6 k))) codes))
+                                           (second (gethash (tt-u16 data (+ at (* 6 k) 2)) codes)))
+                                      (and first second (list first second (tt-s16 data (+ at (* 6 k) 4))))))))
                         :none)))))))
 
 (defun tt-glyph-index (face code)
@@ -171,25 +174,25 @@ worked out once: a pair whose glyphs no character maps to is left out."
     (case (tt-face/cmap-format face)
       (4 (let* ((pairs (tt-u16 data (+ at 6))) (ends (+ at 14)) (starts (+ ends pairs 2))
                 (deltas (+ starts pairs)) (offsets (+ deltas pairs)))
-           (or (loop for k below (floor pairs 2)
-                     do (let ((end (tt-u16 data (+ ends (* 2 k)))))
-                          (when (>= end code)
-                            (let ((start (tt-u16 data (+ starts (* 2 k)))))
-                              (return
-                                (if (< code start)
-                                    0
-                                    (let ((delta (tt-u16 data (+ deltas (* 2 k))))
-                                          (range (tt-u16 data (+ offsets (* 2 k)))))
-                                      (if (zerop range)
-                                          (ldb (byte 16 0) (+ code delta))
-                                          (let ((glyph (tt-u16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
-                                            (if (zerop glyph) 0 (ldb (byte 16 0) (+ glyph delta))))))))))))
-               0)))
+           (let next ((k 0))
+             (cond ((>= k (floor pairs 2)) 0)
+                   ((< (tt-u16 data (+ ends (* 2 k))) code) (next (1+ k)))
+                   (t (let ((start (tt-u16 data (+ starts (* 2 k)))))
+                        (if (< code start)
+                            0
+                            (let ((delta (tt-u16 data (+ deltas (* 2 k))))
+                                  (range (tt-u16 data (+ offsets (* 2 k)))))
+                              (if (zerop range)
+                                  (ldb (byte 16 0) (+ code delta))
+                                  (let ((glyph (tt-u16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
+                                    (if (zerop glyph) 0 (ldb (byte 16 0) (+ glyph delta)))))))))))))
       (12 (let ((groups (tt-u32 data (+ at 12))))
-            (or (loop for k below groups
-                      do (let ((g (+ at 16 (* 12 k))))
-                           (when (<= (tt-u32 data g) code (tt-u32 data (+ g 4)))
-                             (return (+ (tt-u32 data (+ g 8)) (- code (tt-u32 data g)))))))
+            (or (let next ((k 0))
+                  (and (< k groups)
+                       (let ((g (+ at 16 (* 12 k))))
+                         (if (<= (tt-u32 data g) code (tt-u32 data (+ g 4)))
+                             (+ (tt-u32 data (+ g 8)) (- code (tt-u32 data g)))
+                             (next (1+ k))))))
                 0)))
       (t 0))))
 
@@ -223,7 +226,7 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
 
 (defun tt-simple-contours (data at count)
   "The contours of the simple glyph at AT of DATA with COUNT contours."
-  (let* ((ends (loop for k below count collect (tt-u16 data (+ at 10 (* 2 k)))))
+  (let* ((ends (map-range 0 count (lambda (k) (tt-u16 data (+ at 10 (* 2 k))))))
          (points (if ends (1+ (car (last ends))) 0))
          (instructions (tt-u16 data (+ at 10 (* 2 count))))
          (p (+ at 12 (* 2 count) instructions))
@@ -253,8 +256,8 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
       (if (null ends)
           (reverse contours)
           (next (1+ (first ends)) (rest ends)
-                (cons (loop for k from start to (first ends)
-                            collect (list (aref xs k) (aref ys k) (logtest (aref flags k) 1)))
+                (cons (map-range start (1+ (first ends))
+                        (lambda (k) (list (aref xs k) (aref ys k) (logtest (aref flags k) 1))))
                       contours))))))
 
 (defun tt-composite-contours (face data p depth glyph)
@@ -262,7 +265,7 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
 (a variable font's instance moving the components as its variation says, D163)."
   (let ((contours '()) (component 0))
     (multiple-value-bind (shift-x shift-y) (tt-component-shifts face glyph p)
-    (loop
+    (let next ()
       (let* ((flags (tt-u16 data p)) (glyph (tt-u16 data (+ p 2))) (q (+ p 4))
              (dx 0) (dy 0) (a 1) (b 0) (c 0) (d 1))
         (if (logtest flags 1)                                            ; ARG_1_AND_2_ARE_WORDS
@@ -286,7 +289,7 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
                         contour)
                 contours))
         (setq p q)
-        (unless (logtest flags #x20) (return)))))                        ; MORE_COMPONENTS
+        (when (logtest flags #x20) (next)))))                        ; MORE_COMPONENTS
     (reverse contours)))
 
 (defun tt-flatten (contour transform &optional fine?)

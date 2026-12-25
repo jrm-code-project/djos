@@ -47,7 +47,8 @@
     (dotimes (n 256 table)
       (let ((c n))
         (dotimes (k 8) (setf c (if (logtest c 1) (logxor (ash c -1) #x82F63B78) (ash c -1))))
-        (setf (aref table n) c)))))
+        (setf (aref table n) c))))
+  "The CRC-32C (Castagnoli) remainders of the 256 octets.")
 
 (defun crc32c (vector &optional (start 0) (end (length vector)))
   "CRC-32C (Castagnoli, reflected polynomial #x82F63B78), the checksum of VHDX headers and tables."
@@ -67,6 +68,8 @@
   (/ (* (expt 2 23) logical-sector-bytes) block-bytes))
 
 (defun vhdx-bat-index (block chunk-ratio)
+  "The block allocation table's entry of payload BLOCK: a sector bitmap entry follows every CHUNK-RATIO
+blocks."
   (+ block (floor block chunk-ratio)))
 
 (defun make-vhdx (disk)

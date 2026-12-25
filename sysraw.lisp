@@ -67,12 +67,15 @@
     (:cpu-ref      (mov :rax (@ :gs (+ 0 8))))
     ;; GC.md 4.3: card-marking barrier on the address in RAX, R12 = biased table
     (:card-mark    (shr :rax #.djos-constants:+card-shift+)
-                   (mov :byte (@ (+ :r12 :rax)) #.djos-constants:+card-dirty+))))
+                   (mov :byte (@ (+ :r12 :rax)) #.djos-constants:+card-dirty+)))
+  "(name . LAP instructions) each: the code of the SYS-RAW intrinsics.")
 
 (defun intrinsic-names ()
+  "The names of the intrinsics that have a template."
   (mapcar #'first *intrinsic-templates*))
 
 (defun intrinsic-template (name)
+  "The LAP instructions of the intrinsic NAME; an error when it has none."
   (or (rest (assoc name *intrinsic-templates* :test #'string=))
       (error "No template for intrinsic ~S" name)))
 

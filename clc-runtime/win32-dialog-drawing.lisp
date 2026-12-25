@@ -66,7 +66,7 @@ the controls it is inside and, during WM_PAINT, within *W-UPDATE*, but not where
                                   (w-region-intersect pieces (list (list x1 y1 (+ x1 width) (+ y1 height)))))))
                             (w-visible-pieces window)
                             (w-control-ancestors control)))
-         (inside (loop for w in (w-contained-windows control) when (w-shown? w) append (w-frame-pieces w))))
+         (inside (apply #'append (mapcar #'w-frame-pieces (remove-if-not #'w-shown? (w-contained-windows control))))))
     (when *w-update* (setq pieces (w-region-intersect pieces *w-update*)))
     (if inside (w-region-subtract pieces inside) pieces)))
 
@@ -138,13 +138,11 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
                  (if (w-style? control #x80) (w-plain-text (w-control/text control)) (w-label-text (w-control/text control)))
                (fill-rectangle canvas x y width height face)
                (let ((lines (w-wrap-lines text (max 1 (floor width 8)))) (align (logand (w-control/style control) 3)))
-                 (loop for line in lines for ty from y by 16 for first = t then nil
-                       while (<= (+ ty 16) (+ y (max height 16)))
-                       do (w-draw-label canvas (case align
-                                                 (1 (+ x (max 0 (floor (- width (* 8 (length line))) 2))))
-                                                 (2 (+ x (max 0 (- width (* 8 (length line))))))
-                                                 (t x))
-                                        ty (+ x width) line (and first mnemonic) ink face)))))
+                 (let next ((lines lines) (ty y) (mnemonic mnemonic))
+                   (when (and lines (<= (+ ty 16) (+ y (max height 16))))
+                     (let* ((line (first lines)) (room (max 0 (- width (* 8 (length line))))))
+                       (w-draw-label canvas (case align (1 (+ x (floor room 2))) (2 (+ x room)) (t x)) ty (+ x width) line mnemonic ink face))
+                     (next (rest lines) (+ ty 16) nil))))))
             (:edit
              (fill-rectangle canvas x y width height (cond (colors field) ((w-control/read-only control) gray) (t white)))
              (w-draw-bevel canvas x y width height nil)
@@ -156,8 +154,8 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
                    (let* ((rows (max 1 (floor (- height 4) 16)))
                           (lines (w-wrap-lines shown columns))
                           (visible (last lines rows)))
-                     (loop for line in visible for ty from (+ y 2) by 16
-                           do (w-draw-label canvas (+ x 3) ty (+ x width) line nil ink background))
+                     (for-each-from (+ y 2) 16 visible
+                       (lambda (ty line) (w-draw-label canvas (+ x 3) ty (+ x width) line nil ink background)))
                      (when focus?
                        (fill-rectangle canvas (+ x 3 (* 8 (length (car (last visible))))) (+ y 2 (* 16 (1- (length visible)))) 1 16 black)))
                    (let* ((room (max 0 (- columns 1)))

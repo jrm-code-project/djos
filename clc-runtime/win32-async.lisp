@@ -123,8 +123,13 @@ zero when none came."
                        (let ((how (w-wait-packets port limit)))
                          (cond ((not (eq how :done)) (w-put-u32 removed 0) (w-fail (w-port-wait-error how)))
                                (t (let ((packets (w-take-packets port (max 1 count))))
-                                    (loop for (k ov status n) in packets for at from entries by 32
-                                          do (w-put-u64 at k) (w-put-u64 (+ at 8) ov) (w-put-u64 (+ at 16) status) (w-put-u64 (+ at 24) n))
+                                    (for-each-from entries 32 packets
+                                      (lambda (at entry)
+                                        (destructuring-bind (k ov status n) entry
+                                          (w-put-u64 at k)
+                                          (w-put-u64 (+ at 8) ov)
+                                          (w-put-u64 (+ at 16) status)
+                                          (w-put-u64 (+ at 24) n))))
                                     (w-put-u32 removed (length packets))
                                     1)))))))))
 
@@ -215,7 +220,7 @@ the next deadline."
                            (remove nil (mapcar #'w-operation/deadline (w-service/operations service)))
                            (remove nil (mapcar #'w-work/deadline (w-service/waits service))))))
     (max 1 (min (if (or (w-service/waits service) (some (lambda (op) (w-file? (w-operation/object op))) (w-service/operations service))) 10 100)
-                (if deadlines (ceiling (- (reduce #'min deadlines) now) 1000000) 100)))))
+                (if deadlines (ceiling (- (fold-left #'min (first deadlines) (rest deadlines)) now) 1000000) 100)))))
 
 (defun w-service-round (service)
   "Finish the operations that can be, ring the alarms that are due and end the waits whose objects are signalled."
@@ -261,7 +266,7 @@ the pool, and the completion routine hear of it.  AT-ONCE when it finished in th
       (when (w-operation/event op) (call-with-mutex *w-objects-lock* (lambda () (w-signal-event (w-operation/event op))))))
     (unless (and at-once (or (logbitp 31 status) (and (= status 0) (logtest modes 1))))
       (cond ((consp target) (w-post-packet (first target) (second target) (w-operation/context op) status bytes))
-            ((w-work-p target) (w-work-io-done target (w-operation/context op) status bytes))))
+            ((w-work? target) (w-work-io-done target (w-operation/context op) status bytes))))
     (when (and (/= (w-operation/routine op) 0) (not (and at-once (logbitp 31 status))))
       (w-queue-apc (w-operation/thread op) (w-operation/routine op) (w-status-wsa status) bytes (w-operation/overlapped op) 0))
     (w-notify (w-operation/overlapped op))
@@ -361,7 +366,7 @@ ERROR_IO_PENDING (997) for an operation that goes on."
 there; its status, the octets' count and an action that stores them, and a datagram's sender."
   (lambda ()
     (w-settle socket)
-    (let ((size (loop for (nil . n) in parts sum n)))
+    (let ((size (fold-left (lambda (sum part) (+ sum (cdr part))) 0 parts)))
       (cond ((eq (w-socket/state socket) :closed) #xC0000120)
             ((and (w-socket/stream? socket) (not (eq (w-socket/state socket) :connected))) #xC0000140)
             ((not (w-readable? socket)) nil)
@@ -642,18 +647,19 @@ times are taken as they are."
 
 (define-win32 w-protocols ("ws2_32.dll" "WSAEnumProtocolsW" "WSAEnumProtocolsA") (nil buffer length)
   "The four protocols: TCP and UDP over IPv4 and IPv6, as WSAPROTOCOL_INFOWs whose handles are the system's (XP1_IFS_HANDLES)."
-  (let ((rows (loop for (family type protocol name) in '((2 1 6 "MSAFD Tcpip [TCP/IP]") (2 2 17 "MSAFD Tcpip [UDP/IP]")
-                                                         (23 1 6 "MSAFD Tcpip [TCP/IPv6]") (23 2 17 "MSAFD Tcpip [UDP/IPv6]"))
-                    for k from 1
-                    collect (let ((b (make-array 628 :element-type '(unsigned-byte 8) :initial-element 0)))
-                              (put-u32 b 0 (logior #x20000 #x20 (if (= type 1) #x66 #x609)))
-                              (put-u32 b 36 (+ 1000 k)) (put-u32 b 40 1)
-                              (put-u32 b 72 2) (put-u32 b 76 family) (put-u32 b 80 (if (= family 2) 16 28)) (put-u32 b 84 (if (= family 2) 16 28))
-                              (put-u32 b 88 type) (put-u32 b 92 protocol) (put-u32 b 108 (if (= type 1) 0 65527))
-                              (replace b (w-wide-octets name) :start1 116)
-                              b))))
+  (let ((rows (map-from 1 1 '((2 1 6 "MSAFD Tcpip [TCP/IP]") (2 2 17 "MSAFD Tcpip [UDP/IP]")
+                              (23 1 6 "MSAFD Tcpip [TCP/IPv6]") (23 2 17 "MSAFD Tcpip [UDP/IPv6]"))
+                (lambda (k entry)
+                  (destructuring-bind (family type protocol name) entry
+                    (let ((b (make-array 628 :element-type '(unsigned-byte 8) :initial-element 0)))
+                      (put-u32 b 0 (logior #x20000 #x20 (if (= type 1) #x66 #x609)))
+                      (put-u32 b 36 (+ 1000 k)) (put-u32 b 40 1)
+                      (put-u32 b 72 2) (put-u32 b 76 family) (put-u32 b 80 (if (= family 2) 16 28)) (put-u32 b 84 (if (= family 2) 16 28))
+                      (put-u32 b 88 type) (put-u32 b 92 protocol) (put-u32 b 108 (if (= type 1) 0 65527))
+                      (replace b (w-wide-octets name) :start1 116)
+                      b))))))
     (cond ((< (w-u32 length) (* 628 4)) (w-put-u32 length (* 628 4)) (w-fail 10055 +w-socket-error+))
-          (t (loop for b in rows for at from buffer by 628 do (w-write at b)) (length rows)))))
+          (t (for-each-from buffer 628 rows (lambda (at b) (w-write at b))) (length rows)))))
 
 ;;; ---- the AFD, which tokio's mio and libuv poll sockets with (IOCTL_AFD_POLL)
 
@@ -688,14 +694,26 @@ times are taken as they are."
 (defun w-afd-poll-try (rows)
   "A function that finishes an AFD poll once one of ROWS, (socket events address), has an event it waits for."
   (lambda ()
-    (let ((answers (loop for (socket wanted) in rows collect (if (w-socket? socket) (w-afd-events socket wanted) #x20))))
+    (let ((answers (mapcar (lambda (row)
+                             (let ((socket (first row)))
+                               (if (w-socket? socket) (w-afd-events socket (second row)) #x20)))
+                           rows)))
       (when (some #'plusp answers)
         (values 0 (+ 16 (* 16 (count-if #'plusp answers)))
                 (lambda ()
-                  (let ((ready (loop for row in rows for answer in answers when (plusp answer) collect (cons (third row) answer))))
+                  (let ((ready (mapcan (lambda (row answer)
+                                         (if (plusp answer)
+                                             (list (cons (third row) answer))
+                                             '()))
+                                       rows
+                                       answers)))
                     (w-put-u32 (+ (fourth (first rows)) 8) (length ready))
-                    (loop for (handle . events) in ready for at from (+ (fourth (first rows)) 16) by 16
-                          do (w-put-u64 at handle) (w-put-u32 (+ at 8) events) (w-put-u32 (+ at 12) 0)))))))))
+                    (for-each-from (+ (fourth (first rows)) 16) 16 ready
+                      (lambda (at entry)
+                        (destructuring-bind (handle . events) entry
+                          (w-put-u64 at handle)
+                          (w-put-u32 (+ at 8) events)
+                          (w-put-u32 (+ at 12) 0)))))))))))
 
 (define-win32 w-nt-device-control ("ntdll.dll" "NtDeviceIoControlFile") (handle event nil context block (code :uint) in (in-size :uint) out)
   "IOCTL_AFD_POLL on an AFD handle: an operation that ends when one of its sockets has an event it waits for."
@@ -704,8 +722,10 @@ times are taken as they are."
           ((/= code +w-afd-poll+) #xC0000010)
           ((< in-size 32) #xC000000D)
           (t (let* ((count (w-u32 (+ in 8)))
-                    (rows (loop for k below count for at from (+ in 16) by 16
-                                collect (let ((h (w-u64 at))) (list (w-handle-object h) (w-u32 (+ at 8)) h out))))
+                    (rows (map-range 0 count
+                            (lambda (k)
+                              (let* ((at (+ in 16 (* 16 k))) (h (w-u64 at)))
+                                (list (w-handle-object h) (w-u32 (+ at 8)) h out)))))
                     (timeout (w-s64 (w-u64 in)))
                     (deadline (and (/= timeout #x7FFFFFFFFFFFFFFF) (w-due timeout))))
                (w-poll-network (remove-if-not #'w-socket? (mapcar #'first rows)))
@@ -895,15 +915,25 @@ ERROR_FILE_NOT_FOUND."
 (defstruct (w-pool (:conc-name w-pool/) (:constructor make-w-pool ()) (:copier nil))
   "The program's pool threads and their work."
   (queue '())                           ; (work function arguments instance) of callbacks to call
-  (idle 0) (count 0) (maximum 512))
+  (idle 0) (count 0) (maximum 512 :read-only t))
 
-(defstruct (w-work (:conc-name w-work/) (:constructor make-w-work (kind callback context address)) (:copier nil))
+(defstruct (w-work (:conc-name w-work/) (:constructor make-w-work (kind callback context address)) (:copier nil)
+                   (:predicate w-work?))
   "A piece of the thread pool's work, a timer, a wait or I/O, known to the program by the block at ADDRESS."
   (kind nil :read-only t) (callback 0 :read-only t) (context 0 :read-only t) (address 0 :read-only t)
   (pending 0)                           ; its callbacks queued or running
   (group nil) (cancel 0)                ; its cleanup group, and the group's cancel callback
-  (object nil) (deadline nil) (period 0) (once nil) (armed nil) (expected 0) ; a wait's, a timer's
-  (closed nil) (event 0))
+  (object nil) (deadline nil) (period 0) (once nil) (armed nil) ; a wait's, a timer's
+  (closed nil))
+
+(defun w-works-if (predicate)
+  "The program's W-WORKs for which PREDICATE is true, in the table's order."
+  (let ((works '()))
+    (maphash (lambda (address work)
+               (declare (ignore address))
+               (when (and (w-work? work) (funcall predicate work)) (push work works)))
+             (win32/works *w*))
+    (reverse works)))
 
 (defun w-pool-queue (work function &rest arguments)
   "Have a pool thread call the program's FUNCTION with ARGUMENTS (up to six) for WORK, which may be NIL."
@@ -973,7 +1003,7 @@ ERROR_FILE_NOT_FOUND."
 
 (defun w-work-at (address &optional kind)
   "The W-WORK of the block at ADDRESS, of KIND unless that is NIL."
-  (let ((work (gethash address (win32/works *w*)))) (and (w-work-p work) (or (null kind) (eq (w-work/kind work) kind)) work)))
+  (let ((work (gethash address (win32/works *w*)))) (and (w-work? work) (or (null kind) (eq (w-work/kind work) kind)) work)))
 
 (defun w-wait-callbacks (work cancel?)
   "Wait until WORK's callbacks have returned; with CANCEL? those not yet begun are not called."
@@ -1139,7 +1169,7 @@ signalled once they have returned."
 (define-win32 w-close-group-members ("kernel32.dll" :callback "CloseThreadpoolCleanupGroupMembers") (group (cancel :int) context)
   "Wait for the callbacks of the group's members, calling the cancel callback of each one not begun when CANCEL; then
 close them."
-  (let ((members (loop for work being the hash-values of (win32/works *w*) when (and (w-work-p work) (eql (w-work/group work) group)) collect work)))
+  (let ((members (w-works-if (lambda (work) (eql (w-work/group work) group)))))
     (dolist (work members)
       (w-disarm work)
       (when (and (/= cancel 0) (/= (w-work/cancel work) 0) (> (w-work/pending work) 0))
@@ -1169,8 +1199,7 @@ close them."
   (w-unregister address completion))
 (define-win32 w-delete-timer-queue ("kernel32.dll" "DeleteTimerQueueEx" "DeleteTimerQueue") (queue) "Forget a timer queue; its timers stop."
   (declare (ignorable queue))
-  (loop for work being the hash-values of (win32/works *w*)
-        when (and (w-work-p work) (eq (w-work/kind work) :queue-timer)) do (w-disarm work))
+  (mapc #'w-disarm (w-works-if (lambda (work) (eq (w-work/kind work) :queue-timer))))
   1)
 
 ;;; ---- the network pump: while a socket of a program is on the network, a thread handles its frames

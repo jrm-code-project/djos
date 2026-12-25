@@ -35,13 +35,33 @@
        (getf (cdr object) :code)
        t))
 
-(defun key-event-code (event) (getf (cdr event) :code))
-(defun key-event-ctrl? (event) (getf (cdr event) :ctrl))
-(defun key-event-meta? (event) (getf (cdr event) :meta))
-(defun key-event-super? (event) (getf (cdr event) :super))
-(defun key-event-hyper? (event) (getf (cdr event) :hyper))
-(defun key-event-shift? (event) (getf (cdr event) :shift))
-(defun key-event-state (event) (getf (cdr event) :state :down))
+(defun key-event-code (event)
+  "The character or key of the key EVENT."
+  (getf (cdr event) :code))
+
+(defun key-event-ctrl? (event)
+  "Whether Ctrl was down at the key EVENT."
+  (getf (cdr event) :ctrl))
+
+(defun key-event-meta? (event)
+  "Whether Meta was down at the key EVENT."
+  (getf (cdr event) :meta))
+
+(defun key-event-super? (event)
+  "Whether Super was down at the key EVENT."
+  (getf (cdr event) :super))
+
+(defun key-event-hyper? (event)
+  "Whether Hyper was down at the key EVENT."
+  (getf (cdr event) :hyper))
+
+(defun key-event-shift? (event)
+  "Whether Shift was down at the key EVENT."
+  (getf (cdr event) :shift))
+
+(defun key-event-state (event)
+  "Whether the key EVENT is a key going :DOWN or :UP."
+  (getf (cdr event) :state :down))
 
 ;;; ---- the terminal's bytes
 

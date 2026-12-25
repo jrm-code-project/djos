@@ -659,6 +659,37 @@
   "Return the first true primary value of PREDICATE on a list element, or NIL."
   (dolist (x list nil) (let ((v (funcall predicate x))) (when v (return v)))))
 
+;;; ---- ranges and strides (DJOS extensions, for the runtime's own code): the receiver is called with an index
+;;; or an address that goes up by a fixed step, alone or before an element of a list
+
+(defun for-each-in-range (start end receiver &optional (step 1))
+  "Call RECEIVER for effect with START, START + STEP and so on while below END; NIL."
+  (let next ((index start))
+    (when (< index end)
+      (funcall receiver index)
+      (next (+ index step)))))
+
+(defun map-range (start end receiver &optional (step 1))
+  "The list of RECEIVER's values for START, START + STEP and so on while below END."
+  (let next ((index start) (values '()))
+    (if (< index end)
+        (next (+ index step) (cons (funcall receiver index) values))
+        (nreverse values))))
+
+(defun for-each-from (start step list receiver)
+  "Call RECEIVER for effect with START and LIST's first element, START + STEP and its second, and so on; NIL."
+  (let next ((index start) (list list))
+    (unless (endp list)
+      (funcall receiver index (first list))
+      (next (+ index step) (rest list)))))
+
+(defun map-from (start step list receiver)
+  "The list of RECEIVER's values for START and LIST's first element, START + STEP and its second, and so on."
+  (let next ((index start) (list list) (values '()))
+    (if (endp list)
+        (nreverse values)
+        (next (+ index step) (rest list) (cons (funcall receiver index (first list)) values)))))
+
 ;;; ---- folds (a DJOS extension; the host has the same in named-let.lisp)
 
 (defun fold-left (function initial list &rest lists)

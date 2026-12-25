@@ -86,7 +86,7 @@ multiple of BLOCK-BYTES."
               (setq e d d c c (rotl-32 b 30) b a a temp))))
         (setq h0 (u32+ h0 a) h1 (u32+ h1 b) h2 (u32+ h2 c) h3 (u32+ h3 d) h4 (u32+ h4 e))))
     (let ((out (make-array 20 :element-type '(unsigned-byte 8))))
-      (loop for h in (list h0 h1 h2 h3 h4) for at from 0 by 4 do (put-be32 out at h))
+      (mapc (lambda (h at) (put-be32 out at h)) (list h0 h1 h2 h3 h4) '(0 4 8 12 16))
       out)))
 
 ;;; ---- SHA-384 and SHA-512, their 64-bit words as two 32-bit halves
@@ -164,16 +164,19 @@ low, ...), which is changed."
             (let ((sum (+ dl t1l))) (setq el (logand sum #xFFFFFFFF) eh (logand #xFFFFFFFF (+ dh t1h (ash sum -32)))))
             (setq dh ch dl cl ch bh cl bl bh ah bl al)
             (let ((sum (+ t1l t2l))) (setq al (logand sum #xFFFFFFFF) ah (logand #xFFFFFFFF (+ t1h t2h (ash sum -32)))))))
-        (loop for (h l) in (list (list ah al) (list bh bl) (list ch cl) (list dh dl) (list eh el) (list fh fl) (list gh gl) (list hh hl))
-              for k from 0 by 2
-              do (let ((sum (+ (aref state (1+ k)) l)))
-                   (setf (aref state (1+ k)) (logand sum #xFFFFFFFF)
-                         (aref state k) (logand #xFFFFFFFF (+ (aref state k) h (ash sum -32))))))))))
+        (mapc (lambda (k h l)
+                (let ((sum (+ (aref state (1+ k)) l)))
+                  (setf (aref state (1+ k)) (logand sum #xFFFFFFFF)
+                        (aref state k) (logand #xFFFFFFFF (+ (aref state k) h (ash sum -32))))))
+              '(0 2 4 6 8 10 12 14)
+              (list ah bh ch dh eh fh gh hh)
+              (list al bl cl dl el fl gl hl))))))
 
 (defun sha512-family (octets initial size)
   "The SIZE-octet digest of OCTETS by SHA-512's compression from the 64-bit words INITIAL."
   (let ((state (make-array 16)))
-    (loop for word in initial for k from 0 by 2 do (setf (aref state k) (ash word -32) (aref state (1+ k)) (logand word #xFFFFFFFF)))
+    (mapc (lambda (word k) (setf (aref state k) (ash word -32) (aref state (1+ k)) (logand word #xFFFFFFFF)))
+          initial '(0 2 4 6 8 10 12 14))
     (sha512-blocks (md-pad octets 128 16) state)
     (let ((out (make-array 64 :element-type '(unsigned-byte 8))))
       (dotimes (k 16) (put-be32 out (* 4 k) (aref state k)))

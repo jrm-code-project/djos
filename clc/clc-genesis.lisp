@@ -116,7 +116,7 @@ Only matching boot-volume entries go into the loader's checksum manifest."
 (defun genesis-disk-mib (contents minimum)
   "The MiB a genesis disk holding the files CONTENTS (octet vectors or strings) is given: at least MINIMUM, and room
 for them with a tenth to spare and 16 MiB for the GPT, the FATs and the directories."
-  (max minimum (+ 16 (ceiling (* 11/10 (reduce #'+ contents :key #'length)) (* 1024 1024)))))
+  (max minimum (+ 16 (ceiling (* 11/10 (fold-left #'+ 0 (mapcar #'length contents))) (* 1024 1024)))))
 
 (defun build-genesis-disk! (directory &key selfhost quicklisp image-mib (name "djos-genesis")
                                            extra-files kernel-options)
@@ -352,10 +352,11 @@ row in the highest eight; NIL without a glyph."
     (let* ((page (if (> code #xFFFF) 0 (u (+ 16 (* 2 (ash code -8))) 2)))
            (entry (if (zerop page) 0 (u (+ 528 (* 1024 (1- page)) (* 4 (logand code 255))) 4))))
       (unless (zerop entry)
-        (loop for cell to (logand entry 1)
-              collect (let ((bits 0))
-                        (dotimes (y 16 bits)
-                          (setf bits (logior (ash bits 8) (aref font (+ (ash entry -1) (* 16 cell) y)))))))))))
+        (mapcar (lambda (cell)
+                  (let ((bits 0))
+                    (dotimes (y 16 bits)
+                      (setf bits (logior (ash bits 8) (aref font (+ (ash entry -1) (* 16 cell) y)))))))
+                (integer-range 0 (1+ (logand entry 1))))))))
 
 (defvar *screen-glyphs* nil
   "Tables from the bits of a glyph, 128 of a narrow one or 256 of a wide one, to its first character.")
@@ -389,18 +390,19 @@ row in the highest eight; NIL without a glyph."
 console's font exactly (other cells, such as the cursor in inverse video, read as spaces)."
   (let ((cells (screen-cells pathname)))
     (destructuring-bind (narrow wide) (screen-glyphs)
-      (loop for row below (array-dimension cells 0)
-            collect (string-right-trim
-                     " "
-                     (with-output-to-string (out)
-                       (let next ((col 0))
-                         (when (< col (array-dimension cells 1))
-                           (let* ((bits (aref cells row col))
-                                  (character (gethash bits narrow))
-                                  (pair (and (not character) (< (1+ col) (array-dimension cells 1))
-                                             (gethash (logior (ash bits 128) (aref cells row (1+ col))) wide))))
-                             (write-char (or character pair #\Space) out)
-                             (next (+ col (if pair 2 1))))))))))))
+      (mapcar (lambda (row)
+                (string-right-trim
+                 " "
+                 (with-output-to-string (out)
+                   (let next ((col 0))
+                     (when (< col (array-dimension cells 1))
+                       (let* ((bits (aref cells row col))
+                              (character (gethash bits narrow))
+                              (pair (and (not character) (< (1+ col) (array-dimension cells 1))
+                                         (gethash (logior (ash bits 128) (aref cells row (1+ col))) wide))))
+                         (write-char (or character pair #\Space) out)
+                         (next (+ col (if pair 2 1)))))))))
+              (integer-range 0 (array-dimension cells 0))))))
 
 (defun listener-prompt? (text)
   "Whether TEXT ends in a prompt: the listener's \"PACKAGE> \" or the debugger's \"debug[N]> \" (D208), on a
@@ -1166,7 +1168,7 @@ exits, collections, nested uses and in other threads; and stepping ends with the
            "STEP-PLAIN +4" "(:PLAIN (4 4))")
       (has "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
       (has "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
-      (has (format nil "(:QUIET (T (~{~D~^ ~})))" (loop for i from 1 to 100 collect i))
+      (has (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
            "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
            "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
 
@@ -1842,7 +1844,7 @@ that scrolled off, stop at both ends, and typing returns to the live screen."
                    (is-true first "~{~A~%~}" live)
                    (when first
                      (flet ((shows (name from)
-                              (is (equal (loop for i from from repeat rows collect i) (mapcar #'number (lines name)))
+                              (is (equal (integer-range from (+ from rows)) (mapcar #'number (lines name)))
                                   "~A should start at row ~D:~%~{~A~%~}" name from (lines name))))
                        (shows :back (- first (1- rows)))
                        (shows :top (- first 1000))
@@ -1897,10 +1899,10 @@ A canvas draws the same glyphs.  A damaged font is refused."
              (when (every #'probe-file screens)
                (let ((cells (screen-cells (first screens))) (han (font-glyph font 28450))
                      (space (font-glyph font 32)) (dash (font-glyph font 45)))
-                 (flet ((row (row count) (loop for col below count collect (aref cells row col))))
+                 (flet ((row (row count) (mapcar (lambda (col) (aref cells row col)) (integer-range 0 count))))
                    (is (equal (glyphs codes) (row 1 (length (glyphs codes)))) "~{~A~%~}" (screen-lines (first screens)))
                    (let ((columns (array-dimension cells 1)))
-                     (is (equal (append (loop repeat (1- columns) append dash) space) (row 2 columns))))
+                     (is (equal (append (mapcan (lambda (col) (declare (ignore col)) (copy-list dash)) (integer-range 1 columns)) space) (row 2 columns))))
                    (is (equal (append han (font-glyph font 66)) (row 3 3)) "the wide character that did not fit")
                    (is (equal (append (font-glyph font 88) space space) (row 4 3)) "its left half overwritten")
                    (is (equal (append space (font-glyph font 89) space) (row 5 3)) "its right half overwritten")

@@ -35,7 +35,8 @@
     (:thread-ref #x49 #x8B #x85 #xD8 #x00 #x00 #x00)
     (:cpu-ref #x65 #x48 #x8B #x04 #x25 #x08 #x00 #x00 #x00)
     ;; shr rax,9 ; mov byte [r12+rax],0 (GC.md 4.3)
-    (:card-mark #x48 #xC1 #xE8 #x09 #x41 #xC6 #x04 #x04 #x00)))
+    (:card-mark #x48 #xC1 #xE8 #x09 #x41 #xC6 #x04 #x04 #x00))
+  "(intrinsic . octets) each: the machine code every template must assemble to.")
 
 (test every-template-has-golden-bytes
   (is (equal (sort (copy-list (intrinsic-names)) #'string<)

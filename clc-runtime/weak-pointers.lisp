@@ -24,8 +24,10 @@ referent first so it becomes a strong root before checking the flag."
 
 (defvar *identities* (make-hash-table :test 'eql)
   "Current EQ hash to weak cell and printer number. Keys are integers, not GC roots.")
-(defvar *identity-stamp* -1)
-(defvar *identity-lock* (make-mutex :name "Printer identities"))
+(defvar *identity-stamp* -1
+  "The last number given to an object for printing it unreadably.")
+(defvar *identity-lock* (make-mutex :name "Printer identities")
+  "Held while objects are given such numbers.")
 
 (defun weak-object-identity (object)
   "Keep display numbers stable for live objects. Reindex moved referents and discard
@@ -53,8 +55,10 @@ broken cells on the first lookup after GC. Retry if allocation itself moved the 
                        id)))))))))
 
 (defvar *finalizers* nil "Pairs of weak cells and strongly held callbacks.")
-(defvar *finalizer-lock* (make-mutex :name "Finalizers"))
-(defvar *finalizer-thread* nil)
+(defvar *finalizer-lock* (make-mutex :name "Finalizers")
+  "Held while the finalizers change.")
+(defvar *finalizer-thread* nil
+  "The thread that runs finalizers, or NIL before there is one.")
 
 (defun take-finalizers ()
   "Detach broken registrations under the mutex. Test only the flag: loading

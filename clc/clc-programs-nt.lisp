@@ -627,13 +627,10 @@ the 32-bit word its argument points at is not 0 and returns 7; WRITE-TEXT writes
 (test (nt-bridge-golden-bytes :suite clc)
   "N1 (D120, WINDRV.md 12.2): the bridge's and the leaf exports' machine code in
 clc-runtime/nt.lisp (+NT-STUB-CODE+) is what NT-BRIDGE-LAP assembles to."
-  (let ((table (with-open-file (in (merge-pathnames "clc-runtime/nt.lisp" (asdf:system-source-directory "djos-clc")))
-                 (let ((*package* (find-package "DJOS-SYSTEM")))
-                   (loop for form = (read in nil in)
-                         until (eq form in)
-                         when (and (consp form) (eq (first form) 'defparameter)
-                                   (string= (symbol-name (second form)) "+NT-STUB-CODE+"))
-                           return (second (third form)))))))
+  (let ((table (second (third (find-if (lambda (form)
+                                         (and (consp form) (eq (first form) 'defparameter)
+                                              (string= (symbol-name (second form)) "+NT-STUB-CODE+")))
+                                       (runtime-file-forms "nt"))))))
     (is (consp table))
     (dolist (entry (nt-bridge-bytes))
       (is (equal (cdr (assoc (car entry) table)) (cdr entry)) "stub ~S differs" (car entry)))))
@@ -668,7 +665,7 @@ thread only.  DriverUnload frees the block and deletes the device."
                         (format t "~&NT-IOCTL ~X ~D ~S ~S ~S~%" status information (coerce octets 'list) completed
                                 (djos-system::nt-debug-messages)))
                       (let ((block (djos-system::%word (djos-system::%word (+ device #x40)))))
-                        (format t "~&NT-POOL ~S~%" (loop for k below 6 collect (djos-system::%mem-ref8 (+ block k)))))
+                        (format t "~&NT-POOL ~S~%" (mapcar (lambda (k) (djos-system::%mem-ref8 (+ block k))) '(0 1 2 3 4 5))))
                       (format t "~&NT-INVALID ~X~%" (djos-system::nt-device-control device #x222010 #()))
                       (let ((before (djos-system::gc-count))
                             (pool (length (djos-system::nt-pool-blocks))))

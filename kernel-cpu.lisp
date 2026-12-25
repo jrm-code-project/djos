@@ -91,6 +91,7 @@ scheduler on (GS valid)."
   `(@ ,(interrupt-address field)))
 
 (defun interrupt-address (field)
+  "The address of FIELD of the interrupt state block."
   (+ *interrupt-state* (interrupt-offset field)))
 
 (defun per-cpu-setup ()

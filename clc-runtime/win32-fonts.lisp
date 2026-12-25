@@ -43,10 +43,12 @@ its neighbours (1 2 3 2 1, over 9), so a pixel has three, its red, green and blu
   (let* ((wide (* 3 width)) (out (make-array (* wide height) :element-type '(unsigned-byte 8) :initial-element 0)))
     (dotimes (y height out)
       (dotimes (i wide)
-        (let ((sum 0))
-          (loop for d from -2 to 2 for weight in '(1 2 3 2 1)
-                do (let ((j (+ i d))) (when (< -1 j wide) (incf sum (* weight (aref cover (+ (* y wide) j)))))))
-          (setf (aref out (+ (* y wide) i)) (min 255 (round sum 9))))))))
+        (let next ((d -2) (weights '(1 2 3 2 1)) (sum 0))
+          (if (endp weights)
+              (setf (aref out (+ (* y wide) i)) (min 255 (round sum 9)))
+              (let ((j (+ i d)))
+                (next (1+ d) (rest weights)
+                      (if (< -1 j wide) (+ sum (* (first weights) (aref cover (+ (* y wide) j)))) sum)))))))))
 
 (defun w-threshold (cover)
   "COVER with each coverage full or none: text that is not antialiased."
@@ -69,7 +71,7 @@ otherwise, as GDI does; else TT-HINT's, in y."
                                                      contour))
                                            hinted))
                        (tt-contours face glyph)))
-         (hint (if hinted (lambda (y) y) (tt-hint face contours scale)))
+         (hint (if hinted #'identity (tt-hint face contours scale)))
          (x-scale (if hinted 1 scale)))
     (flet ((transform (x y) (let ((up (funcall hint y))) (values (* factor (+ (* x-scale x) (* slant up))) (- up)))))
       (let* ((polygons (remove nil (mapcar (lambda (c) (tt-flatten c #'transform (eq mode :mono))) contours)))
@@ -77,11 +79,12 @@ otherwise, as GDI does; else TT-HINT's, in y."
         (if (null polygons)
             (make-w-glyph 0 0 0 0 advance nil)
             (let* ((all (apply #'append polygons))
+                   (xs (mapcar #'car all)) (ys (mapcar #'cdr all))
                    (spread (if (= factor 3) 1 0))
-                   (left (- (floor (reduce #'min all :key #'car) factor) spread))
-                   (top (floor (reduce #'min all :key #'cdr)))
-                   (width (+ (max 1 (- (ceiling (reduce #'max all :key #'car) factor) left)) spread))
-                   (height (max 1 (- (ceiling (reduce #'max all :key #'cdr)) top)))
+                   (left (- (floor (fold-left #'min (first xs) (rest xs)) factor) spread))
+                   (top (floor (fold-left #'min (first ys) (rest ys))))
+                   (width (+ (max 1 (- (ceiling (fold-left #'max (first xs) (rest xs)) factor) left)) spread))
+                   (height (max 1 (- (ceiling (fold-left #'max (first ys) (rest ys))) top)))
                    (shifted (mapcar (lambda (polygon)
                                       (mapcar (lambda (p) (cons (- (car p) (* factor left)) (- (cdr p) top))) polygon))
                                     polygons))
@@ -145,7 +148,7 @@ DJOS reads."
                (let ((version (u16 data f)))
                  (when (and (member version '(#x200 #x300)) (not (logtest (u16 data (+ f 66)) 1)))
                    (let* ((name (let ((at (+ f (little-endian-u32 data (+ f 105)))))
-                                  (coerce (loop for k from at while (/= (aref data k) 0) collect (code-char (aref data k))) 'string)))
+                                  (map 'string #'code-char (subseq data at (position 0 data :start at)))))
                           (weight (u16 data (+ f 83))) (italic (/= (aref data (+ f 80)) 0))
                           (first (aref data (+ f 95))) (last (aref data (+ f 96)))
                           (count (1+ (- last first)))
@@ -366,7 +369,7 @@ list); the pen's end."
 position, which moves), in its font and text color, on its background color when its mode is OPAQUE (or over
 OPAQUE-RECT); only inside CLIP-RECT when there is one; underline and strikeout lines as the font asks."
   (let* ((font (w-font-of dc)) (form (w-font-form-of font)) (align (w-dc/text-align dc))
-         (width (if advances (reduce #'+ advances :initial-value 0) (w-text-width form string)))
+         (width (if advances (fold-left #'+ 0 advances) (w-text-width form string)))
          (ascent (w-font-form/ascent form)) (height (w-font-height form))
          (update? (logtest align 1))
          (x (if update? (car (w-dc/position dc)) x)) (y (if update? (cdr (w-dc/position dc)) y))
@@ -492,8 +495,9 @@ ITALIC, UNDERLINE and STRIKEOUT when not 0."
     (if (or (null target) (< last first))
         0
         (let ((form (w-font-form-of (w-font-of target))))
-          (loop for code from first to last for at from buffer by 4
-                do (w-put-u32 at (w-glyph/advance (w-glyph-of form code))))
+          (for-each-in-range first (1+ last)
+            (lambda (code)
+              (w-put-u32 (+ buffer (* 4 (- code first))) (w-glyph/advance (w-glyph-of form code)))))
           1))))
 
 (define-win32 w-set-text-align ("gdi32.dll" "SetTextAlign") (dc (flags :uint))
@@ -582,7 +586,7 @@ advances."
           (w-dc-draw-text object x y string
                           :advances (and (/= advances 0) (plusp count)
                                          (let ((b (w-read advances (* 4 count))))
-                                           (w-unit-advances (loop for k below count collect (w-s32 (little-endian-u32 b (* 4 k))))
+                                           (w-unit-advances (map-range 0 count (lambda (k) (w-s32 (little-endian-u32 b (* 4 k)))))
                                                             string)))
                           :opaque-rect (and box (logtest options 2) box)
                           :clip-rect (and box (logtest options 4) box))
@@ -592,12 +596,14 @@ advances."
   "STRING as DrawText shows it unless DT_NOPREFIX: an ampersand marks the next character, which is underlined, and
 two make one; the text and the marked character's index (NIL: none)."
   (let ((out (make-string-output-stream)) (mark nil) (shown 0) (k 0) (n (length string)))
-    (loop while (< k n)
-          do (let ((c (char string k)))
-               (cond ((and (char= c #\&) (< (1+ k) n) (char= (char string (1+ k)) #\&))
-                      (write-char #\& out) (incf shown) (incf k 2))
-                     ((and (char= c #\&) (< (1+ k) n)) (unless mark (setq mark shown)) (incf k))
-                     (t (write-char c out) (incf shown) (incf k)))))
+    (let next ()
+      (when (< k n)
+        (let ((c (char string k)))
+          (cond ((and (char= c #\&) (< (1+ k) n) (char= (char string (1+ k)) #\&))
+                 (write-char #\& out) (incf shown) (incf k 2))
+                ((and (char= c #\&) (< (1+ k) n)) (unless mark (setq mark shown)) (incf k))
+                (t (write-char c out) (incf shown) (incf k))))
+        (next)))
     (values (get-output-stream-string out) mark)))
 
 (defun w-break-lines (form line limit)
@@ -638,7 +644,7 @@ text's height."
                               prefixed))
                    (height (* line-height (length lines))))
               (if (logtest format #x400)                                    ; DT_CALCRECT
-                  (progn (w-put-rect rect (list x1 y1 (+ x1 (reduce #'max lines :key (lambda (l) (w-text-width form (car l))) :initial-value 0))
+                  (progn (w-put-rect rect (list x1 y1 (+ x1 (fold-left (lambda (width l) (max width (w-text-width form (car l)))) 0 lines))
                                                 (+ y1 height)))
                          height)
                   (let ((top (cond ((and (logtest format #x20) (logtest format 4)) (+ y1 (floor (- y2 y1 line-height) 2))) ; DT_VCENTER
@@ -647,16 +653,18 @@ text's height."
                         (saved (w-dc/text-align object)))
                     (setf (w-dc/text-align object) 0)
                     (unwind-protect
-                         (loop for (line . mark) in lines for y from top by line-height
-                               do (let* ((width (w-text-width form line))
-                                         (x (cond ((logtest format 1) (+ x1 (floor (- x2 x1 width) 2)))  ; DT_CENTER
-                                                  ((logtest format 2) (- x2 width))                      ; DT_RIGHT
-                                                  (t x1))))
-                                    (w-dc-draw-text object x y line :clip-rect (and (not (logtest format #x100)) (list x1 y1 x2 y2)))
-                                    (when mark
-                                      (let ((from (+ x (w-text-width form (subseq line 0 mark))))
-                                            (to (+ x (w-text-width form (subseq line 0 (1+ mark))))))
-                                        (w-surface-fill object (list from (+ y (w-font-form/ascent form) 1) to (+ y (w-font-form/ascent form) 2))
-                                                        (w-colorref-pixel (w-dc/text-color object)))))))
+                         (for-each-from top line-height lines
+                           (lambda (y entry)
+                             (destructuring-bind (line . mark) entry
+                               (let* ((width (w-text-width form line))
+                                      (x (cond ((logtest format 1) (+ x1 (floor (- x2 x1 width) 2)))  ; DT_CENTER
+                                               ((logtest format 2) (- x2 width))                      ; DT_RIGHT
+                                               (t x1))))
+                                 (w-dc-draw-text object x y line :clip-rect (and (not (logtest format #x100)) (list x1 y1 x2 y2)))
+                                 (when mark
+                                   (let ((from (+ x (w-text-width form (subseq line 0 mark))))
+                                         (to (+ x (w-text-width form (subseq line 0 (1+ mark))))))
+                                     (w-surface-fill object (list from (+ y (w-font-form/ascent form) 1) to (+ y (w-font-form/ascent form) 2))
+                                                     (w-colorref-pixel (w-dc/text-color object)))))))))
                       (setf (w-dc/text-align object) saved))
                     height))))))))

@@ -92,7 +92,7 @@ TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after th
                (title (w-tips/title tips)) (title? (plusp (length title))) (icon? (and title? (/= (w-tips/icon tips) 0)))
                (balloon? (w-style? control #x40))
                (pad (if balloon? 8 4))
-               (width (+ (* 2 pad) (max (* 8 (reduce #'max lines :key #'length :initial-value 0))
+               (width (+ (* 2 pad) (max (* 8 (fold-left #'max 0 (mapcar #'length lines)))
                                         (if title? (+ (* 8 (length title)) 1 (if icon? 20 0)) 0))))
                (height (+ 4 (* 16 (length lines)) (if title? 20 0) (if balloon? 18 0)))
                (left (max 0 (min x (- (canvas/width canvas) width)))) (top (max 0 (min y (- (canvas/height canvas) height)))))
@@ -104,9 +104,14 @@ TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after th
 
 (defun w-tip-rects ()
   "The screen rectangles of the tips that show, *W-OVERLAYS*: the windows' surfaces do not show there."
-  (loop for control being the hash-values of *w-controls*
-        for rect = (and (eq (w-control/kind control) :tooltip) (w-tips/rect (w-tips-of control)))
-        when rect collect rect))
+  (let ((rects '()))
+    (maphash (lambda (handle control)
+               (declare (ignore handle))
+               (when (eq (w-control/kind control) :tooltip)
+                 (let ((rect (w-tips/rect (w-tips-of control))))
+                   (when rect (push rect rects)))))
+             *w-controls*)
+    (reverse rects)))
 
 (setq *w-overlays* #'w-tip-rects)
 
@@ -292,8 +297,8 @@ them."
                       (full-row? (and (eq kind :report) (logtest (w-listview/extended view) #x20)))
                       (subitems (and (eq kind :report)
                                      (multiple-value-bind (lefts columns) (w-listview-columns-x control)
-                                       (loop for left in (rest lefts) for column in (rest columns) for subitem from 1
-                                             collect (list left column (w-lvitem-shown control k item subitem)))))))
+                                       (mapcar (lambda (left column subitem) (list left column (w-lvitem-shown control k item subitem)))
+                                               (rest lefts) (rest columns) (map-range 1 (length lefts) #'identity))))))
                  (destructuring-bind (x1 y1 x2 y2) rect
                    (multiple-value-bind (state-x state-y image-x image-y text-x text-y text-limit) (w-listview-parts control k)
                      (let* ((shown (subseq text 0 (min (length text) (max 0 (floor (- text-limit text-x) 8)))))
@@ -477,9 +482,13 @@ line holding its text (D161)."
       (remove nil
               (mapcar (lambda (link)
                         (let ((label (subseq text (first link) (second link))))
-                          (loop for line in (w-tips/lines tips) for row from 0
-                                for at = (search label line)
-                                when at return (list (+ (first rect) pad (* 8 at)) (+ top (* 16 row)) label))))
+                          (let next ((lines (w-tips/lines tips)) (row 0))
+                            (if (endp lines)
+                                nil
+                                (let ((at (search label (first lines))))
+                                  (if at
+                                      (list (+ (first rect) pad (* 8 at)) (+ top (* 16 row)) label)
+                                      (next (rest lines) (1+ row))))))))
                       (w-tips/links tips))))))
 
 (defun w-tip-link-at (control x y)

@@ -29,24 +29,30 @@
   (layout 0))                                  ; the index of the layout of *KEYMAPS*
 
 (defun keystate-shift? (ks)
+  "Whether a Shift key is down in the key state KS."
   (or (keystate/lshift? ks) (keystate/rshift? ks)))
 
 (defun keystate-ctrl? (ks)
+  "Whether Ctrl is down in the key state KS: either Ctrl key, or Caps Lock where it acts as one."
   (or (keystate/lctrl? ks) (keystate/rctrl? ks)
       (and (keystate/remap-caps-as-ctrl? ks) (keystate/caps-lock? ks))))
 
 (defun keystate-meta? (ks)
+  "Whether Meta, the left Alt key, is down in the key state KS."
   (keystate/lalt? ks))
 
 (defun keystate-hyper? (ks)
+  "Whether Hyper, the right Alt or the menu key, is down in the key state KS."
   (or (keystate/ralt? ks) (keystate/menu? ks)))
 
 (defun keystate-super? (ks)
+  "Whether Super, a Windows key, is down in the key state KS."
   (or (keystate/lgui? ks) (keystate/rgui? ks)))
 
 (defvar *keystate* nil "The keyboards' KEYSTATE, made at first use (boot state).")
 
 (defun current-keystate ()
+  "The key state of the machine's keyboard, made at its first use."
   (or *keystate* (setq *keystate* (make-keystate))))
 
 (defun keystate-key-down? (ks index)

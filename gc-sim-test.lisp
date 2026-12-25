@@ -10,14 +10,18 @@
 (def-suite gc-sim :description "Copying collector simulation (STRATEGY.md M4 step 1)")
 (in-suite gc-sim)
 
-(defun fixnum-of (n) (* 2 n))
+(defun fixnum-of (n)
+  "The descriptor of the fixnum N."
+  (* 2 n))
 
 (defun build-list (heap numbers)
+  "The descriptor of a new list of the integers NUMBERS in HEAP."
   (let ((list +nil-descriptor+))
     (dolist (n (reverse numbers) list)
       (setf list (sim-allocate-cons heap (fixnum-of n) list)))))
 
 (defun read-list (heap descriptor)
+  "The integers in the simulated list DESCRIPTOR of HEAP."
   (let next ((numbers '()) (descriptor descriptor))
     (if (= descriptor +nil-descriptor+)
         (nreverse numbers)

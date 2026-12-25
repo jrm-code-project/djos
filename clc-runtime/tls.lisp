@@ -11,7 +11,8 @@
   ((reason :initarg :reason :reader tls-error-reason)   ; a keyword
    (alert :initarg :alert :initform 40 :reader tls-error-alert)  ; the alert to send, NIL for none
    (text :initarg :text :initform nil :reader tls-error-text))
-  (:report (lambda (c stream) (format stream "TLS: ~A~@[ (~A)~]." (tls-error-reason c) (tls-error-text c)))))
+  (:report (lambda (c stream) (format stream "TLS: ~A~@[ (~A)~]." (tls-error-reason c) (tls-error-text c))))
+  (:documentation "Signaled when a TLS connection must end: why, and the alert that tells the other side."))
 
 (defun tls-fail (reason &optional (alert 40) text)
   "Signal a TLS-ERROR for REASON, with the ALERT to send."
@@ -74,11 +75,11 @@ implicit part and the sequence number."
 (defstruct (tls (:conc-name tls/) (:constructor %make-tls) (:copier nil))
   "A TLS client's state."
   (host nil :read-only t)               ; the server's name (SNI and the certificate's), or NIL
-  (roots '())                           ; trusted CERTIFICATEs
-  (verify? t)                           ; whether the server's certificate must chain to ROOTS
-  (alpn '())                            ; protocols offered, strings
-  (versions '(:tls13 :tls12))           ; the versions offered
-  (check-host? t)                       ; whether the certificate must name HOST
+  (roots '() :read-only t)                           ; trusted CERTIFICATEs
+  (verify? t :read-only t)                           ; whether the server's certificate must chain to ROOTS
+  (alpn '() :read-only t)                            ; protocols offered, strings
+  (versions '(:tls13 :tls12) :read-only t)           ; the versions offered
+  (check-host? t :read-only t)                       ; whether the certificate must name HOST
   (state :start)                        ; :START :SERVER-HELLO :ENCRYPTED-EXTENSIONS :CERTIFICATE :CERTIFICATE-VERIFY
                                         ; :FINISHED (1.3); :CERTIFICATE12 :KEY-EXCHANGE :HELLO-DONE :CHANGE-CIPHER
                                         ; :FINISHED12 (1.2); :CONNECTED; :CLOSED
@@ -87,12 +88,12 @@ implicit part and the sequence number."
   (client-random nil) (server-random nil) (session-id nil)
   (key-shares '())                      ; (group private public-octets) offered
   (hello nil)                           ; the ClientHello's message, for a retry
-  (transcript (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+  (transcript (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0) :read-only t)
   (handshake-secret nil) (client-secret nil) (server-secret nil) (master-secret nil)
   (read nil) (write nil)                ; TLS-CIPHERs, NIL while in the clear
   (pending-write nil)                   ; TLS 1.2: the cipher the ChangeCipherSpec starts
-  (input (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)) ; received, not yet used
-  (messages (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)) ; handshake octets not yet a message
+  (input (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0) :read-only t) ; received, not yet used
+  (messages (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0) :read-only t) ; handshake octets not yet a message
   (output '())                          ; record octets to send, newest first
   (plaintext '())                       ; application data received, newest first
   (certificates '())                    ; the server's, parsed, leaf first
@@ -117,7 +118,7 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 (defun tls-add-transcript (tls message)
   "Add the handshake MESSAGE to the transcript."
   (let ((transcript (tls/transcript tls)))
-    (loop for b across message do (vector-push-extend b transcript))))
+    (map nil (lambda (b) (vector-push-extend b transcript)) message)))
 
 (defun u8-vector (&rest bytes) "An octet vector of BYTES." (coerce bytes '(vector (unsigned-byte 8))))
 (defun be16-octets (n) "N as two octets." (u8-vector (ldb (byte 8 8) n) (ldb (byte 8 0) n)))
@@ -223,13 +224,13 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 
 (defun tls-input-append (tls octets)
   "Keep OCTETS, received."
-  (let ((input (tls/input tls))) (loop for b across octets do (vector-push-extend b input))))
+  (let ((input (tls/input tls))) (map nil (lambda (b) (vector-push-extend b input)) octets)))
 
 (defun tls-input-drop (tls count)
   "Forget the first COUNT octets of the input."
   (let* ((input (tls/input tls)) (rest (subseq input count)))
     (setf (fill-pointer input) 0)
-    (loop for b across rest do (vector-push-extend b input))))
+    (map nil (lambda (b) (vector-push-extend b input)) rest)))
 
 (defun tls-record-length (octets &optional (start 0))
   "The length of the whole record at START in OCTETS, or NIL when its header is not all there."
@@ -295,7 +296,7 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
           (setf (tls/alert tls) description)
           (cond ((= description 0) (setf (tls/close-received? tls) t (tls/state tls) :closed))
                 ((or (= level 2) (/= description 90)) (setf (tls/state tls) :closed) (tls-fail :alert nil (format nil "the server's alert ~D" description))))))
-    (22 (loop for b across plain do (vector-push-extend b (tls/messages tls)))
+    (22 (map nil (lambda (b) (vector-push-extend b (tls/messages tls))) plain)
         (tls-handshake-messages tls))
     (23 (unless (eq (tls/state tls) :connected) (tls-fail :unexpected-message 10))
         (push plain (tls/plaintext tls)))
@@ -309,7 +310,7 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
         (when (> length (length messages)) (return))
         (let ((message (subseq messages 0 length)) (rest (subseq messages length)))
           (setf (fill-pointer messages) 0)
-          (loop for b across rest do (vector-push-extend b messages))
+          (map nil (lambda (b) (vector-push-extend b messages)) rest)
           (tls-handshake tls (aref message 0) message (subseq message 4)))))))
 
 ;;; ---- reading a message

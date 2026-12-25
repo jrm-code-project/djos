@@ -185,12 +185,14 @@ masks; granted iff the rest of DESIRED meets no deny and lies within A."
   (let* ((has (lambda (sid) (djos-security::context-has-sid? context sid)))
          (o (if (funcall has owner) (logand desired #x60000) 0))
          (rest (logand desired (lognot o)))
-         (d (reduce #'logior (mapcar #'djos-security::ace/mask
-                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace/type a) :deny) (funcall has (djos-security::ace/sid a)))) aces))
-                    :initial-value 0))
-         (a (reduce #'logior (mapcar #'djos-security::ace/mask
-                                     (remove-if-not (lambda (a) (and (eq (djos-security::ace/type a) :allow) (funcall has (djos-security::ace/sid a)))) aces))
-                    :initial-value 0)))
+         (masks (lambda (type)
+                  (fold-left (lambda (mask ace)
+                               (if (and (eq (djos-security::ace/type ace) type) (funcall has (djos-security::ace/sid ace)))
+                                   (logior mask (djos-security::ace/mask ace))
+                                   mask))
+                             0 aces)))
+         (d (funcall masks :deny))
+         (a (funcall masks :allow)))
     (and (zerop (logand rest d)) (zerop (logand rest (lognot a))))))
 
 (test security-access-check-model

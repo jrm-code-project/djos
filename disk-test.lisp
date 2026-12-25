@@ -6,19 +6,25 @@
 (defpackage "DJOS-DISK-TEST"
   (:use "COMMON-LISP" "FIVEAM")
   (:shadowing-import-from "DJOS-LET" "LET")
-  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
+  (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
+  (:import-from "DJOS-KERNEL" "INTEGER-RANGE"))
 
 (in-package "DJOS-DISK-TEST")
 
 (def-suite disk :description "Host checks of the disk builders, keymaps and font")
 
-(defun octets (string) (map '(vector (unsigned-byte 8)) #'char-code string))
+(defun octets (string)
+  "STRING's character codes as octets."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun le (octets offset bytes)
+  "The little-endian integer of BYTES octets at OFFSET of OCTETS."
   (let ((sum 0))
     (dotimes (i bytes sum) (incf sum (ash (aref octets (+ offset i)) (* 8 i))))))
 
-(defun sparse-blocks (disk) (djos-disk-image::sparse-disk/blocks disk))
+(defun sparse-blocks (disk)
+  "The table of the blocks DISK has."
+  (djos-disk-image::sparse-disk/blocks disk))
 
 (in-suite disk)
 
@@ -160,12 +166,14 @@ kernel's glyphs for ASCII, known glyphs of Unifont, and nothing where there is n
         (is (string= "DJOSFNT1" (map 'string #'code-char (subseq font 0 8))))
         (is (= (length font) (le font 8 4)))
         (is (= (djos-disk-image::crc32 font 16 (length font)) (le font 12 4)))
-        (is (loop for code from 32 to 126
-                  always (equal (glyph code) (coerce (subseq djos-font:*glyphs* (* 16 (- code 32)) (* 16 (- code 31))) 'list))))
-        (is (= 57021 (loop for code below #x10000 count (plusp (entry code)))))
-        (is (loop for code below #x10000
-                  always (let ((e (entry code)))
-                           (or (zerop e) (<= (+ 528 (ash e -1)) (+ 528 (length font) (if (oddp e) -32 -16)))))))
+        (is (every (lambda (code)
+                     (equal (glyph code) (coerce (subseq djos-font:*glyphs* (* 16 (- code 32)) (* 16 (- code 31))) 'list)))
+                   (integer-range 32 127)))
+        (is (= 57021 (count-if #'plusp (integer-range 0 #x10000) :key #'entry)))
+        (is (every (lambda (code)
+                     (let ((e (entry code)))
+                       (or (zerop e) (<= (+ 528 (ash e -1)) (+ 528 (length font) (if (oddp e) -32 -16))))))
+                   (integer-range 0 #x10000)))
         (is (equal '(0 0 0 0 #x20 #x20 #x10 #x10 #x08 #x18 #x24 #x24 #x42 #x42 0 0) (glyph 955)) "lambda")
         (is (equal (append '(0 0 0 0 0 0 0 #xFF 0 0 0 0 0 0 0 0) '(0 0 0 0 0 0 0 #xFE 0 0 0 0 0 0 0 0)) (glyph #x4E00))
             "a wide glyph, its left cell first")

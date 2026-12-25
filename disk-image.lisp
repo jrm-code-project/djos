@@ -36,23 +36,28 @@
 (defparameter *esp-type-guid* "C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 (defparameter *disk-guid* "5D4A4F53-0000-4000-8000-444A4F530001")
 (defparameter *partition-guid* "5D4A4F53-0000-4000-8000-444A4F530002")
-(defparameter *volume-serial* #x444A4F53)
+(defparameter *volume-serial* #x444A4F53
+  "The FAT32 volume serial number of the images written here: DJOS.")
 (defparameter *timestamp* '(2026 1 1 0 0 0)
   "Fixed modification time of every file, so builds are reproducible.")
 
 ;;; Little-endian fields
 
 (defun put-integer (vector offset value bytes)
+  "Write VALUE little-endian in BYTES octets at OFFSET of VECTOR."
   (dotimes (i bytes) (setf (aref vector (+ offset i)) (ldb (byte 8 (* 8 i)) value))))
 
 (defun get-integer (vector offset bytes)
+  "The little-endian integer of BYTES octets at OFFSET of VECTOR."
   (let ((sum 0))
     (dotimes (i bytes sum) (incf sum (ash (aref vector (+ offset i)) (* 8 i))))))
 
 (defun put-ascii (vector offset string)
+  "Write STRING's character codes at OFFSET of VECTOR."
   (dotimes (i (length string)) (setf (aref vector (+ offset i)) (char-code (char string i)))))
 
 (defun put-octets (vector offset octets)
+  "Write OCTETS at OFFSET of VECTOR."
   (replace vector octets :start1 offset))
 
 (defun split-path (path)
@@ -100,6 +105,7 @@
 ;;; warm.bundle, gets VFAT long-name entries before an 8.3 alias of the form BASE~N.EXT, as Windows
 ;;; writes them.  The ESP writer and the data disk writer both use them.
 (defun short-name? (name)
+  "Whether NAME is an upper-case 8.3 name, which needs no long-name entries."
   (handler-case (progn (short-name name) t) (error () nil)))
 
 (defun alias-short-name (name index)
@@ -116,8 +122,9 @@
                           (plusp (length extension)) extension)))))
 
 (defun lfn-checksum (name11)
-  (reduce (lambda (sum c) (ldb (byte 8 0) (+ (ash (logand sum 1) 7) (ash sum -1) (char-code c))))
-          name11 :initial-value 0))
+  "The checksum of the 11-character short name NAME11 that each of its long-name entries carries."
+  (fold-left (lambda (sum c) (ldb (byte 8 0) (+ (ash (logand sum 1) 7) (ash sum -1) (char-code c))))
+             0 (coerce name11 'list)))
 
 (defun lfn-entries (name name11)
   "The 32-byte long-name entries for NAME, in the order they precede the 8.3 entry NAME11 on disk."
@@ -137,11 +144,17 @@
                 (nthcdr (* +lfn-units+ (1- ordinal)) units))
           (push e entries))))))
 
-(defun fat-date (year month day) (logior (ash (- year 1980) 9) (ash month 5) day))
-(defun fat-time (hour minute second) (logior (ash hour 11) (ash minute 5) (floor second 2)))
+(defun fat-date (year month day)
+  "A date as a FAT directory entry holds it."
+  (logior (ash (- year 1980) 9) (ash month 5) day))
+
+(defun fat-time (hour minute second)
+  "A time of day as a FAT directory entry holds it, in steps of two seconds."
+  (logior (ash hour 11) (ash minute 5) (floor second 2)))
 
 (defstruct (node (:conc-name node/)
                  (:predicate node?) (:constructor make-node (name &optional directory? contents)))
+  "A file or directory of the volume being written."
   (name "" :read-only t)
   (directory? nil :read-only t)
   (contents nil :read-only t)            ; octets of a file
@@ -192,7 +205,7 @@ rejected, as FAT compares names without case."
 (defun directory-entries (node root?)
   "Number of 32-byte entries in directory NODE: its children with their long-name entries, plus the
 volume label in the root or the . and .. entries elsewhere."
-  (+ (reduce #'+ (child-names node) :key (lambda (names) (1+ (length (cdr names)))) :initial-value 0)
+  (+ (fold-left (lambda (sum names) (+ sum 1 (length (cdr names)))) 0 (child-names node))
      (if root? 1 2)))
 
 ;;; Geometry

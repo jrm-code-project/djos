@@ -105,7 +105,7 @@ listener its queue of connected sockets and, when the network is to reach it, it
 is the IPv4 one."
   (case (u16 (w-read address 2) 0)
     (2 (let ((b (w-read address 8))) (values (be32 b 4) (be16 b 2))))
-    (23 (let* ((b (w-read address 24)) (word (loop with n = 0 for i from 8 below 24 do (setq n (+ (* 256 n) (aref b i))) finally (return n))))
+    (23 (let* ((b (w-read address 24)) (word (fold-left (lambda (n o) (+ (* 256 n) o)) 0 (coerce (subseq b 8 24) 'list))))
           (values (if (= (ash word -32) #xFFFF) (ldb (byte 32 0) word) (+ word +w-ip6-flag+)) (be16 b 2))))))
 
 (defun w-sockaddr (family address port)
@@ -132,9 +132,13 @@ WSAEFAULT's failure."
   (flet ((octet (part) (and (<= 1 (length part) 3) (every #'digit-char-p part) (let ((n (parse-integer part))) (and (< n 256) n)))))
     (cond ((find #\: text) (and (/= family 2) (ignore-errors (parse-ipv6-address (subseq text 0 (position #\% text))))))
           ((= family 23) nil)
-          (t (let* ((ends (loop for i = (position #\. text) then (position #\. text :start (1+ i)) while i collect i))
-                    (octets (loop for start in (cons 0 (mapcar #'1+ ends)) for end in (append ends (list (length text)))
-                                  collect (octet (subseq text start end)))))
+          (t (let* ((ends (let next ((start 0) (ends '()))
+                            (let ((i (position #\. text :start start)))
+                              (if i (next (1+ i) (cons i ends)) (reverse ends)))))
+                    (octets (mapcar (lambda (start end)
+                                      (octet (subseq text start end)))
+                                    (cons 0 (mapcar #'1+ ends))
+                                    (append ends (list (length text))))))
                (and (= (length octets) 4) (notany #'null octets) (fold-left (lambda (n o) (+ (* 256 n) o)) 0 octets)))))))
 
 ;;; ---- ports
@@ -509,7 +513,7 @@ with the error set."
 (defun w-receive (socket parts flags address length)
   "Receive into PARTS, (address . size) each, with FLAGS, and store a datagram's sender: how many octets, or
 SOCKET_ERROR."
-  (let ((size (loop for (nil . n) in parts sum n)))
+  (let ((size (fold-left (lambda (sum part) (+ sum (cdr part))) 0 parts)))
     (multiple-value-bind (octets from port) (w-receive-octets socket size flags)
       (cond ((null octets) +w-socket-error+)
             (t (let next ((parts parts) (at 0))
@@ -522,10 +526,15 @@ SOCKET_ERROR."
 
 (defun w-buffers (address count)
   "The WSABUFs at ADDRESS as (address . size)."
-  (loop for k below count for at = (+ address (* 16 k)) collect (cons (w-u64 (+ at 8)) (w-u32 at))))
+  (map-range 0 count (lambda (k) (let ((at (+ address (* 16 k)))) (cons (w-u64 (+ at 8)) (w-u32 at))))))
 (defun w-buffers-octets (parts)
   "The octets of PARTS, one after another."
-  (apply #'concatenate '(vector (unsigned-byte 8)) (loop for (address . size) in parts when (> size 0) collect (w-read address size))))
+  (apply #'concatenate '(vector (unsigned-byte 8)) (mapcan (lambda (entry)
+                                                             (destructuring-bind (address . size) entry
+                                                               (if (> size 0)
+                                                                   (list (w-read address size))
+                                                                   '())))
+                                                           parts)))
 
 (define-win32 w-send-call ("ws2_32.dll" "send") (handle buffer (count :uint)) "Send on a connected socket."
   (let ((socket (w-socket-of handle)))
@@ -564,44 +573,59 @@ SOCKET_ERROR."
 
 (defun w-read-set (address)
   "The handles in the fd_set at ADDRESS."
-  (if (= address 0) '() (loop for k below (min 64 (w-u32 address)) collect (w-u64 (+ address 8 (* 8 k))))))
+  (if (= address 0) '() (map-range 0 (min 64 (w-u32 address)) (lambda (k) (w-u64 (+ address 8 (* 8 k)))))))
 (define-win32 w-select ("ws2_32.dll" "select") (nil readers writers failed limit) "Wait until one of some sockets is ready, and keep in the sets those that are."
   (let* ((sets (mapcar #'w-read-set (list readers writers failed)))
          (sockets (mapcar (lambda (set) (mapcar #'w-handle-object set)) sets))
          (all (apply #'append sockets)) (ready '())
          (milliseconds (and (/= limit 0) (+ (* 1000 (w-s32 (w-u32 limit))) (ceiling (w-s32 (w-u32 (+ limit 4))) 1000)))))
     (flet ((look ()
-             (setq ready (loop for set in sets for objects in sockets
-                               for ready? in (list #'w-readable? #'w-writable? (lambda (s) (w-settle s) (/= (w-socket/failure s) 0)))
-                               collect (loop for handle in set for s in objects when (funcall ready? s) collect handle)))
+             (setq ready (mapcar (lambda (set objects ready?)
+                                   (mapcan (lambda (handle s)
+                                             (if (funcall ready? s)
+                                                 (list handle)
+                                                 '()))
+                                           set
+                                           objects))
+                                 sets
+                                 sockets
+                                 (list #'w-readable? #'w-writable? (lambda (s) (w-settle s) (/= (w-socket/failure s) 0)))))
              (some #'identity ready)))
       (cond ((null all) (w-socket-fail 10022))
             ((notevery #'w-socket? all) (w-socket-fail 10038))
             (t (w-poll-network all)
                (let ((how (w-socket-wait all #'look milliseconds)))
                  (cond ((eq how :interrupted) (w-socket-fail 10004))
-                       (t (loop for address in (list readers writers failed) for handles in ready
-                                unless (= address 0)
-                                  do (w-put-u32 address (length handles))
-                                     (loop for handle in handles for at from (+ address 8) by 8 do (w-put-u64 at handle)))
-                          (loop for handles in ready sum (length handles))))))))))
+                       (t (mapc (lambda (address handles)
+                                  (unless (= address 0)
+                                    (w-put-u32 address (length handles))
+                                    (for-each-from (+ address 8) 8 handles
+                                      (lambda (at handle) (w-put-u64 at handle)))))
+                                (list readers writers failed)
+                                ready)
+                          (fold-left (lambda (sum handles) (+ sum (length handles))) 0 ready)))))))))
 (define-win32 w-in-set ("ws2_32.dll" "__WSAFDIsSet") (handle set) "Whether an fd_set has a socket." (w-truth (member handle (w-read-set set))))
 
 (define-win32 w-wsa-poll ("ws2_32.dll" "WSAPoll") (entries (count :uint) (limit :int)) "Wait until something wanted of some sockets happens."
-  (let* ((rows (loop for k below count for b = (w-read (+ entries (* 16 k)) 16) collect (list (w-handle-object (u64 b 0)) (u16 b 8))))
+  (let* ((rows (map-range 0 count
+                 (lambda (k)
+                   (let ((b (w-read (+ entries (* 16 k)) 16)))
+                     (list (w-handle-object (u64 b 0)) (u16 b 8))))))
          (sockets (remove-if-not #'w-socket? (mapcar #'first rows))) (answers '()))
     (flet ((look ()
              (setq answers
-                   (loop for (s wanted) in rows
-                         collect (cond ((not (w-socket? s)) 4)
-                                       (t (logior (if (w-readable? s) (logand wanted #x300) 0)
-                                                  (if (w-writable? s) (logand wanted #x10) 0)
-                                                  (if (/= (w-socket/failure s) 0) 3 0)
-                                                  (if (w-end? s) 2 0))))))
+                   (mapcar (lambda (entry)
+                             (destructuring-bind (s wanted) entry
+                               (cond ((not (w-socket? s)) 4)
+                                     (t (logior (if (w-readable? s) (logand wanted #x300) 0)
+                                                (if (w-writable? s) (logand wanted #x10) 0)
+                                                (if (/= (w-socket/failure s) 0) 3 0)
+                                                (if (w-end? s) 2 0))))))
+                           rows))
              (some #'plusp answers)))
       (w-poll-network sockets)
       (cond ((eq (w-socket-wait sockets #'look (and (>= limit 0) limit)) :interrupted) (w-socket-fail 10004))
-            (t (loop for answer in answers for at from (+ entries 10) by 16 do (w-put-u16 at answer))
+            (t (for-each-from (+ entries 10) 16 answers (lambda (at answer) (w-put-u16 at answer)))
                (count-if #'plusp answers))))))
 
 (define-win32 w-make-socket-event ("ws2_32.dll" "WSACreateEvent") () "Make a manual-reset event." (w-add-handle (list :event nil t)))
@@ -709,7 +733,10 @@ SOCKET_ERROR."
 
 ;;; ---- byte order and the text of addresses
 
-(defun w-swap (n octets) "The number of N's OCTETS in the other order." (loop with r = 0 for i below octets do (setq r (+ (* 256 r) (ldb (byte 8 (* 8 i)) n))) finally (return r)))
+(defun w-swap (n octets)
+  "The number of N's OCTETS in the other order."
+  (let next ((i 0) (r 0))
+    (if (= i octets) r (next (1+ i) (+ (* 256 r) (ldb (byte 8 (* 8 i)) n))))))
 (define-win32 w-swap-long ("ws2_32.dll" "htonl" "ntohl") ((n :uint)) "The four octets in the other order." (w-swap n 4))
 (define-win32 w-swap-short ("ws2_32.dll" "htons" "ntohs") ((n :uint)) "The two octets in the other order." (w-swap (logand n #xFFFF) 2))
 (define-win32 w-inet-addr ("ws2_32.dll" "inet_addr") ((text :narrow)) "An IPv4 address, or INADDR_NONE."
@@ -759,7 +786,7 @@ SOCKET_ERROR."
 
 (define-win32-both w-get-address-info ("ws2_32.dll" ("getaddrinfo") ("GetAddrInfoW")) ((name :text) (service :text) hints result)
   "Store a list of ADDRINFOs, one block of the program's heap, for a host and a service: zero, or an error."
-  (destructuring-bind (flags family type protocol) (if (= hints 0) '(0 0 0 0) (loop for at from hints by 4 repeat 4 collect (w-u32 at)))
+  (destructuring-bind (flags family type protocol) (if (= hints 0) '(0 0 0 0) (map-range hints (+ hints 16) #'w-u32 4))
     (let* ((port (w-service-port service))
            (addresses (cond (name (if (and (logtest flags 4) (null (w-parse-address name 0))) '() (w-host-addresses name family)))
                             ((logtest flags 1) (list (if (= family 23) +w-ip6-flag+ 0)))
@@ -768,15 +795,18 @@ SOCKET_ERROR."
       (cond ((/= code 0) (w-put-u64 result 0) (w-fail code code))
             (t (let* ((canonical (and (logtest flags 2) name)) (unit (w-unit wide?)) (size 80) (n (length addresses))
                       (block (w-allocate (+ (* size n) (* unit (1+ (length canonical)))) t)))
-                 (loop for address in addresses for k from 0 for at = (+ block (* size k))
-                       for v6? = (or (= family 23) (ipv6-address? address))
-                       for sockaddr = (w-sockaddr (if v6? 23 2) address port)
-                       do (loop for word in (list 0 (if v6? 23 2) type protocol) for o from 0 by 4 do (w-put-u32 (+ at o) word))
-                          (w-put-u64 (+ at 16) (length sockaddr))
-                          (w-put-u64 (+ at 24) (if (and canonical (= k 0)) (+ block (* size n)) 0))
-                          (w-put-u64 (+ at 32) (+ at 48))
-                          (w-put-u64 (+ at 40) (if (= k (1- n)) 0 (+ at size)))
-                          (w-write (+ at 48) sockaddr))
+                 (for-each-from 0 1 addresses
+                   (lambda (k address)
+                     (let* ((at (+ block (* size k)))
+                            (v6? (or (= family 23) (ipv6-address? address)))
+                            (sockaddr (w-sockaddr (if v6? 23 2) address port)))
+                       (for-each-from 0 4 (list 0 (if v6? 23 2) type protocol)
+                         (lambda (o word) (w-put-u32 (+ at o) word)))
+                       (w-put-u64 (+ at 16) (length sockaddr))
+                       (w-put-u64 (+ at 24) (if (and canonical (= k 0)) (+ block (* size n)) 0))
+                       (w-put-u64 (+ at 32) (+ at 48))
+                       (w-put-u64 (+ at 40) (if (= k (1- n)) 0 (+ at size)))
+                       (w-write (+ at 48) sockaddr))))
                  (when canonical (w-put-text (+ block (* size n)) canonical wide?))
                  (w-put-u64 result block)
                  0))))))
@@ -805,8 +835,10 @@ SOCKET_ERROR."
                (w-put-u64 (+ block 8) (+ list (* 8 n))) ; no aliases: the list's end
                (w-put-u16 (+ block 16) 2) (w-put-u16 (+ block 18) 4)
                (w-put-u64 (+ block 24) list)
-               (loop for address in addresses for k from 0
-                     do (w-put-u64 (+ list (* 8 k)) (+ words (* 4 k))) (w-put-u32 (+ words (* 4 k)) (w-swap address 4)))
+               (for-each-from 0 1 addresses
+                 (lambda (k address)
+                   (w-put-u64 (+ list (* 8 k)) (+ words (* 4 k)))
+                   (w-put-u32 (+ words (* 4 k)) (w-swap address 4))))
                block)))))
 (define-win32 w-get-service-by-name ("ws2_32.dll" "getservbyname") ((name :narrow) (protocol :narrow)) "A SERVENT, in a block that stays."
   (let ((entry (assoc (or name "") +w-services+ :test #'string-equal)))

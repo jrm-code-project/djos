@@ -29,6 +29,7 @@
 
 (defstruct (hypervisor-backend (:conc-name hypervisor-backend/) (:predicate hypervisor-backend?)
                                (:constructor make-hypervisor-backend (type signature features initialize report-crash checkpoint)))
+  "What DJOS does under one kind of hypervisor: how to recognize it, and its functions."
   (type nil :read-only t)          ; the keyword *HYPERVISOR-TYPE* takes
   (signature nil :read-only t)     ; the leading characters of the CPUID signature that select it
   (features nil :read-only t)      ; symbol of a function of no arguments: the list of offered features

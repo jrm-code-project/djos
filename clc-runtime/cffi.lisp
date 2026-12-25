@@ -2,11 +2,16 @@
 ;;; SysV scalar calls on dedicated ring-3 threads, never on the Lisp stack.
 (in-package "DJOS-SYSTEM")
 
-(defvar *foreign-cages* nil)
-(defvar *foreign-library* nil)
-(defvar *foreign-slot* nil)
-(defvar *foreign-definitions* (make-hash-table))
-(defvar *cage-registry-lock* (make-mutex :name "foreign libraries"))
+(defvar *foreign-cages* nil
+  "The cages of the foreign libraries loaded so far, the newest first.")
+(defvar *foreign-library* nil
+  "The cage used when a call names no library: the last loaded, or the one being called.")
+(defvar *foreign-slot* nil
+  "The CFFI-THREAD-SLOT the running thread calls foreign code with, bound during the call; else NIL.")
+(defvar *foreign-definitions* (make-hash-table)
+  "The foreign libraries defined by DEFINE-FOREIGN-LIBRARY, by name.")
+(defvar *cage-registry-lock* (make-mutex :name "foreign libraries")
+  "Held while the tables of foreign libraries and cages change.")
 
 (define-condition cffi-foreign-fault (error)
   ((library :initarg :library :reader fault-library)
@@ -18,9 +23,14 @@
    (vector :initarg :vector :reader fault-vector))
   (:report (lambda (c s)
              (format s "~A in ~A at RIP ~X (vector ~D)" (fault-signal-name c)
-                     (fault-library c) (fault-rip c) (fault-vector c)))))
-(define-condition cffi-access-violation (cffi-foreign-fault) ())
-(define-condition cffi-illegal-instruction (cffi-foreign-fault) ())
+                     (fault-library c) (fault-rip c) (fault-vector c))))
+  (:documentation "Signaled when foreign code faults in its cage: the library, the cage and where it
+happened."))
+(define-condition cffi-access-violation (cffi-foreign-fault) ()
+  (:documentation "A foreign fault that is a bad memory access."))
+
+(define-condition cffi-illegal-instruction (cffi-foreign-fault) ()
+  (:documentation "A foreign fault that is an instruction the CPU refused."))
 
 (defun foreign-library-path (designator)
   "Resolve a DEFINE-FOREIGN-LIBRARY name or a pathname in the guest."
@@ -295,9 +305,17 @@ and give ring 3 its result.  NIL (the worker ends) when Lisp left the callback a
     (error "Invalid foreign pointer ~S" pointer))
   pointer)
 
-(defun null-pointer () 0)
-(defun null-pointer-p (p) (eql p 0))
-(defun inc-pointer (p offset) (pointer-address (+ (pointer-address p) offset)))
+(defun null-pointer ()
+  "The null foreign pointer."
+  0)
+
+(defun null-pointer-p (p)
+  "Whether the foreign pointer P is null."
+  (eql p 0))
+
+(defun inc-pointer (p offset)
+  "The foreign pointer OFFSET bytes after P."
+  (pointer-address (+ (pointer-address p) offset)))
 
 (defun foreign-bits (type value)
   "Encode one scalar without treating a Lisp heap address as a pointer."
@@ -464,6 +482,7 @@ process (D153)."
   `(setf (gethash ',name *foreign-definitions*) ,(second (or (assoc :djos clauses) (assoc t clauses)))))
 
 (defmacro use-foreign-library (name &rest options)
+  "Load the foreign library NAME, which is not evaluated, with LOAD-FOREIGN-LIBRARY's OPTIONS."
   `(load-foreign-library ',name ,@options))
 
 (defmacro foreign-funcall (name &rest args)
@@ -492,6 +511,7 @@ process (D153)."
        (call-with-foreign-buffer ,count nil (lambda (,var) ,@body)))))
 
 (defmacro with-shared-foreign-buffer ((var octets) &body body)
+  "Run BODY with VAR bound to a foreign pointer to a buffer with the contents of the octet vector OCTETS."
   (let ((bytes (gensym "OCTETS")))
     `(let ((,bytes ,octets))
        (unless (%octet-data ,bytes) (error "Expected a non-displaced octet array"))
@@ -578,7 +598,7 @@ argument registers (RCX copied to R10 by the stub), XMM the eight vector ones' b
   (list callback
         (mapcar (lambda (register) (ldb (byte 64 0) (%frame-word frame register)))
                 '#.(mapcar #'djos-constants:frame-offset '(:rdi :rsi :rdx :r10 :r8 :r9)))
-        (loop for k from 0 below 8 collect (user-xmm block k))
+        (map-range 0 8 (lambda (k) (user-xmm block k)))
         (ldb (byte 64 0) (%frame-word frame #.(djos-constants:frame-offset :rsp)))))
 
 (defun callback-return (callback frame block bits)

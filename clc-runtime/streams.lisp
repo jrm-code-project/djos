@@ -21,10 +21,12 @@
 (defstruct (string-stream (:conc-name string-stream/)
                           (:predicate string-stream?) (:include stream) (:constructor nil) (:copier nil))
   "Base type for streams reading from or writing to character strings.")
+
 (defstruct (string-output-buffer (:conc-name string-output-buffer/) (:predicate string-output-buffer?)
                                  (:include string-stream) (:constructor build-string-output-stream ()))
   "Output stream accumulating characters in an adjustable string with a fill pointer."
   (buffer (make-array 64 :element-type 'character :fill-pointer 0 :adjustable t) :read-only t))
+
 (defstruct (string-input-buffer (:conc-name string-input-buffer/) (:predicate string-input-buffer?)
                                 (:include string-stream) (:constructor build-string-input-stream (string index end)))
   "Input cursor over a string, bounded by an exclusive end index."
@@ -61,13 +63,33 @@
   pathname (position 0) data (length nil) (dirty nil) (direction :input)
   (external-format :default))
 
-(defun synonym-stream-symbol (stream) (synonym-stream/symbol stream))
-(defun broadcast-stream-streams (stream) (broadcast-stream/streams stream))
-(defun concatenated-stream-streams (stream) (concatenated-stream/streams stream))
-(defun two-way-stream-input-stream (stream) (two-way-stream/input-stream stream))
-(defun two-way-stream-output-stream (stream) (two-way-stream/output-stream stream))
-(defun echo-stream-input-stream (stream) (echo-stream/input-stream stream))
-(defun echo-stream-output-stream (stream) (echo-stream/output-stream stream))
+(defun synonym-stream-symbol (stream)
+  "The symbol whose value STREAM stands for."
+  (synonym-stream/symbol stream))
+
+(defun broadcast-stream-streams (stream)
+  "The streams STREAM writes to."
+  (broadcast-stream/streams stream))
+
+(defun concatenated-stream-streams (stream)
+  "The streams STREAM has yet to read to their ends."
+  (concatenated-stream/streams stream))
+
+(defun two-way-stream-input-stream (stream)
+  "The stream STREAM reads from."
+  (two-way-stream/input-stream stream))
+
+(defun two-way-stream-output-stream (stream)
+  "The stream STREAM writes to."
+  (two-way-stream/output-stream stream))
+
+(defun echo-stream-input-stream (stream)
+  "The stream STREAM reads from."
+  (echo-stream/input-stream stream))
+
+(defun echo-stream-output-stream (stream)
+  "The stream STREAM writes to and echoes its input on."
+  (echo-stream/output-stream stream))
 
 (defun synonym-stream-symbol* (s)
   "Return the symbol whose current value supplies the target of synonym stream S."
@@ -726,20 +748,24 @@ framebuffer's scrollback."
   (if (typep s 'synonym-stream)
       (input-stream-p (symbol-value (synonym-stream/symbol s)))
       (and (stream/in s) (not (typep s 'broadcast-stream)) t)))
+
 (defun output-stream-p (s)
   "Test whether S supports output, following synonym streams to their targets."
   (check-stream s)
   (if (typep s 'synonym-stream)
       (output-stream-p (symbol-value (synonym-stream/symbol s)))
       (and (stream/out s) (not (typep s 'concatenated-stream)) t)))
+
 (defun open-stream-p (s)
   "Return the open flag of S after checking that it is a stream."
   (check-stream s)
   (stream/open s))
+
 (defun interactive-stream-p (s)
   "Return true for console streams and false for other streams."
   (unless (streamp s) (error 'type-error :datum s :expected-type 'stream))
   (typep s 'console-stream))
+
 (defun stream-element-type (s)
   "Return the element type of S, consulting the relevant component of a composite stream."
   (check-stream s)
@@ -752,6 +778,7 @@ framebuffer's scrollback."
         ((typep s 'concatenated-stream)
          (let ((l (concatenated-stream/streams s))) (if l (stream-element-type (car l)) t)))
         (t (stream/etype s))))
+
 (defun stream-external-format (s)
   "Return :DEFAULT; this accessor does not distinguish external encodings."
   (declare (ignore s)) :default)
@@ -991,12 +1018,15 @@ DIRECTION (:INPUT or :OUTPUT)."
              (stream/close-fn s) (file-stream/dirty s))
     (funcall (stream/close-fn s))
     (setf (file-stream/dirty s) nil)))
+
 (defun stream-flush (s)
   "Invoke the stream flush hook or write back a dirty file when no hook is installed."
   (if (stream/flush-fn s) (funcall (stream/flush-fn s)) (file-write-back s)))
+
 (defun finish-output (&optional stream)
   "Flush STREAM, including any pending file write-back, and return NIL."
   (stream-flush (resolve-output-stream stream)) nil)
+
 (defun force-output (&optional stream)
   "Invoke the output flush hook without committing ordinary file buffers."
   ;; only initiates output (CLHS): a stream with its own flush function (a TCP stream) sends now; a
@@ -1005,6 +1035,7 @@ DIRECTION (:INPUT or :OUTPUT)."
   (let ((s (resolve-output-stream stream)))
     (when (stream/flush-fn s) (funcall (stream/flush-fn s))))
   nil)
+
 (defun clear-output (&optional stream)
   "Resolve the output designator and return NIL without discarding pending output."
   (resolve-output-stream stream) nil)
@@ -1032,6 +1063,7 @@ DIRECTION (:INPUT or :OUTPUT)."
     (cond ((null c) (handle-end-of-file stream eof-error-p eof-value))
           ((integerp c) c)
           (t (char-code c)))))
+
 (defun write-byte (byte stream)
   "Write an integer directly to a file or binary stream, or as a character elsewhere, and return it."
   (unless (integerp byte) (error 'type-error :datum byte :expected-type 'integer))
@@ -1040,6 +1072,7 @@ DIRECTION (:INPUT or :OUTPUT)."
 (deftype stream-designator ()
   "A stream or one of the shorthand designators NIL and T accepted by I/O functions."
   '(or stream (member nil t)))
+
 (defun check-stream (s)
   "Return S if it is a stream, rejecting non-stream designators with a type error."
   (if (native-stream? s) s (error 'type-error :datum s :expected-type 'stream)))
@@ -1066,6 +1099,7 @@ DIRECTION (:INPUT or :OUTPUT)."
                  (position-p nil)
                  (t 0))))
         (t nil)))
+
 (defun file-length (stream)
   "Return a file buffer's length, following synonyms and the last broadcast component."
   (cond ((typep stream 'file-stream) (or (file-stream/length stream) (fill-pointer (file-stream/data stream))))
@@ -1074,6 +1108,7 @@ DIRECTION (:INPUT or :OUTPUT)."
          (let ((l (broadcast-stream/streams stream))) (if l (file-length (car (last l))) 0)))
         ((typep stream 'synonym-stream) (file-length (symbol-value (synonym-stream/symbol stream))))
         (t (error 'type-error :datum stream :expected-type '(or file-stream synonym-stream broadcast-stream)))))
+
 (defun file-string-length (stream object)
   "Count character positions for OBJECT, returning one for an empty broadcast stream."
   ;; an empty broadcast stream answers 1 (CLHS BROADCAST-STREAM)
@@ -1087,6 +1122,7 @@ DIRECTION (:INPUT or :OUTPUT)."
   (when control (fresh-line *query-io*) (apply #'format *query-io* control arguments) (write-string " (y or n) " *query-io*))
   (let ((line (read-line *query-io* nil "")))
     (and (> (length line) 0) (char-equal (char line 0) #\y))))
+
 (defun yes-or-no-p (&optional control &rest arguments)
   "Optionally prompt on *QUERY-IO* and test the space-trimmed reply for YES, ignoring case."
   (when control (fresh-line *query-io*) (apply #'format *query-io* control arguments) (write-string " (yes or no) " *query-io*))

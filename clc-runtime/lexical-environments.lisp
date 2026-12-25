@@ -200,13 +200,18 @@ both assigned and captured; report an assignment to another, which changes nothi
   (inspect (cond ((listp object) (make-compiler-environment object))
                  (t (or (environment-of object) (make-compiler-environment nil))))))
 
+(defun frame-scope (frame)
+  "The environment of the compiled code of FRAME, one of the debugger's.  Whoever makes it ends its life with the
+frame's."
+  (make-frame-environment (frame/name frame) (frame/rbp frame) (frame-pc frame)))
+
 (defun call-with-frame-scope (frame kind receiver)
   "Call RECEIVER with the environment of FRAME, which can be read only until it returns."
   (multiple-value-bind (form environment) (if (eq kind :form) (frame-form frame) (values nil nil))
     (declare (ignore form))
     (if environment
         (funcall receiver environment)
-        (let ((environment (make-frame-environment (car frame) (second frame) (1- (cddr frame)))))
+        (let ((environment (frame-scope frame)))
           (unwind-protect (funcall receiver environment)
             (setf (frame-environment/live? environment) nil))))))
 
@@ -215,7 +220,7 @@ both assigned and captured; report an assignment to another, which changes nothi
 functions keep it in a variable."
   (dolist (frame frames nil)
     (let ((b (find-if (lambda (b) (eval-env? (binding/value b)))
-                      (handler-case (frame-bindings (make-frame-environment (car frame) (second frame) (1- (cddr frame))))
+                      (handler-case (frame-bindings (frame-scope frame))
                         (error () nil)))))
       (when b (return (binding/value b))))))
 

@@ -21,7 +21,7 @@
                          (count (djos-system::gc-count)))       ; after the lists, which may fill the nursery
                     (dotimes (n 3) (djos-system::%gc n))
                     (list (>= (- (djos-system::gc-count) count) 3) young (djos-system::generation-of kept)
-                          (length kept) (reduce #'+ kept :key #'first) (djos-system::gc-verify)))))
+                          (length kept) (fold-left #'+ 0 (mapcar #'first kept)) (djos-system::gc-verify)))))
     (smoke-step "ELF"
                 (lambda ()
                   (djos-system::write-file-bytes

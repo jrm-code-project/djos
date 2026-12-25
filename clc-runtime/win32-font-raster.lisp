@@ -121,9 +121,10 @@ columns from the left.  Rules 1 and 5 leave stubs (TT-STUB?) alone."
   (let* ((polygons (mapcar (lambda (polygon) (coerce polygon 'vector)) polygons))
          (edges (mapcan (lambda (polygon)
                           (let ((n (length polygon)))
-                            (loop for k below n
-                                  collect (let ((p (aref polygon k)) (q (aref polygon (mod (1+ k) n))))
-                                            (list (car p) (cdr p) (car q) (cdr q) polygon k)))))
+                            (map-range 0 n
+                              (lambda (k)
+                                (let ((p (aref polygon k)) (q (aref polygon (mod (1+ k) n))))
+                                  (list (car p) (cdr p) (car q) (cdr q) polygon k))))))
                         polygons))
          (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0))
          (row-spans (make-array height)))

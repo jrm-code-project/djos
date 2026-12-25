@@ -24,11 +24,14 @@
         (image (- block #.djos-constants:+user-fxsave-bytes+)))
     (flet ((word (register) (ldb (byte 64 0) (%frame-word frame register))))
       (put-u32 c #x30 #x10000F)
-      (loop for i from 0 below #.djos-constants:+user-fxsave-bytes+ by 4 do (put-u32 c (+ #x100 i) (%mem-ref32 (+ image i))))
+      (for-each-in-range 0 #.djos-constants:+user-fxsave-bytes+
+        (lambda (i)
+          (put-u32 c (+ #x100 i) (%mem-ref32 (+ image i))))
+        4)
       (put-u32 c #x34 (little-endian-u32 c #x118))      ; MXCSR
-      (loop for selector in '(#x33 #x2B #x2B #x53 #x2B #x2B) for at from #x38 by 2 do (put-u16 c at selector))
+      (for-each-from #x38 2 '(#x33 #x2B #x2B #x53 #x2B #x2B) (lambda (at selector) (put-u16 c at selector)))
       (put-u32 c #x44 (ldb (byte 32 0) (word #.(djos-constants:frame-offset :rflags))))
-      (loop for register in +w-context-registers+ for at from #x78 by 8 do (put-u64 c at (word register)))
+      (for-each-from #x78 8 +w-context-registers+ (lambda (at register) (put-u64 c at (word register))))
       (put-u64 c +w-context-rip+ (word #.(djos-constants:frame-offset :rip)))
       c)))
 
@@ -69,16 +72,22 @@ UNWIND_INFO: the prologue's size, then for each push and stack allocation where 
   (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0))
         (info (* 16 +w-ring3-function-count+))
         (starts (mapcar (lambda (name) (cdr (assoc name +w-ring3-entries+))) '(:start :initterm :qsort :callback-entry))))
-    (loop for (start end) on (append starts (list (length +w-ring3-code+))) for k from 0
-          for (prologue . codes) in '((4 (4 #x32))
-                                      (6 (6 #x42) (2 #x60) (1 #x30))
-                                      (15 (15 #x32) (11 #xF0) (9 #xE0) (7 #xD0) (5 #xC0) (3 #x70) (2 #x60) (1 #x30))
-                                      (0 (0 #x42)))
-          while end
-          do (put-u32 b (* 12 k) start) (put-u32 b (+ (* 12 k) 4) end) (put-u32 b (+ (* 12 k) 8) (+ +w-ring3-functions+ info))
-             (setf (aref b info) 1 (aref b (+ info 1)) prologue (aref b (+ info 2)) (length codes))
-             (loop for (at operation) in codes for i from (+ info 4) by 2 do (setf (aref b i) at (aref b (1+ i)) operation))
-             (incf info (+ 4 (* 4 (ceiling (length codes) 2)))))
+    (mapc (lambda (k start end unwind)
+            (destructuring-bind (prologue . codes) unwind
+              (put-u32 b (* 12 k) start) (put-u32 b (+ (* 12 k) 4) end) (put-u32 b (+ (* 12 k) 8) (+ +w-ring3-functions+ info))
+              (setf (aref b info) 1 (aref b (+ info 1)) prologue (aref b (+ info 2)) (length codes))
+              (for-each-from (+ info 4) 2 codes
+                (lambda (i code)
+                  (destructuring-bind (at operation) code
+                    (setf (aref b i) at (aref b (1+ i)) operation))))
+              (incf info (+ 4 (* 4 (ceiling (length codes) 2))))))
+          '(0 1 2 3)
+          starts
+          (append (rest starts) (list (length +w-ring3-code+)))
+          '((4 (4 #x32))
+            (6 (6 #x42) (2 #x60) (1 #x30))
+            (15 (15 #x32) (11 #xF0) (9 #xE0) (7 #xD0) (5 #xC0) (3 #x70) (2 #x60) (1 #x30))
+            (0 (0 #x42))))
     b))
 
 (defun w-ring3-place? (rip start end)
@@ -100,9 +109,15 @@ image, the table's RVA and its number of entries; NIL for code nobody described.
                  (values (w-module/base module) (lambda (rva count) (subseq image rva (+ rva count))) rva (floor size 12)))))
             ((<= +w-system-base+ rip (+ +w-system-base+ #xFFFF))
              (values +w-system-base+ (memory +w-system-base+) +w-ring3-functions+ +w-ring3-function-count+))
-            (t (loop for (table count base) in (win32/function-tables *w*)
-                     when (and (> count 0) (<= (+ base (w-u32 table)) rip (+ base (w-u32 (+ table (* 12 (1- count)) 4)) -1)))
-                       do (return (values base (memory base) (- table base) count))))))))
+            (t (let ((entry (find-if (lambda (entry)
+                                       (destructuring-bind (table count base) entry
+                                         (and (> count 0)
+                                              (<= (+ base (w-u32 table)) rip (+ base (w-u32 (+ table (* 12 (1- count)) 4)) -1)))))
+                                     (win32/function-tables *w*))))
+                 (if entry
+                     (destructuring-bind (table count base) entry
+                       (values base (memory base) (- table base) count))
+                     nil)))))))
 
 (defun w-find-function (rip)
   "The function round RIP: the image base, the reader (W-FUNCTION-TABLE), its RUNTIME_FUNCTION's RVA, and the
@@ -162,7 +177,10 @@ data's (zero without one, or in the prologue), and the handler's flags (1: excep
                    ;; in a prologue the frame register is good once its code is past
                    (set? (and (/= register 0)
                               (or (not prologue?)
-                                  (loop for k below count thereis (and (= (logand (aref codes (1+ (* 2 k))) 15) 3) (<= (aref codes (* 2 k)) offset))))))
+                                  (let next ((k 0))
+                                    (and (< k count)
+                                         (or (and (= (logand (aref codes (1+ (* 2 k))) 15) 3) (<= (aref codes (* 2 k)) offset))
+                                             (next (1+ k))))))))
                    (frame (if set? (- (u64 context (+ #x78 (* 8 register))) (* 16 (ash (aref head 3) -4))) (u64 context +w-context-rsp+)))
                    (more (* 4 (ceiling count 2))))
               (unless establisher (setq establisher frame))
@@ -222,9 +240,10 @@ says if an unwinding makes the call."
 (defun w-put-dispatcher (address place context-address target)
   "Write PLACE's DISPATCHER_CONTEXT at ADDRESS, with the CONTEXT at CONTEXT-ADDRESS and unwinding's TARGET RIP."
   (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (loop for word in (list (u64 (w-place/context place) +w-context-rip+) (w-place/base place) (w-place/entry place)
-                            (w-place/establisher place) target context-address (w-place/handler place) (w-place/data place) 0 (w-place/scope place))
-          for at from 0 by 8 do (put-u64 b at word))
+    (for-each-from 0 8 (list (u64 (w-place/context place) +w-context-rip+) (w-place/base place) (w-place/entry place)
+                             (w-place/establisher place) target context-address (w-place/handler place)
+                             (w-place/data place) 0 (w-place/scope place))
+      (lambda (at word) (put-u64 b at word)))
     (w-write address b)))
 
 (defun w-exception-record (code flags address information)
@@ -232,7 +251,9 @@ says if an unwinding makes the call."
   (let ((b (make-array 160 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u32 b 0 code) (put-u32 b 4 flags) (put-u64 b 16 address)
     (put-u32 b 24 (min 15 (length information)))
-    (loop for word in information for at from 32 below 152 by 8 do (put-u64 b at (ldb (byte 64 0) word)))
+    (mapc (lambda (at word) (put-u64 b at (ldb (byte 64 0) word)))
+          (map-range 32 152 #'identity 8)       ; room for fifteen
+          information)
     b))
 
 (defun w-dispatch (record context)
@@ -317,9 +338,10 @@ the jump buffer."
 (defun w-math-status (status mask)
   "The exception code of the first unmasked flag of an x87 or SSE STATUS."
   (let ((flags (logandc2 (logand status 63) mask)))
-    (loop for bit from 0 for code in '(#xC0000090 #xC000008D #xC000008E #xC0000091 #xC0000093 #xC000008F)
-          when (logbitp bit flags) do (return code)
-          finally (return #xC0000090))))
+    (or (some (lambda (bit code) (and (logbitp bit flags) code))
+              '(0 1 2 3 4 5)
+              '(#xC0000090 #xC000008D #xC000008E #xC0000091 #xC0000093 #xC000008F))
+        #xC0000090)))
 
 (defun w-hardware-exception ()
   "The processor's exception of *W-ARGS*, (vector code address), as Windows' (from %WIN32-EXCEPTION)."
@@ -354,7 +376,7 @@ the jump buffer."
   "Raise an exception; back here when a handler says to go on."
   (let ((context (w-caller-context)))
     (w-dispatch (w-exception-record code (logand flags 1) (u64 context +w-context-rip+)
-                                    (if (= arguments 0) '() (loop for k below (min count 15) collect (w-u64 (+ arguments (* 8 k))))))
+                                    (if (= arguments 0) '() (map-range 0 (min count 15) (lambda (k) (w-u64 (+ arguments (* 8 k)))))))
                 context)))
 (define-win32 w-rtl-raise-exception ("ntdll.dll" :callback "RtlRaiseException") (record) "Raise the exception of a record."
   (let ((context (w-caller-context)) (record (w-read record 160)))
@@ -430,7 +452,9 @@ for __except(1), the target 0 for a __finally."
   (let* ((base (w-u64 (+ dispatcher 8))) (pc (- (w-u64 dispatcher) base)) (table (w-u64 (+ dispatcher #x38)))
          (count (w-u32 table)) (flags (w-u32 (+ record 4))) (target (- (w-u64 (+ dispatcher #x20)) base))
          (*w-low* (w-area 16)))
-    (flet ((scope (k) (let ((b (w-read (+ table 4 (* 16 k)) 16))) (loop for at below 16 by 4 collect (little-endian-u32 b at))))
+    (flet ((scope (k)
+             (let ((b (w-read (+ table 4 (* 16 k)) 16)))
+               (map-range 0 16 (lambda (at) (little-endian-u32 b at)) 4)))
            (inside? (rva begin end) (and (<= begin rva) (< rva end))))
       (do ((k (w-u32 (+ dispatcher #x48)) (1+ k))) ((>= k count) 1)
         (destructuring-bind (begin end filter jump) (scope k)
@@ -454,7 +478,10 @@ for __except(1), the target 0 for a __finally."
 (defun w-read-jump-buffer (buffer context)
   "Set the registers in CONTEXT that the jump buffer at BUFFER keeps."
   (let ((b (w-read buffer 256)))
-    (loop for (at . register) in +w-jump-registers+ do (put-u64 context (+ #x78 (* 8 register)) (u64 b at)))
+    (mapc (lambda (entry)
+            (destructuring-bind (at . register) entry
+              (put-u64 context (+ #x78 (* 8 register)) (u64 b at))))
+          +w-jump-registers+)
     (put-u64 context +w-context-rip+ (u64 b #x50))
     (put-u32 context #x34 (little-endian-u32 b #x58)) (put-u32 context #x118 (little-endian-u32 b #x58))
     (put-u16 context #x100 (u16 b #x5C))
@@ -463,7 +490,10 @@ for __except(1), the target 0 for a __finally."
   "Keep the caller's registers and place; zero."
   (let ((context (w-return! (w-frame-context *w-frame* *w-block*))) (b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
     (put-u64 b 0 frame)
-    (loop for (at . register) in +w-jump-registers+ do (put-u64 b at (u64 context (+ #x78 (* 8 register)))))
+    (mapc (lambda (entry)
+            (destructuring-bind (at . register) entry
+              (put-u64 b at (u64 context (+ #x78 (* 8 register))))))
+          +w-jump-registers+)
     (put-u64 b #x50 (u64 context +w-context-rip+))
     (put-u32 b #x58 (little-endian-u32 context #x34)) (put-u16 b #x5C (u16 context #x100))
     (replace b context :start1 #x60 :start2 (+ +w-context-xmm+ 96) :end2 (+ +w-context-xmm+ 256))

@@ -75,12 +75,13 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
   `((call :serial-put-decimal) (serial-message ,suffix)))
 
 (defun crlf (string)
+  "STRING followed by a carriage return and a line feed."
   (concatenate 'string string (string (code-char 13)) (string (code-char 10))))
 
 (defun mappend (function &rest lists)
   "The lists FUNCTION returns for the elements of LISTS (as MAPCAR), appended: every one copied but
 the last, so FUNCTION may return constant or backquoted structure."
-  (reduce #'append (apply #'mapcar function lists) :from-end t))
+  (fold-right #'append (apply #'mapcar function lists) '()))
 
 (defun integer-range (start end &optional (step 1))
   "The integers from START below END, STEP apart."
@@ -109,6 +110,7 @@ separately before drawing glyphs.")
   `(@ ,(+ *console* (console-offset field))))
 
 (defun console-address (field)
+  "The address of FIELD of the console block."
   (+ *console* (console-offset field)))
 
 (defun serial-routines (&optional console)
@@ -659,6 +661,7 @@ RSP and R12-R15; the compiled caller saves the rest."
 it for the disks it writes.  The runtime's SET-KEYBOARD-LAYOUT changes it at run time.")
 
 (defun keyboard-layout-index (layout)
+  "The number of the keyboard LAYOUT, its place in *KEYBOARD-LAYOUTS*; an error for one that is not there."
   (or (position layout *keyboard-layouts* :key #'first) (error "No keyboard layout ~S." layout)))
 
 (defun console-setup ()

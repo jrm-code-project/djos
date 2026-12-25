@@ -355,9 +355,12 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
                         (let ((v (make-array 8 :element-type '(unsigned-byte 8))))
                           (dotimes (k 8 v) (setf (aref v k) (ldb (byte 8 (* 8 k)) x)))))
                       (words (octets)
-                        (loop for k from 0 below (length octets) by 4
-                              collect (logior (aref octets k) (ash (aref octets (+ k 1)) 8)
-                                              (ash (aref octets (+ k 2)) 16) (ash (aref octets (+ k 3)) 24)))))
+                        (djos-system::map-range
+                         0 (length octets)
+                         (lambda (k)
+                           (logior (aref octets k) (ash (aref octets (+ k 1)) 8)
+                                   (ash (aref octets (+ k 2)) 16) (ash (aref octets (+ k 3)) 24)))
+                         4)))
                  (let* ((edu (find #x11E81234 (djos-system::pci-functions) :key #'fourth))
                         (bus (first edu)) (dev (second edu)) (fn (third edu))
                         (vector (djos-system::allocate-vector))

@@ -274,7 +274,7 @@ system, the first set's class, the count, each (FMTID, offset), then the section
   (let* ((sections (mapcar #'w-property-section-octets sets)) (out (w-ps-out))
          (offset (+ 28 (* 20 (length sets)))))
     (w-ps-put out #xFFFE 2)
-    (w-ps-put out (reduce #'max (mapcar #'w-property-set-version sets)) 2)
+    (w-ps-put out (fold-left #'max 0 (mapcar #'w-property-set-version sets)) 2)
     (w-ps-put out +w-property-os-version+ 4)
     (w-ps-put-octets out (w-property-set/clsid (first sets)))
     (w-ps-put out (length sets) 4)
@@ -335,7 +335,7 @@ for a fixed size)."
                                                          bounds)))))))
              (multiple-value-bind (elements after)
                  (w-ps-read-elements octets (+ at 12 (* 8 dimensions)) (logand type #xFFF)
-                                     (reduce #'* (mapcar #'car bounds)) codepage)
+                                     (fold-left #'* 1 (mapcar #'car bounds)) codepage)
                (values (cons type (cons bounds elements)) (* 4 (ceiling after 4))))))
           (t (multiple-value-bind (data after) (w-ps-read-element octets (+ at 4) type codepage)
                (values (cons type data) (* 4 (ceiling after 4))))))))
@@ -353,7 +353,9 @@ for a fixed size)."
     (let ((codepage (assoc 1 pairs)))
       (when codepage (setf (w-property-set/codepage set) (u16 octets (+ (cdr codepage) 4)))))
     (setf (w-property-set/order set) (mapcar #'car pairs)
-          (w-property-set/capacity set) (if pairs (floor (- (reduce #'min (mapcar #'cdr pairs)) start 8) 8) 0))
+          (w-property-set/capacity set) (if pairs
+                                              (floor (- (fold-left #'min (cdr (first pairs)) (mapcar #'cdr (rest pairs))) start 8) 8)
+                                              0))
     (dolist (pair pairs)
       (destructuring-bind (id . at) pair
         (cond ((= id 1))

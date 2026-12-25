@@ -116,7 +116,9 @@ visit, even if earlier promotions do not exceed their triggers.")
     ("GENERIC-THREAD-ENQUEUE" :thread-enqueue)
     ("GENERIC-UNMAP-2M" :unmap-2m-export)
     ("GENERIC-THREAD-START" :thread-start)
-    ("GENERIC-HEAP-USAGE" :heap-usage)))
+    ("GENERIC-HEAP-USAGE" :heap-usage))
+  "The kernel's routines that compiled Lisp code calls: (symbol label) each, the symbol as an object file
+names it.")
 
 (defparameter *member-table* (static-address :member-table)
   "Loaded bundle members: a count, then (object address, text address) pairs (COLD.md 6.3).")

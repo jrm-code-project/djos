@@ -85,8 +85,12 @@ owner ended without releasing it; else NIL."
 
 (defun w-timers-due (objects)
   "Milliseconds until the first of OBJECTS that are timers is due, or NIL."
-  (let ((times (loop for o in objects when (and (consp o) (eq (first o) :timer) (second o)) collect (second o))))
-    (and times (max 0 (/ (- (reduce #'min times) (monotonic-ns)) 1000000)))))
+  (let ((times (mapcan (lambda (o)
+                         (if (and (consp o) (eq (first o) :timer) (second o))
+                             (list (second o))
+                             '()))
+                       objects)))
+    (and times (max 0 (/ (- (fold-left #'min (first times) (rest times)) (monotonic-ns)) 1000000)))))
 
 (defun w-wait-for (objects all milliseconds &optional input?)
   "Wait until one of OBJECTS (every one with ALL) is signalled: W-ACQUIRE's value; 258 when MILLISECONDS (NIL: no
@@ -121,7 +125,7 @@ more object, after the others, signalled when it returns true: it comes before t
 INPUT? (see W-WAIT-FOR) there may be none, and at most 63."
   (if (not (if input? (<= count 63) (<= 1 count 64)))
       (w-fail 87 #xFFFFFFFF)
-      (let ((objects (loop for k below count collect (w-handle-object (w-u64 (+ handles (* 8 k)))))))
+      (let ((objects (map-range 0 count (lambda (k) (w-handle-object (w-u64 (+ handles (* 8 k))))))))
         (if (member nil objects)
             (w-fail 6 #xFFFFFFFF)
             (w-wait-for objects (/= all 0) (w-milliseconds limit) input?)))))
@@ -329,8 +333,8 @@ unless that is NIL."
 FUNCTION, an address, called with VALUE, whose result goes to the system function named THEN."
   (let* ((rows (append calls (list (list 0 function value (w-function-address then)))))
          (b (make-array (* 32 (length rows)) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (loop for row in rows for at from 0 by 32
-          do (loop for word in row for j from 0 by 8 do (put-u64 b (+ at j) (ldb (byte 64 0) word))))
+    (for-each-from 0 32 rows
+      (lambda (at row) (for-each-from 0 8 row (lambda (j word) (put-u64 b (+ at j) (ldb (byte 64 0) word))))))
     (w-write address b)))
 
 (defun w-run-table (calls value then)
@@ -488,7 +492,8 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
     (setf (w-thread/stack thread) (cons base bytes)
           (w-thread/id thread) id
           (w-thread/tls-array thread) (w-allocate (* 8 +w-tls-slots+) t))
-    (loop for m in (remove-if-not #'w-module/tls (win32/modules w)) for index from 0 do (w-install-tls thread m index))
+    (for-each-from 0 1 (remove-if-not #'w-module/tls (win32/modules w))
+      (lambda (index m) (w-install-tls thread m index)))
     (w-fill-teb thread top bytes (process/pid process) id)
     (w-write-table table calls function value "ExitThread")
     (setf (w-thread/start thread) (list (- table 48) table)
@@ -550,9 +555,10 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
   "The processors: a core each (RelationProcessorCore, 0), one package (3) and one group (RelationGroup, 4)."
   (let* ((n (min 64 (w-processors)))
          (rows (case relation
-                 (0 (loop for k below n
-                          collect (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
-                                    (put-u32 b 4 48) (put-u16 b 30 1) (put-u64 b 32 (ash 1 k)) b)))
+                 (0 (map-range 0 n
+                      (lambda (k)
+                        (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+                          (put-u32 b 4 48) (put-u16 b 30 1) (put-u64 b 32 (ash 1 k)) b))))
                  (3 (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
                       (put-u32 b 0 3) (put-u32 b 4 48) (put-u16 b 30 1) (put-u64 b 32 (1- (ash 1 n)))
                       (list b)))
@@ -561,11 +567,11 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
                       (setf (aref b 32) n (aref b 33) n)
                       (put-u64 b 72 (1- (ash 1 n)))
                       (list b)))))
-         (size (loop for b in rows sum (length b))) (room (w-u32 length)))
+         (size (fold-left (lambda (sum b) (+ sum (length b))) 0 rows)) (room (w-u32 length)))
     (w-put-u32 length size)
     (cond ((null rows) (w-fail 87))
           ((< room size) (w-fail 122))
-          (t (loop for b in rows for at = buffer then (+ at (length b)) do (w-write at b)) 1))))
+          (t (fold-left (lambda (at b) (w-write at b) (+ at (length b))) buffer rows) 1))))
 
 
 ;;; ---- thread-local and fiber-local slots, in the TEB

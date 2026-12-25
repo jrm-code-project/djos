@@ -46,17 +46,21 @@ its PE header."
       (error "The image cannot go at its preferred base and has no relocations."))
     (when (/= delta 0)
       (let ((at rva))
-        (loop while (< at (+ rva size))
-              do (let ((page (little-endian-u32 image at)) (block (little-endian-u32 image (+ at 4))))
-                   (when (< block 8) (return))
-                   (loop for e from (+ at 8) below (+ at block) by 2
-                         do (let* ((entry (u16 image e)) (where (+ page (logand entry 4095))))
-                              (case (ash entry -12)
-                                (10 (put-u64 image where (ldb (byte 64 0) (+ (u64 image where) delta))))
-                                (3 (put-u32 image where (ldb (byte 32 0) (+ (little-endian-u32 image where) delta))))
-                                (0)
-                                (t (error "A relocation of type ~D." (ash entry -12))))))
-                   (incf at block)))))))
+        (let next ()
+          (when (< at (+ rva size))
+            (let ((page (little-endian-u32 image at)) (block (little-endian-u32 image (+ at 4))))
+              (unless (< block 8)
+                (for-each-in-range (+ at 8) (+ at block)
+                  (lambda (e)
+                    (let* ((entry (u16 image e)) (where (+ page (logand entry 4095))))
+                      (case (ash entry -12)
+                        (10 (put-u64 image where (ldb (byte 64 0) (+ (u64 image where) delta))))
+                        (3 (put-u32 image where (ldb (byte 32 0) (+ (little-endian-u32 image where) delta))))
+                        (0)
+                        (t (error "A relocation of type ~D." (ash entry -12))))))
+                  2)
+                (incf at block)
+                (next)))))))))
 
 (defun w-cstring-in (image at)
   "Read a byte string from offset AT in IMAGE up to the first NUL or the end of the image."
@@ -138,8 +142,10 @@ first; returns its W-MODULE."
              (size (little-endian-u32 image (+ pe 24 56)))
              (dll (logtest (u16 image (+ pe 22)) #x2000))
              (base (let ((b preferred))
-                     (loop while (some (lambda (claim) (and (< b (cdr claim)) (< (car claim) (+ b size)))) (win32/claims w))
-                           do (setq b (+ b #x10000000)))
+                     (let next ()
+                       (when (some (lambda (claim) (and (< b (cdr claim)) (< (car claim) (+ b size)))) (win32/claims w))
+                         (setq b (+ b #x10000000))
+                         (next)))
                      ;; claimed now: the DLLs it needs load before it is one of the modules
                      (push (cons b (+ b size)) (win32/claims w))
                      b))
@@ -152,33 +158,35 @@ first; returns its W-MODULE."
         (multiple-value-bind (rva isize) (w-directory image pe 1)
           (declare (ignore isize))
           (unless (= rva 0)
-            (loop for d from rva by 20
-                  until (= (little-endian-u32 image (+ d 12)) 0)
-                  do (let* ((dll-name (w-cstring-in image (little-endian-u32 image (+ d 12))))
-                            (target (or (and (not (w-own-runtime? w path dll-name)) (let ((*w* w)) (w-module-named dll-name)))
-                                        (let* ((dir (subseq path 0 (1+ (position #\\ path :from-end t))))
-                                               (dll-path (concatenate 'string dir dll-name))
-                                               (dll-key (let ((*w* w))
-                                                          (or (w-find-file dll-path)
-                                                              (w-find-file (setq dll-path (concatenate 'string "C:\\Windows\\System32\\" dll-name)))))))
-                                          (if dll-key
-                                              (w-load-module process w dll-name dll-path dll-key)
-                                              (progn (push (format nil "~A (the DLL)" dll-name) missing) nil)))))
-                            (thunks (let ((ilt (little-endian-u32 image d))) (if (= ilt 0) (little-endian-u32 image (+ d 16)) ilt)))
-                            (iat (little-endian-u32 image (+ d 16))))
-                       (when target
-                         (loop for k from 0
-                               for entry = (u64 image (+ thunks (* 8 k)))
-                               until (= entry 0)
-                               do (let* ((by-ordinal (logbitp 63 entry))
-                                         (import (if by-ordinal (logand entry #xFFFF)
-                                                     (w-cstring-in image (+ (logand entry #x7FFFFFFF) 2))))
-                                         (address (or (let ((*w* w)) (w-export target import))
-                                                      (and (w-module/system target)
-                                                           (w-missing-stub process w dll-name import)))))
-                                    (if address
-                                        (put-u64 image (+ iat (* 8 k)) address)
-                                        (push (format nil "~A!~A" dll-name import) missing)))))))))
+            (let next ((d rva))
+              (unless (= (little-endian-u32 image (+ d 12)) 0)
+                (let* ((dll-name (w-cstring-in image (little-endian-u32 image (+ d 12))))
+                       (target (or (and (not (w-own-runtime? w path dll-name)) (let ((*w* w)) (w-module-named dll-name)))
+                                   (let* ((dir (subseq path 0 (1+ (position #\\ path :from-end t))))
+                                          (dll-path (concatenate 'string dir dll-name))
+                                          (dll-key (let ((*w* w))
+                                                     (or (w-find-file dll-path)
+                                                         (w-find-file (setq dll-path (concatenate 'string "C:\\Windows\\System32\\" dll-name)))))))
+                                     (if dll-key
+                                         (w-load-module process w dll-name dll-path dll-key)
+                                         (progn (push (format nil "~A (the DLL)" dll-name) missing) nil)))))
+                       (thunks (let ((ilt (little-endian-u32 image d))) (if (= ilt 0) (little-endian-u32 image (+ d 16)) ilt)))
+                       (iat (little-endian-u32 image (+ d 16))))
+                  (when target
+                    (let next ((k 0))
+                      (let ((entry (u64 image (+ thunks (* 8 k)))))
+                        (unless (= entry 0)
+                          (let* ((by-ordinal (logbitp 63 entry))
+                                 (import (if by-ordinal (logand entry #xFFFF)
+                                             (w-cstring-in image (+ (logand entry #x7FFFFFFF) 2))))
+                                 (address (or (let ((*w* w)) (w-export target import))
+                                              (and (w-module/system target)
+                                                   (w-missing-stub process w dll-name import)))))
+                            (if address
+                                (put-u64 image (+ iat (* 8 k)) address)
+                                (push (format nil "~A!~A" dll-name import) missing)))
+                          (next (1+ k)))))))
+                (next (+ d 20))))))
         (when missing
           (error "~A cannot be loaded; missing: ~{~A~^, ~}" path (reverse missing)))
         ;; TLS: the template, the index's address and the callbacks
@@ -190,9 +198,9 @@ first; returns its W-MODULE."
             (let ((callbacks (u64 image (+ rva 24))))
               (unless (= callbacks 0)
                 (setf (w-module/callbacks module)
-                      (loop for at from (- callbacks base) by 8
-                            for c = (u64 image at)
-                            until (= c 0) collect c))))))
+                      (let next ((at (- callbacks base)) (found '()))
+                        (let ((c (u64 image at)))
+                          (if (= c 0) (reverse found) (next (+ at 8) (cons c found))))))))))
         (let ((entry (little-endian-u32 image (+ pe 24 16))))
           (unless (= entry 0) (setf (w-module/entry module) (+ base entry))))
         ;; into ring 3: written, then each section's protection
@@ -286,20 +294,22 @@ and writes the index where the image says."
 (defun w-fill-teb (thread stack-top stack-bytes pid tid)
   "Write THREAD's TEB (NT_TIB, ClientId, TLS array, PEB), the rest of its pages zero (D151)."
   (let ((teb (make-array +w-teb-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)) (address (w-thread/teb thread)))
-    (loop for (at word) in (list (list #x08 stack-top) (list #x10 (- stack-top stack-bytes)) (list #x30 address)
-                                 (list #x40 pid) (list #x48 tid) (list #x58 (w-thread/tls-array thread)) (list #x60 +w-peb+)
-                                 (list #x1478 (- stack-top stack-bytes))) ; DeallocationStack
-          do (put-u64 teb at word))
+    (mapc (lambda (entry)
+            (destructuring-bind (at word) entry
+              (put-u64 teb at word)))
+          (list (list #x08 stack-top) (list #x10 (- stack-top stack-bytes)) (list #x30 address)
+                (list #x40 pid) (list #x48 tid) (list #x58 (w-thread/tls-array thread)) (list #x60 +w-peb+)
+                (list #x1478 (- stack-top stack-bytes))))
     (w-write address teb)))
 
 (defun w-notifications (w reason)
   "The calls (function base reason 0) that tell the modules of W of the process (REASON 1) or a thread (2)
 starting, dependencies first, or ending (0 and 3), dependencies last: their TLS callbacks and DllMains (D151)."
-  (let ((calls (loop for m in (win32/modules w)
-                     unless (w-module/system m)
-                       append (append (mapcar (lambda (c) (list c (w-module/base m) reason 0)) (w-module/callbacks m))
-                                      (when (and (w-module/dll m) (/= (w-module/entry m) 0))
-                                        (list (list (w-module/entry m) (w-module/base m) reason 0)))))))
+  (let ((calls (mapcan (lambda (m)
+                         (append (mapcar (lambda (c) (list c (w-module/base m) reason 0)) (w-module/callbacks m))
+                                 (when (and (w-module/dll m) (/= (w-module/entry m) 0))
+                                   (list (list (w-module/entry m) (w-module/base m) reason 0)))))
+                       (remove-if #'w-module/system (win32/modules w)))))
     (if (member reason '(0 3)) (reverse calls) calls)))
 
 ;;; ---- KUSER_SHARED_DATA: the clocks a program reads without a call, one page that every program maps (D152)
@@ -425,14 +435,13 @@ Returns the first RIP and RSP."
       (setf (w-thread/tls-array thread) (w-allocate (* 8 +w-tls-slots+) t)
             (w-thread/id thread) (process/pid process))
       ;; TLS: each image's block, its index written where the image says
-      (loop for m in with-tls for index from 0
-            do (w-install-tls thread m index))
+      (for-each-from 0 1 with-tls (lambda (index m) (w-install-tls thread m index)))
       ;; the start table: the DLLs (dependencies first), then the program's own TLS callbacks
       (setq table (append (w-notifications w 1) table))
       (let ((b (make-array (* 32 (length table)) :element-type '(unsigned-byte 8) :initial-element 0)))
         (when (> (length b) #x400) (error "Too many modules to start."))
-        (loop for entry in table for k from 0
-              do (loop for word in entry for j from 0 do (put-u64 b (+ (* 32 k) (* 8 j)) word)))
+        (for-each-from 0 1 table
+          (lambda (k entry) (for-each-from 0 1 entry (lambda (j word) (put-u64 b (+ (* 32 k) (* 8 j)) word)))))
         (w-write +w-data+ b))
       ;; the TEB, and the PEB (ImageBaseAddress)
       (w-fill-teb thread +stack-top+ +stack-bytes+ (process/pid process) (process/pid process))
@@ -440,7 +449,7 @@ Returns the first RIP and RSP."
       (w-put-u64 (+ +w-peb+ #x30) +w-heap-base+)          ; ProcessHeap
       ;; ProcessParameters, in the PEB's page: Microsoft's CRT reads its Flags at exit (D150)
       (w-put-u64 (+ +w-peb+ #x20) (+ +w-peb+ #x800))
-      (loop for handle in (win32/standard w) for o from #x20 by 8 do (w-put-u64 (+ +w-peb+ #x800 o) handle))
+      (for-each-from #x20 8 (win32/standard w) (lambda (o handle) (w-put-u64 (+ +w-peb+ #x800 o) handle)))
       (values (+ +w-system-base+ (cdr (assoc :start +w-ring3-entries+)))
               (- +stack-top+ 64)))))
 

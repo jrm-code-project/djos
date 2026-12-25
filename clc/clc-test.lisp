@@ -10,6 +10,7 @@ forms under QEMU; COMPARE-ON-TARGET checks their printed results against host ev
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
   (:export "CLC" "CLC-QEMU" "RUN-TARGET" "COMPARE-ON-TARGET")
+  (:import-from "DJOS-KERNEL" "INTEGER-RANGE")
   ;; the runtime's build (clc-build.lisp), which the target runs too
   (:import-from "DJOS-CLC" "*RUNTIME-FILES*" "*MACRO-FILES*" "*GENESIS-FILES*" "*TRACE-LOAD*"
                 "TRACE-MARKER" "TRACED-FILE-FORMS" "DEFINED-FUNCTION-NAMES" "*FRAME-PRIMITIVES*"
@@ -90,6 +91,13 @@ directly.  Omit APPEND for a single LIST form to match the target's generated co
   "Use the same LF source for host compilation and the self-host initrd, including inside strings."
   (remove #\Return (uiop:read-file-string
                     (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))))
+
+(defun text-lines (text)
+  "The lines of the string TEXT, without their newlines; one that TEXT ends in the middle of counts too."
+  (with-input-from-string (in text)
+    (let next ((lines '()))
+      (let ((line (read-line in nil)))
+        (if line (next (cons line lines)) (nreverse lines))))))
 
 (defun runtime-file-forms (name)
   "Read the forms of clc-runtime/NAME.lisp with the target's backquote expansion so that
@@ -917,24 +925,26 @@ calls print a line, the value and what TR noted."
              (cond ((member form '(f1 g1)) (intern (format nil "~A-~A" form suffix) (symbol-package 'f1)))
                    ((consp form) (cons (renamed (car form) suffix) (renamed (cdr form) suffix)))
                    (t form))))
-    (loop for (name . forms) in *inline-evaluation-cases*
-          append (loop for policy in policies
-                       for suffix = (format nil "~A-~A" name policy)
-                       for f = (renamed 'f1 suffix)
-                       for run = (renamed 'g1 (format nil "RUN-~A" suffix))
-                       collect `((,@(when policy `((declaim (,policy ,f (setf ,f)))))
-                                  ,@(renamed (butlast forms) suffix))
-                                 ((defun ,run () ,@(renamed (last forms) suffix))
-                                  (setq *noted* '())
-                                  (format t "~&EVALUATED ~A ~S ~S~%" ,suffix (,run) (reverse *noted*))))))))
+    (mapcan (lambda (entry)
+              (destructuring-bind (name . forms) entry
+                (mapcar (lambda (policy)
+                          (let* ((suffix (format nil "~A-~A" name policy))
+                                 (f (renamed 'f1 suffix))
+                                 (run (renamed 'g1 (format nil "RUN-~A" suffix))))
+                            `((,@(when policy `((declaim (,policy ,f (setf ,f)))))
+                               ,@(renamed (butlast forms) suffix))
+                              ((defun ,run () ,@(renamed (last forms) suffix))
+                               (setq *noted* '())
+                               (format t "~&EVALUATED ~A ~S ~S~%" ,suffix (,run) (reverse *noted*))))))
+                        policies)))
+            *inline-evaluation-cases*)))
 
 (defparameter *inline-evaluation-start* '((defvar *noted* '()) (defun tr (x) (push x *noted*) x))
   "What the cases' calls use.")
 
 (defun evaluated-lines (text)
   "The lines the cases printed in TEXT."
-  (with-input-from-string (in (remove #\Return text))
-    (loop for line = (read-line in nil) while line when (eql (search "EVALUATED " line) 0) collect line)))
+  (remove-if-not (lambda (line) (eql (search "EVALUATED " line) 0)) (text-lines (remove #\Return text))))
 
 (defun host-evaluated-lines (forms)
   "The lines the cases FORMS print on the host."
@@ -945,13 +955,12 @@ calls print a line, the value and what TR noted."
 (test inline-evaluation
   "A call evaluates its arguments once, in order and in the caller's scope whatever is declared INLINE: the host's results."
   (let* ((forms (append *inline-evaluation-start*
-                        (loop for (definitions calls) in (inline-evaluation-parts '(nil inline notinline))
-                              append definitions append calls)))
+                        (apply #'append (apply #'append (inline-evaluation-parts '(nil inline notinline))))))
          (djos-clc::*verify-ir* t)
          (host (host-evaluated-lines forms))
          (guest (evaluated-lines (boot-split (cons '(in-package "DJOS-CLC-TEST") forms)))))
     (is (= (* 3 (length *inline-evaluation-cases*)) (length host) (length guest)))
-    (loop for line in host for other in guest do (is (string= line other)))))
+    (mapc (lambda (line other) (is (string= line other))) host guest)))
 
 (test inline-across-units
   "The cases of INLINE-EVALUATION with the functions in one unit of a build and the calls in the next: the host's results,
@@ -977,7 +986,7 @@ from bodies that were saved and copied (D202)."
         (let ((guest (evaluated-lines (boot-split '() :extra-files (list (cons "/boot/ya.fasl" (fasl-bundle (list first-unit)))
                                                                           (cons "/boot/yb.fasl" (fasl-bundle (list second-unit))))))))
           (is (= (length *inline-evaluation-cases*) (length host) (length guest)))
-          (loop for line in host for other in guest do (is (string= line other))))))))
+          (mapc (lambda (line other) (is (string= line other))) host guest))))))
 
 (test compiler-let
   "Compile under nested, parallel dynamic bindings without emitting them."
@@ -2669,10 +2678,11 @@ entries and its removals agree at the end."
       (mapc #'djos-system::join-thread threads)
       (let ((results (coerce results 'list)))
         (format t "~&KT-RESULTS ~S~%KT-OVERTAKEN ~D~%" results
-                (floor (* 10000 (reduce #'+ (mapcar #'cdr results))) (reduce #'+ (mapcar #'car results)))))
+                (floor (* 10000 (fold-left #'+ 0 (mapcar #'cdr results))) (fold-left #'+ 0 (mapcar #'car results)))))
       (format t "~&KT-WAITERS ~D~%" (djos-system::%mem-ref32
                                      (+ (djos-system::interrupt-state-address)
-                                        #.(djos-constants:interrupt-offset :klock-waiters)))))))
+                                        #.(djos-constants:interrupt-offset :klock-waiters))))))
+  "The program of the test that threads take turns at the kernel lock.")
 
 (test kernel-lock-turns
   "CPUs take turns at the kernel lock (D190): of four threads on five CPUs that each take it again as
@@ -2757,7 +2767,9 @@ it, and the timer still runs on every CPU afterwards."
       (djos-system::join-thread prober)
       (dotimes (i n) (unless (eql i (gethash (svref keys i) table)) (incf bad)))
       (format t "~&RW-BAD ~D~%RW-LOOKUPS ~S~%RW-WAITS ~S~%RW-PERCENT ~D~%" bad lookups waits
-              (floor (* 100 (reduce #'min waits)) (reduce #'min lookups))))))
+              (floor (* 100 (fold-left #'min (first waits) (rest waits))) (fold-left #'min (first lookups) (rest lookups))))))
+  "The program of the test that a table's relinking after a collection leaves the kernel lock free between
+steps.")
 
 (test hash-table-relink-steps
   "Relinking a big table leaves the kernel lock free between steps (D190): while the first lookups after
@@ -2884,7 +2896,7 @@ nursery collections, a large vector now and then on the locked path; every kept 
                                             bad))))
                                      '(1 2 3 4))))
                        (format t "~&REGIONS-BAD ~D~%REGIONS-GCS ~D~%"
-                               (reduce #'+ (mapcar #'djos-system::join-thread threads))
+                               (fold-left #'+ 0 (mapcar #'djos-system::join-thread threads))
                                (- (djos-system::gc-count) gc0)))))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
@@ -3215,9 +3227,10 @@ failed step."
                  (mov :edi 42)
                  (mov :eax 231)
                  (:data :byte #x0F #x05)
-                 ,@(loop for n from 1 to 10
-                         append `((:label ,(intern (format nil "BAD~D" n) :keyword))
-                                  (mov :edi ,n) (mov :eax 231) (:data :byte #x0F #x05)))
+                 ,@(mapcan (lambda (n)
+                             (list `(:label ,(intern (format nil "BAD~D" n) :keyword))
+                                   `(mov :edi ,n) '(mov :eax 231) '(:data :byte #x0F #x05)))
+                           (integer-range 1 11))
                  (hlt))
                :origin #x401000 :enforce-pic nil)))
     (djos-elf-image:elf-executable
@@ -3692,17 +3705,21 @@ F: loops forever."
                  `((mov :rax (@ (+ :rsp 16)))
                    (mov :rax (@ :rax))
                    (and :eax 255)
-                   ,@(loop for k below (length *kernel-range-calls*)
-                           append `((cmp :eax ,(+ k (char-code #\a))) (je ,(label k))))
+                   ,@(mapcan (lambda (k) (list `(cmp :eax ,(+ k (char-code #\a))) `(je ,(label k))))
+                             (integer-range 0 (length *kernel-range-calls*)))
                    (cmp :eax ,(char-code #\S)) (je :signal)
                    (cmp :eax ,(char-code #\R)) (je :stack)
                    (:label :forever) (jmp :forever)
-                   ,@(loop for (nil nil number . arguments) in *kernel-range-calls* for k from 0
-                           append `((:label ,(label k))
-                                    ,@(loop for value in arguments for register in '(:rdi :rsi :rdx :r10 :r8 :r9)
-                                            append (constant register value))
-                                    ,@(sys number)
-                                    (jmp :done)))
+                   ,@(apply #'append
+                            (mapcar (lambda (call k)
+                                      (destructuring-bind (number . arguments) (cddr call)
+                                        `((:label ,(label k))
+                                          ,@(apply #'append (mapcar (lambda (value register) (constant register value))
+                                                                    arguments '(:rdi :rsi :rdx :r10 :r8 :r9)))
+                                          ,@(sys number)
+                                          (jmp :done))))
+                                    *kernel-range-calls*
+                                    (integer-range 0 (length *kernel-range-calls*))))
                    (:label :done)            ; an address is success too
                    (xor :edi :edi)
                    (cmp :rax 0) (jge :exit)
@@ -3806,7 +3823,9 @@ kernel's own functions refuse them too."
              (let ((line (apply #'format nil control arguments)))
                (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))))
       (line? "RK-START (0 NIL)")
-      (loop for (nil errno) in *kernel-range-calls* for k from 0 do (line? "RK-~D (~D NIL)" k errno))
+      (mapc (lambda (call k) (line? "RK-~D (~D NIL)" k (second call)))
+            *kernel-range-calls*
+            (integer-range 0 (length *kernel-range-calls*)))
       (line? "RK-SIGNAL (NIL 11)")
       (line? "RK-STACK (0 NIL)")
       (line? "RK-ENTRY (NIL 11)")
@@ -3851,7 +3870,7 @@ wait for the same process both return only when the memory is back."
                          (push (car *longest*) waits)))
                      (setf (car *phase*) :stop)
                      (djos-system::join-thread prober)
-                     (format t "~&PX-PERCENT ~D~%" (floor (* 100 (reduce #'min waits)) (reduce #'min times)))
+                     (format t "~&PX-PERCENT ~D~%" (floor (* 100 (fold-left #'min (first waits) (rest waits))) (fold-left #'min (first times) (rest times))))
                      (let ((early 0))
                        (dotimes (round 10)
                          (let* ((p (program 8192))
@@ -3917,7 +3936,7 @@ write still is refused."
             (setf (car *phase*) nil)
             (push (car *longest*) waits)
             (funcall finish space)))
-        (format t "~&UM-~A ~D~%" name (floor (* 100 (reduce #'min waits)) (reduce #'min times)))))
+        (format t "~&UM-~A ~D~%" name (floor (* 100 (fold-left #'min (first waits) (rest waits))) (fold-left #'min (first times) (rest times))))))
     (let* ((octets (djos-system::%octet-data (make-array 16777216 :element-type '(unsigned-byte 8)))) (copy 0)
            (before (djos-system::pool-frames-used))
            (dense (lambda () (space-of 4096 4096)))
@@ -3942,7 +3961,8 @@ write still is refused."
       (wait-percent "COPY" dense (lambda (s) (djos-system::%user-copy-in octets s #x10000000 16777216)) free)
       (setf (car *phase*) :stop)
       (djos-system::join-thread prober)
-      (format t "~&UM-FRAMES ~D~%" (- (djos-system::pool-frames-used) before)))))
+      (format t "~&UM-FRAMES ~D~%" (- (djos-system::pool-frames-used) before))))
+  "The program of the tests that changing a program's memory leaves the kernel lock free between steps.")
 
 (test user-memory-steps
   "Unmapping, protecting, forking, freeing and copying a program's memory leaves the kernel lock free between
@@ -3950,10 +3970,12 @@ page tables (D191): meanwhile another CPU never waits for it for a third of the 
 pages, nor for a tenth where each of 128 tables has one page (the best of eight rounds, there of 64, as the
 hypervisor may stop either CPU)."
   (let ((output (boot-split *user-memory-forms* :timeout 120 :expect "UM-FRAMES 0" :memory 2048 :qemu-arguments '("-smp" "3"))))
-    (loop for (name most) in '(("SPARSE" 10) ("UNMAP" 33) ("PROTECT" 33) ("FORK" 33) ("FREE" 33) ("COPY" 33))
-          for percent = (output-number (format nil "UM-~A" name) output)
-          do (format t "~&; ~A: longest wait ~A% of the time~%" name percent)
-             (is (< (or percent 100) most) "~A ~A%: ~A" name percent (subseq output (max 0 (- (length output) 1500)))))
+    (mapc (lambda (name most)
+            (let ((percent (output-number (format nil "UM-~A" name) output)))
+              (format t "~&; ~A: longest wait ~A% of the time~%" name percent)
+              (is (< (or percent 100) most) "~A ~A%: ~A" name percent (subseq output (max 0 (- (length output) 1500))))))
+          '("SPARSE" "UNMAP" "PROTECT" "FORK" "FREE" "COPY")
+          '(10 33 33 33 33 33))
     (is (search "UM-FRAMES 0" output))))
 
 (test user-memory-smp
@@ -5033,17 +5055,17 @@ thread pings the gateway: the interface's lock keeps the stack whole."
   (require :sb-bsd-sockets)
   (let* ((port (unused-tcp-port))
          (clients
-           (loop for k below 12
-                 collect (let ((k k))
-                           (sb-thread:make-thread
-                            (lambda ()
-                              (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
-                                (do ((answer nil)) ((or answer (> (get-internal-real-time) deadline)) answer)
-                                  (let ((a (host-tcp-exchange port (pattern-octets 50000 13 5) :half-close t)))
-                                    (if (and (vectorp a) (plusp (length a)))
-                                        (setq answer (octets-string a))
-                                        (sleep (+ 0.5 (* 0.05 k))))))))
-                            :name (format nil "network-threads client ~D" k)))))
+           (mapcar (lambda (k)
+                     (sb-thread:make-thread
+                      (lambda ()
+                        (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
+                          (let next ()
+                            (let ((a (host-tcp-exchange port (pattern-octets 50000 13 5) :half-close t)))
+                              (cond ((and (vectorp a) (plusp (length a))) (octets-string a))
+                                    (t (sleep (+ 0.5 (* 0.05 k)))
+                                       (if (> (get-internal-real-time) deadline) nil (next))))))))
+                      :name (format nil "network-threads client ~D" k)))
+                   (integer-range 0 12)))
          (output
            (boot-split
             '((in-package "DJOS-CL-USER")

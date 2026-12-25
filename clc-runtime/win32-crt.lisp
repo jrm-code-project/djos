@@ -568,8 +568,10 @@ programs started after."
          (slash (position-if (lambda (c) (find c "\\/")) path :from-end t))
          (start (if slash (1+ slash) colon))
          (dot (or (position #\. path :from-end t :start start) (length path))))
-    (loop for (address from to) in (list (list drive 0 colon) (list directory colon start) (list name start dot) (list extension dot (length path)))
-          do (unless (= address 0) (w-put-text address (subseq path from to) wide?)))
+    (mapc (lambda (entry)
+            (destructuring-bind (address from to) entry
+              (unless (= address 0) (w-put-text address (subseq path from to) wide?))))
+          (list (list drive 0 colon) (list directory colon start) (list name start dot) (list extension dot (length path))))
     0))
 
 (defun w-put-stat (address layout key directory size console)
@@ -810,12 +812,14 @@ with; NIL when neither is there."
   "Write the Unix TIME, UTC, as a struct tm at ADDRESS."
   (let ((universal (max 0 (+ time 2208988800))) (b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0)))
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time universal 0)
-      (loop for v in (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7)
+      (for-each-from 0 1 (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7)
                            (floor (- universal (encode-universal-time 0 0 0 1 1 year 0)) 86400) 0)
-            for k from 0 do (put-u32 b (* 4 k) v))
+        (lambda (k v) (put-u32 b (* 4 k) v)))
       (w-write address b)
       address)))
-(defun w-read-tm (address) "The nine ints of the struct tm at ADDRESS." (loop for k below 9 collect (w-s32 (w-u32 (+ address (* 4 k))))))
+(defun w-read-tm (address)
+  "The nine ints of the struct tm at ADDRESS."
+  (map-range 0 9 (lambda (k) (w-s32 (w-u32 (+ address (* 4 k)))))))
 (define-win32 w-gmtime ("ucrtbase.dll" "_gmtime64") (address) "A time as a struct tm, UTC." (w-write-tm (w-tm-address) (w-s64 (w-u64 address))))
 (define-win32 w-localtime-s ("ucrtbase.dll" "_localtime64_s" "_gmtime64_s") (result address) "A time as the caller's struct tm; local time is UTC."
   (w-write-tm result (w-s64 (w-u64 address))) 0)
@@ -869,9 +873,9 @@ with; NIL when neither is there."
 ;; for the C++ library's locales, which have only the C locale's names here: the last argument of _Strftime is _Gettnames's
 (define-win32-both w-formatted-time ("ucrtbase.dll" ("_Strftime") ("_Wcsftime")) () "strftime." (if wide? (w-strftime-wide) (w-strftime)))
 (define-win32-both w-day-names ("ucrtbase.dll" ("_Getdays") ("_W_Getdays")) () "The days' names, short and long, a colon before each, in a new block."
-  (w-new-text (format nil "~{:~A:~A~}" (loop for day in +w-days+ collect (subseq day 0 3) collect day)) wide?))
+  (w-new-text (format nil "~{:~A:~A~}" (mapcan (lambda (day) (list (subseq day 0 3) day)) +w-days+)) wide?))
 (define-win32-both w-month-names ("ucrtbase.dll" ("_Getmonths") ("_W_Getmonths")) () "The months' names, short and long, a colon before each, in a new block."
-  (w-new-text (format nil "~{:~A:~A~}" (loop for month in +w-months+ collect (subseq month 0 3) collect month)) wide?))
+  (w-new-text (format nil "~{:~A:~A~}" (mapcan (lambda (month) (list (subseq month 0 3) month)) +w-months+)) wide?))
 (define-win32 w-time-names ("ucrtbase.dll" "_Gettnames" "_W_Gettnames") () "A block that stands for the locale's names." (w-allocate 16 t))
 
 (defun w-write-system-time (address filetime)
@@ -879,7 +883,8 @@ with; NIL when neither is there."
   (multiple-value-bind (seconds ticks) (floor filetime 10000000)
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time (max 0 (- seconds 9435484800)) 0)
       (let ((b (make-array 16 :element-type '(unsigned-byte 8))))
-        (loop for v in (list year month (mod (1+ day) 7) date hour minute second (floor ticks 10000)) for o from 0 by 2 do (put-u16 b o v))
+        (for-each-from 0 2 (list year month (mod (1+ day) 7) date hour minute second (floor ticks 10000))
+          (lambda (o v) (put-u16 b o v)))
         (w-write address b)
         1))))
 (defun w-read-system-time (address)
@@ -887,7 +892,7 @@ with; NIL when neither is there."
   (when (= address 0)
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time (get-universal-time) 0)
       (return-from w-read-system-time (list year month (mod (1+ day) 7) date hour minute second 0))))
-  (let ((b (w-read address 16))) (loop for o from 0 below 16 by 2 collect (u16 b o))))
+  (let ((b (w-read address 16))) (map-range 0 16 (lambda (o) (u16 b o)) 2)))
 (define-win32 w-filetime-to-system-time ("kernel32.dll" "FileTimeToSystemTime") (filetime result) "A FILETIME's date and time." (w-write-system-time result (w-u64 filetime)))
 (define-win32 w-system-time-to-filetime ("kernel32.dll" "SystemTimeToFileTime") (address result) "A date and time as a FILETIME."
   (destructuring-bind (year month day date hour minute second milliseconds) (w-read-system-time address)
@@ -1032,11 +1037,12 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
 
 (define-win32 w-command-line-to-argv ("shell32.dll" "CommandLineToArgvW") ((line :wide) count) "A command line's arguments: one block with their pointers and texts."
   (let* ((words (if (string= line "") (list (w-module/path (w-exe))) (w-parse-command-line line)))
-         (at (* 8 (1+ (length words)))) (address (w-allocate (+ at (* 2 (reduce #'+ words :key (lambda (s) (1+ (length s)))))))))
-    (loop for word in words for k from 0
-          do (w-put-u64 (+ address (* 8 k)) (+ address at))
-             (w-put-wstring (+ address at) word)
-             (incf at (* 2 (1+ (length word)))))
+         (at (* 8 (1+ (length words)))) (address (w-allocate (+ at (* 2 (fold-left (lambda (sum s) (+ sum 1 (length s))) 0 words))))))
+    (for-each-from 0 1 words
+      (lambda (k word)
+        (w-put-u64 (+ address (* 8 k)) (+ address at))
+        (w-put-wstring (+ address at) word)
+        (incf at (* 2 (1+ (length word))))))
     (w-put-u64 (+ address (* 8 (length words))) 0)
     (w-put-u32 count (length words))
     address))
@@ -1079,7 +1085,11 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
   (w-put-u64 created (w-filetime)) (w-put-u64 ended 0) (w-put-u64 system 0) (w-put-u64 user 0) 1)
 (define-win32 w-memory-status ("kernel32.dll" "GlobalMemoryStatusEx") (result) "2 GiB, half of them free."
   (w-put-u32 (+ result 4) 50)
-  (loop for o from 8 below 56 by 16 do (w-put-u64 (+ result o) (ash 1 31)) (w-put-u64 (+ result o 8) (ash 1 30)))
+  (for-each-in-range 8 56
+    (lambda (o)
+      (w-put-u64 (+ result o) (ash 1 31))
+      (w-put-u64 (+ result o 8) (ash 1 30)))
+    16)
   (w-put-u64 (+ result 56) 0) 1)
 (define-win32 w-drive-strings ("kernel32.dll" "GetLogicalDriveStringsW") ((size :uint) buffer) "Drive C:." (when (> size 4) (w-write buffer (w-wide-octets (format nil "C:\\~C" (code-char 0))))) 4)
 (define-win32 w-image-name ("kernel32.dll" "QueryFullProcessImageNameW") (nil nil buffer size) "The program's path."
@@ -1107,10 +1117,11 @@ conversion, NIL without one), %n a new line, %0 the end, %% and %c the character
   (if (< x 1/2)
       (- (log (abs (/ pi (sin (* pi x))))) (w-log-gamma (- 1 x)))
       (let* ((x (- x 1)) (t0 (+ x 7.5d0))
-             (sum (loop with sum = 0.99999999999980993d0 for i from 1
-                        for c in '(676.5203681218851d0 -1259.1392167224028d0 771.32342877765313d0 -176.61502916214059d0 12.507343278686905d0
-                                   -0.13857109526572012d0 9.9843695780195716d-6 1.5056327351493116d-7)
-                        do (incf sum (/ c (+ x i))) finally (return sum))))
+             (sum (fold-left (lambda (sum c i) (+ sum (/ c (+ x i))))
+                             0.99999999999980993d0
+                             '(676.5203681218851d0 -1259.1392167224028d0 771.32342877765313d0 -176.61502916214059d0
+                               12.507343278686905d0 -0.13857109526572012d0 9.9843695780195716d-6 1.5056327351493116d-7)
+                             '(1 2 3 4 5 6 7 8))))
         (+ (* 0.5d0 (log (* 2 pi))) (* (+ x 0.5d0) (log t0)) (- t0) (log sum)))))
 
 (defun w-calculate (thunk)

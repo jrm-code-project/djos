@@ -26,7 +26,7 @@ a jiffy a sixtieth of a second; SHOWN is the frame the pointer shows of it."
 (defun w-ani-cursor-step (cursor)
   "The step of the animated CURSOR showing now, by the clock."
   (let* ((steps (w-ani-cursor/steps cursor))
-         (total (reduce #'+ steps :key #'cdr))
+         (total (fold-left #'+ 0 (map 'list #'cdr steps)))
          (jiffy (mod (floor (* (get-internal-real-time) 60) internal-time-units-per-second) (max 1 total))))
     (or (position-if (lambda (step) (minusp (decf jiffy (cdr step)))) steps) 0)))
 
@@ -112,12 +112,13 @@ SIZE bytes at AT of IMAGE; NIL for a PNG image or one DJOS cannot read."
 (defun w-icon-entries (image at entry-size)
   "The entries of the GRPICONDIR or ICONDIR at AT of IMAGE, whose entries are ENTRY-SIZE bytes (14 or 16): (width
 height bits id-or-offset size) each."
-  (loop for k below (u16 image (+ at 4))
-        collect (let ((e (+ at 6 (* entry-size k))))
-                  (list (if (zerop (aref image e)) 256 (aref image e)) (if (zerop (aref image (+ e 1))) 256 (aref image (+ e 1)))
-                        (u16 image (+ e 6))
-                        (if (= entry-size 14) (u16 image (+ e 12)) (little-endian-u32 image (+ e 12)))
-                        (little-endian-u32 image (+ e 8))))))
+  (map-range 0 (u16 image (+ at 4))
+    (lambda (k)
+      (let ((e (+ at 6 (* entry-size k))))
+        (list (if (zerop (aref image e)) 256 (aref image e)) (if (zerop (aref image (+ e 1))) 256 (aref image (+ e 1)))
+              (u16 image (+ e 6))
+              (if (= entry-size 14) (u16 image (+ e 12)) (little-endian-u32 image (+ e 12)))
+              (little-endian-u32 image (+ e 8)))))))
 
 (defun w-icon-choices (entries width height)
   "ENTRIES in the order to try them for a WIDTH by HEIGHT icon: the nearest size first, the most colors first
@@ -308,14 +309,15 @@ animated cursor's frame is that of STEP (D162)."
 
 (defun w-pattern-cursor (rows hx hy)
   "A cursor from ROWS of characters (X black, . white, else clear) whose hotspot is HX, HY."
-  (let* ((width (reduce #'max rows :key #'length)) (height (length rows))
+  (let* ((width (fold-left #'max 0 (mapcar #'length rows))) (height (length rows))
          (pixels (w-new-octets (* 4 width height))) (alpha (w-new-octets (* width height))))
-    (loop for row in rows for y from 0
-          do (dotimes (x (length row))
-               (let ((c (char row x)) (k (+ (* y width) x)))
-                 (when (member c '(#\X #\.))
-                   (%octets-fill32 pixels (* 4 k) 1 (if (char= c #\X) (w-color 0 0 0) (w-color 255 255 255)))
-                   (%octet-set alpha k 255)))))
+    (for-each-from 0 1 rows
+      (lambda (y row)
+        (dotimes (x (length row))
+          (let ((c (char row x)) (k (+ (* y width) x)))
+            (when (member c '(#\X #\.))
+              (%octets-fill32 pixels (* 4 k) 1 (if (char= c #\X) (w-color 0 0 0) (w-color 255 255 255)))
+              (%octet-set alpha k 255))))))
     (make-w-icon width height pixels alpha (cons hx hy))))
 
 (defun w-stock-cursor-handle (id)
@@ -347,8 +349,9 @@ RT_ANICURSOR, a .ani file), else RT_GROUP_CURSOR's, its images RT_CURSOR (a hots
     (declare (ignore size))
     (when rva
       (let* ((image (w-module/image module))
-             (entries (loop for k below (u16 image (+ rva 4))
-                            collect (let ((e (+ rva 6 (* 14 k)))) (list (u16 image e) (u16 image (+ e 6)) (u16 image (+ e 12)))))))
+             (entries (map-range 0 (u16 image (+ rva 4))
+                        (lambda (k)
+                          (let ((e (+ rva 6 (* 14 k)))) (list (u16 image e) (u16 image (+ e 6)) (u16 image (+ e 12))))))))
         (dolist (entry (sort entries #'< :key (lambda (e) (- (* 64 (abs (- (first e) width))) (min 32 (second e))))) nil)
           (multiple-value-bind (at length) (w-resource module 1 (third entry))
             (let ((icon (and at (> length 4) (w-decode-icon image (+ at 4) (- length 4)))))
@@ -368,7 +371,8 @@ of icon chunks, each a .cur or .ico file), frames nearest WIDTH pixels wide; NIL
                    ((> (+ at 8) to))
                  (let ((size (little-endian-u32 octets (+ at 4))))
                    (when (<= (+ at 8 size) to) (funcall receiver (w-fourcc octets at) (+ at 8) size)))))
-             (u32s (at size) (coerce (loop for k below (floor size 4) collect (little-endian-u32 octets (+ at (* 4 k)))) 'vector)))
+             (u32s (at size) (coerce (map-range 0 (floor size 4)
+                                       (lambda (k) (little-endian-u32 octets (+ at (* 4 k))))) 'vector)))
         (chunks 12 (min length (+ 8 (little-endian-u32 octets 4)))
                 (lambda (id at size)
                   (cond ((and (string= id "anih") (>= size 36))
@@ -391,9 +395,10 @@ of icon chunks, each a .cur or .ico file), frames nearest WIDTH pixels wide; NIL
               (let ((steps (max 1 (if sequence (length sequence) (if (plusp steps) steps (length frames))))))
                 (make-w-ani-cursor
                  frames
-                 (coerce (loop for k below steps
-                               collect (cons (min (1- (length frames)) (if (and sequence (< k (length sequence))) (aref sequence k) (mod k (length frames))))
-                                             (max 1 (if (and rates (< k (length rates))) (aref rates k) (if (plusp rate) rate 10)))))
+                 (coerce (map-range 0 steps
+                           (lambda (k)
+                             (cons (min (1- (length frames)) (if (and sequence (< k (length sequence))) (aref sequence k) (mod k (length frames))))
+                                   (max 1 (if (and rates (< k (length rates))) (aref rates k) (if (plusp rate) rate 10))))))
                          'vector))))))))))
 
 (defun w-file-cursor (octets width)
@@ -405,10 +410,11 @@ of icon chunks, each a .cur or .ico file), frames nearest WIDTH pixels wide; NIL
 (defun w-still-cursor (octets width)
   "The cursor of the .cur file OCTETS nearest WIDTH pixels wide, or NIL."
   (when (and (> (w-octet-count octets) 6) (= (u16 octets 2) 2))
-    (let ((entries (loop for k below (u16 octets 4)
-                         collect (let ((e (+ 6 (* 16 k))))
-                                   (list (if (zerop (aref octets e)) 256 (aref octets e)) (u16 octets (+ e 4)) (u16 octets (+ e 6))
-                                         (little-endian-u32 octets (+ e 12)) (little-endian-u32 octets (+ e 8)))))))
+    (let ((entries (map-range 0 (u16 octets 4)
+                     (lambda (k)
+                       (let ((e (+ 6 (* 16 k))))
+                         (list (if (zerop (aref octets e)) 256 (aref octets e)) (u16 octets (+ e 4)) (u16 octets (+ e 6))
+                               (little-endian-u32 octets (+ e 12)) (little-endian-u32 octets (+ e 8))))))))
       (dolist (entry (sort entries #'< :key (lambda (e) (abs (- (first e) width)))) nil)
         (destructuring-bind (w hx hy at length) entry
           (declare (ignore w))

@@ -22,6 +22,7 @@ with p_flags FLAGS (1 execute, 2 write, 4 read)."
   (flags 5 :read-only t))
 
 (defun put-le (octets offset value count)
+  "Write VALUE little-endian in COUNT octets at OFFSET of OCTETS."
   (dotimes (k count) (setf (aref octets (+ offset k)) (ldb (byte 8 (* 8 k)) value))))
 
 (defun elf-executable (segments entry)
@@ -36,8 +37,8 @@ segment's address, as p_offset = p_vaddr modulo the page size requires."
                                                        (length (elf-segment/bytes s)))
                                                     4096))))
                             segments)))
-         (size (reduce #'max (mapcar (lambda (s o) (+ o (length (elf-segment/bytes s)))) segments offsets)
-                       :initial-value header-bytes))
+         (size (fold-left (lambda (size s o) (max size (+ o (length (elf-segment/bytes s)))))
+                          header-bytes segments offsets))
          (octets (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace octets #(#x7F #x45 #x4C #x46 2 1 1 0))   ; ELF, 64-bit, little-endian, version 1, System V
     (put-le octets 16 2 2)                            ; ET_EXEC

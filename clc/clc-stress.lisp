@@ -56,7 +56,9 @@
           (let ((address (djos-system::%address old)))
             (djos-system::%gc (case (pick generator 8) ((0 1) 3) (2 2) (3 1) (t 0)))
             (unless (eql address (djos-system::%address old)) (incf moved)))
-          (when (= 0 (pick generator 2)) (pause-for (pick generator 2000))))))))
+          (when (= 0 (pick generator 2)) (pause-for (pick generator 2000)))))))
+  "What the stress programs share: the flag that stops them, the list of errors and a random number
+generator.")
 
 (defparameter *hash-stress-forms*
   '((defun make-key (test n)
@@ -179,8 +181,8 @@
           ;; first the thread that may still interrupt the others
           (finish (list interrupter))
           (finish (cons collector (append owners removers others)))
-          (let ((inserted (reduce #'+ (mapcar (lambda (thread) (djos-system::join-thread thread :default 0)) owners)))
-                (removed (reduce #'+ (mapcar (lambda (thread) (djos-system::join-thread thread :default 0)) removers)))
+          (let ((inserted (fold-left #'+ 0 (mapcar (lambda (thread) (djos-system::join-thread thread :default 0)) owners)))
+                (removed (fold-left #'+ 0 (mapcar (lambda (thread) (djos-system::join-thread thread :default 0)) removers)))
                 (left 0))
             (dotimes (i +contested+) (when (nth-value 1 (gethash (svref contested i) table)) (incf left)))
             (unless (= inserted (+ removed left)) (note :inserted inserted :removed removed :left left))
@@ -214,7 +216,9 @@
         (finish (cons collector threads))
         (gethash 1 table)               ; finishes a relinking a destroyed thread began
         (check-table table test nil)
-        destroyed))))
+        destroyed)))
+  "The hash table stress program: threads that add, look up and remove keys of every kind while others collect
+garbage.")
 
 (defun hash-stress-output (tests)
   "Run the hash-table stress on tables of TESTS, the time shared equally."
@@ -321,13 +325,15 @@ buckets agree at the end, also when threads were destroyed in the middle of what
       (format t "~&; ~D sections, by thread ~S; ~D threads destroyed~%" (car *first*) *slots* destroyed)
       (format t "~&LS-ERRORS ~S~%" (car *errors*))
       (format t "~&LS-BROKEN ~D ~D~%" (car *broken*) (car *flags*))
-      (format t "~&LS-TOTALS ~S~%" (= (car *first*) (car *second*) (reduce #'+ *slots*)))
+      (format t "~&LS-TOTALS ~S~%" (= (car *first*) (car *second*) (fold-left #'+ 0 (coerce *slots* 'list))))
       (format t "~&LS-BUSY ~S~%" (and (every (lambda (n) (> n 100)) *slots*) (> destroyed 20)
                                       (> (- (djos-system::gc-count) collections) 20)))
       (format t "~&LS-WAITERS ~D~%" (djos-system::%mem-ref32 (+ (djos-system::interrupt-state-address)
                                                                 #.(djos-constants:interrupt-offset :klock-waiters))))
       (format t "~&LS-FRAMES ~D~%" (- (djos-system::pool-frames-used) frames))
-      (format t "~&LS-VERIFY ~D~%" (djos-system::gc-verify)))))
+      (format t "~&LS-VERIFY ~D~%" (djos-system::gc-verify))))
+  "The kernel lock stress program: threads in sections that count themselves, while threads are made and
+destroyed.")
 
 (test kernel-lock-stress
   "Nine threads on four CPUs take the kernel lock in every way there is, nested, with interrupts off, allocating

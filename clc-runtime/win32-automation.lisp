@@ -91,7 +91,7 @@ made)."
 
 (defun w-safe-array-count (array)
   "How many elements ARRAY has."
-  (reduce #'* (mapcar #'car (w-safe-array-bounds array))))
+  (fold-left #'* 1 (mapcar #'car (w-safe-array-bounds array))))
 
 (defun w-safe-array-vt (array)
   "The element type of ARRAY: the one kept before it, else what its features say, else NIL."

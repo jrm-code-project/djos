@@ -148,17 +148,14 @@ and CALLBACK-ENTRY."
 (test (win32-ring3-golden-bytes :suite clc)
   "D122: the Win32 personality's ring-3 code in clc-runtime/win32.lisp (+W-RING3-CODE+, and its
 entries) is what WIN32-RING3-LAP assembles to."
-  (let ((forms (with-open-file (in (merge-pathnames "clc-runtime/win32.lisp" (asdf:system-source-directory "djos-clc")))
-                 (let ((*package* (find-package "DJOS-SYSTEM")))
-                   (loop for form = (read in nil in)
-                         until (eq form in)
-                         when (and (consp form) (eq (first form) 'defparameter)
-                                   (member (symbol-name (second form)) '("+W-RING3-CODE+" "+W-RING3-ENTRIES+")
-                                           :test #'string=))
-                           collect (cons (symbol-name (second form)) (second (third form))))))))
+  (flet ((table (name)
+           "The value of the runtime's DEFPARAMETER NAME."
+           (second (third (find-if (lambda (form)
+                                     (and (consp form) (eq (first form) 'defparameter) (string= (symbol-name (second form)) name)))
+                                   (runtime-file-forms "win32"))))))
     (multiple-value-bind (octets entries) (win32-ring3-bytes)
-      (is (equal (cdr (assoc "+W-RING3-CODE+" forms :test #'string=)) octets))
-      (is (equal (cdr (assoc "+W-RING3-ENTRIES+" forms :test #'string=)) entries)))))
+      (is (equal (table "+W-RING3-CODE+") octets))
+      (is (equal (table "+W-RING3-ENTRIES+") entries)))))
 
 (defparameter *tcc*
   '(:url "https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win64-bin.zip"
@@ -191,13 +188,14 @@ its SHA-256 every time) and unpacked once with the host's tar."
   "The tcc tree's files as extra files under /w/tcc/, their names in lower case (libtcc lowers the
 path it finds itself at): tcc.exe, libtcc.dll, include/ and lib/."
   (let* ((tree (tcc-directory)) (root (namestring tree)))
-    (loop for file in (directory (merge-pathnames "**/*.*" tree))
-          for name = (substitute #\/ #\\ (subseq (namestring file) (length root)))
-          when (and (pathname-name file)
-                    (or (member name '("tcc.exe" "libtcc.dll") :test #'string=)
-                        (eql 0 (search "include/" name)) (eql 0 (search "lib/" name))))
-            collect (cons (concatenate 'string "/w/tcc/" (string-downcase name))
-                          (read-octets-file file)))))
+    (mapcan (lambda (file)
+              (let ((name (substitute #\/ #\\ (subseq (namestring file) (length root)))))
+                (when (and (pathname-name file)
+                           (or (member name '("tcc.exe" "libtcc.dll") :test #'string=)
+                               (eql 0 (search "include/" name)) (eql 0 (search "lib/" name))))
+                  (list (cons (concatenate 'string "/w/tcc/" (string-downcase name))
+                              (read-octets-file file))))))
+            (directory (merge-pathnames "**/*.*" tree)))))
 
 (defparameter *tcc-hello*
   "#include <stdio.h>
@@ -245,9 +243,8 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
            :extra-files (tcc-files)
            :timeout 600)))
     ;; the programs' own lines, for the log
-    (with-input-from-string (in output)
-      (loop for line = (read-line in nil) while line
-            when (or (search "tcc" line) (search "TCC-" line)) do (format t "~&  ~A~%" line)))
+    (dolist (line (text-lines output))
+      (when (or (search "tcc" line) (search "TCC-" line)) (format t "~&  ~A~%" line)))
     (flet ((has (line)
              "Require LINE in the log of compilation and guest executable runs."
              (is (search line output) "missing ~S in:~%~A" line output)))
@@ -347,12 +344,14 @@ SHA-256 too."
             (return tile)))))
     (defun winemine-board (process)
       (let ((mines (winemine-bitmap process 16 256)) (client (winemine-client)))
-        (loop for row below 9
-              collect (coerce (loop for column below 9
-                                    collect (let ((tile (winemine-tile mines 16 (+ (first client) 5 (* 16 column))
-                                                                       (+ (second client) 33 (* 16 row)))))
-                                              (if tile (char ".12345678#F?*XMq" tile) #\~)))
-                              'string))))
+        (mapcar (lambda (row)
+                  (map 'string
+                       (lambda (column)
+                         (let ((tile (winemine-tile mines 16 (+ (first client) 5 (* 16 column))
+                                                    (+ (second client) 33 (* 16 row)))))
+                           (if tile (char ".12345678#F?*XMq" tile) #\~)))
+                       '(0 1 2 3 4 5 6 7 8)))
+                '(0 1 2 3 4 5 6 7 8))))
     (defun winemine-face (process)
       (winemine-tile (winemine-bitmap process 24 120) 24 (+ (first (winemine-client)) 65) (+ (second (winemine-client)) 5)))
     (defun winemine-cell (column row)
@@ -433,21 +432,19 @@ saves its settings in the registry.  The screendump shows the title and the same
                                              (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
                                              (finish-output monitor))))
                     (when monitor (ignore-errors (close monitor))))))
-      (with-input-from-string (in output)
-        (loop for line = (read-line in nil) while line
-              when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
-                       (some (lambda (p) (eql 0 (search p line)))
-                             '("IDLE" "WINDOWS" "START" "CLICKED" "SUM" "FLAGGED" "NEW" "EXIT" "SAVED")))
-                do (format t "~&  ~A~%" line)))
+      (dolist (line (text-lines output))
+        (when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
+                  (some (lambda (p) (eql 0 (search p line)))
+                        '("IDLE" "WINDOWS" "START" "CLICKED" "SUM" "FLAGGED" "NEW" "EXIT" "SAVED")))
+          (format t "~&  ~A~%" line)))
       (flet ((has (s)
                "Check for S in the guest's Win32 log, showing the tail on failure."
                (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
              (board (label)
                "Collect board rows in display order, stripping the guest's LABEL prefix."
-               (with-input-from-string (in output)
-                 (loop for line = (read-line in nil) while line
-                       when (eql 0 (search (format nil "~A |" label) line))
-                         collect (subseq line (1+ (length label)))))))
+               (mapcar (lambda (line) (subseq line (1+ (length label))))
+                       (remove-if-not (lambda (line) (eql 0 (search (format nil "~A |" label) line)))
+                                      (text-lines output)))))
         (has "IDLE T")
         (has "WINDOWS ((")
         (has "\"WineMine\" (245 109 160 224) (248 148 402 330)")
@@ -488,9 +485,10 @@ saves its settings in the registry.  The screendump shows the title and the same
     (defun wait-mouse (test)
       ;; until TEST of the pointer's x, y and buttons holds, 3 s at most
       (let ((end (+ (get-internal-real-time) (* 3 internal-time-units-per-second))))
-        (loop (when (multiple-value-call test (djos-system::mouse-position)) (return t))
-              (when (> (get-internal-real-time) end) (return nil))
-              (sleep 1/50))))
+        (let next ()
+          (cond ((multiple-value-call test (djos-system::mouse-position)) t)
+                ((> (get-internal-real-time) end) nil)
+                (t (sleep 1/50) (next))))))
     (defun mouse-to (x y)
       ;; asks the host to move QEMU's mouse until the pointer is at X, Y
       (dotimes (try 20 nil)
@@ -550,12 +548,12 @@ with the host's QEMU monitor and report cursor state, board changes and window c
 (defun mouse-requests (serial done)
   "The MOVE and BUTTON requests in the guest's SERIAL output numbered above DONE, in order:
 (n kind a [b])."
-  (with-input-from-string (in serial)
-    (loop for line = (read-line in nil) while line
-          for words = (and (or (eql 0 (search "MOVE " line)) (eql 0 (search "BUTTON " line)))
-                           (ignore-errors (read-from-string (format nil "(~A)" line))))
-          when (and words (integerp (second words)) (> (second words) done))
-            collect (cons (second words) (cons (first words) (cddr words))))))
+  (mapcan (lambda (line)
+            (let ((words (and (or (eql 0 (search "MOVE " line)) (eql 0 (search "BUTTON " line)))
+                              (ignore-errors (read-from-string (format nil "(~A)" line))))))
+              (when (and words (integerp (second words)) (> (second words) done))
+                (list (cons (second words) (cons (first words) (cddr words)))))))
+          (text-lines serial)))
 
 (defun boot-with-mouse (forms fixed-port poll &rest arguments)
   "BOOT-SPLIT FORMS, which include *GUEST-MOUSE-FORMS*, with ARGUMENTS, doing the guest's MOVE and BUTTON requests with
@@ -598,21 +596,19 @@ click on the close box ends the program.  The screendump shows the pointer."
                                        (finish-output monitor)))
                                    :extra-files (list (cons "/w/winemine.exe" (read-octets-file (winemine-file))))
                                    :timeout 300)))
-      (with-input-from-string (in output)
-        (loop for line = (read-line in nil) while line
-              when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
-                       (some (lambda (p) (eql 0 (search p line)))
-                             '("IDLE" "MOUSE" "AT" "MOVE" "BUTTON" "FLAGGED" "POINTER" "PACKETS" "EXIT" "WINDOWS")))
-                do (format t "~&  ~A~%" line)))
+      (dolist (line (text-lines output))
+        (when (or (search "WINEMINE" line) (search "DJOS:" line) (search "|" line)
+                  (some (lambda (p) (eql 0 (search p line)))
+                        '("IDLE" "MOUSE" "AT" "MOVE" "BUTTON" "FLAGGED" "POINTER" "PACKETS" "EXIT" "WINDOWS")))
+          (format t "~&  ~A~%" line)))
       (flet ((has (s)
                "Require S in the guest's mouse test log, showing the tail on failure."
                (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
              (board (label)
                "Collect the board rows marked LABEL after the corresponding mouse action."
-               (with-input-from-string (in output)
-                 (loop for line = (read-line in nil) while line
-                       when (eql 0 (search (format nil "~A |" label) line))
-                         collect (subseq line (1+ (length label)))))))
+               (mapcar (lambda (line) (subseq line (1+ (length label))))
+                       (remove-if-not (lambda (line) (eql 0 (search (format nil "~A |" label) line)))
+                                      (text-lines output)))))
         (has "IDLE T")
         (has "MOUSE-START (320 240 0 0)")
         (has "AT T")
@@ -647,8 +643,10 @@ click on the close box ends the program.  The screendump shows the pointer."
     (defun mouse-until (test)
       ;; polls without sleeping, 10 s at most: the mouse's thread has the other CPU
       (let ((end (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
-        (loop (when (funcall test) (return t))
-              (when (> (get-internal-real-time) end) (return nil)))))
+        (let next ()
+          (cond ((funcall test) t)
+                ((> (get-internal-real-time) end) nil)
+                (t (next))))))
     (defun mouse-at? (x y buttons)
       (multiple-value-bind (mx my b) (djos-system::mouse-position) (and (= mx x) (= my y) (= b buttons))))
     (defun mouse-position-x () (values (djos-system::mouse-position)))
@@ -709,15 +707,17 @@ causes no interrupt; a restarted one keeps its vector; without a vector the driv
                                           (unless monitor (ignore-errors (setq monitor (monitor-stream port))))
                                           (when monitor
                                             (let ((serial (or (ignore-errors (read-file-string *boot-serial*)) "")))
-                                              (loop for at = (search (format nil "~%ASK ") serial :start2 done)
-                                                    for end = (and at (position #\Newline serial :start (1+ at)))
-                                                    while end
-                                                    do (let ((command (string-right-trim '(#\Return) (subseq serial (+ at 5) end))))
-                                                         (if (string= command "BURST")
-                                                             (dotimes (k 40) (format monitor "mouse_move 3 2~%"))
-                                                             (format monitor "~A~%" command))
-                                                         (finish-output monitor)
-                                                         (setq done end)))))))
+                                              (let next ()
+                                                (let* ((at (search (format nil "~%ASK ") serial :start2 done))
+                                                       (end (and at (position #\Newline serial :start (1+ at)))))
+                                                  (when end
+                                                    (let ((command (string-right-trim '(#\Return) (subseq serial (+ at 5) end))))
+                                                      (if (string= command "BURST")
+                                                          (dotimes (k 40) (format monitor "mouse_move 3 2~%"))
+                                                          (format monitor "~A~%" command))
+                                                      (finish-output monitor)
+                                                      (setq done end))
+                                                    (next))))))))
                    (when monitor (ignore-errors (close monitor))))))
     (dolist (label '("LATENCY" "COUNTS"))
       (let ((at (search (format nil "~%~A " label) output)))
@@ -797,8 +797,8 @@ pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 
 
 (defun wine-console-files (directory)
   "Wine's cmd, find and hostname as (path . octets) in DIRECTORY."
-  (loop for name in '("cmd.exe" "find.exe" "hostname.exe")
-        collect (cons (concatenate 'string directory name) (read-octets-file (wine-file name)))))
+  (mapcar (lambda (name) (cons (concatenate 'string directory name) (read-octets-file (wine-file name))))
+          '("cmd.exe" "find.exe" "hostname.exe")))
 
 (defun text-octets (string)
   "STRING's character codes, all below 256, as octets."
@@ -815,11 +815,13 @@ pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 
 what it returned as \"LABEL values\"; then the frames in use."
   `((in-package "DJOS-CL-USER")
     (djos-system::load-warm-modules :verbose nil)
-    ,@(loop for (label program . options) in runs
-            collect `(format t "~&~A ~S~%" ,label
-                             (multiple-value-list
-                              (handler-case (djos-system::run-program ,program :root "/w" ,@options)
-                                (error (c) (format nil "~A" c))))))
+    ,@(mapcar (lambda (run)
+                (destructuring-bind (label program . options) run
+                  `(format t "~&~A ~S~%" ,label
+                           (multiple-value-list
+                            (handler-case (djos-system::run-program ,program :root "/w" ,@options)
+                              (error (c) (format nil "~A" c)))))))
+              runs)
     (format t "~&FRAMES ~D~%" (djos-system::pool-frames-used))))
 
 (test win32-subprograms
@@ -991,17 +993,17 @@ event objects, peeking, time limits, names and addresses.  Each check prints ok.
 
 (defun ask-capitals (port)
   "Connect to PORT of 127.0.0.1 until the guest's program answers there: its answers to two lines."
-  (loop repeat 600
-        do (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
-             (unwind-protect
-                  (let ((answers (ignore-errors
-                                  (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
-                                  (let ((stream (funcall (sock "SOCKET-MAKE-STREAM") socket :input t :output t :external-format :latin-1)))
-                                    (loop for line in '("one" "Two words") do (write-line line stream) (finish-output stream)
-                                          collect (read-line stream))))))
-                    (when answers (return answers)))
-               (ignore-errors (funcall (sock "SOCKET-CLOSE") socket))))
-           (sleep 1/2)))
+  (let next ((tries 600))
+    (when (plusp tries)
+      (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
+        (or (unwind-protect
+                 (ignore-errors
+                  (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
+                  (let ((stream (funcall (sock "SOCKET-MAKE-STREAM") socket :input t :output t :external-format :latin-1)))
+                    (mapcar (lambda (line) (write-line line stream) (finish-output stream) (read-line stream))
+                            '("one" "Two words"))))
+              (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))
+            (progn (sleep 1/2) (next (1- tries))))))))
 
 (test win32-network
   "D151: a program's sockets over the network: a client of a server on the host (blocking and not, 100,000 octets both
@@ -1106,12 +1108,13 @@ CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
           (make-test-pki openssl directory)
           (unwind-protect
                (progn
-                 (loop for port in ports
-                       for (kind . options) in '(("rsa") ("ec" "-tls1_2"))
-                       do (push (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port) "-www"
-                                                            "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
-                                                     :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
-                                servers))
+                 (mapc (lambda (port server)
+                         (destructuring-bind (kind . options) server
+                           (push (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port) "-www"
+                                                             "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
+                                                      :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
+                                 servers)))
+                       ports '(("rsa") ("ec" "-tls1_2")))
                  (sleep 1)
                  (let* ((curl (probe-file "C:/Windows/System32/curl.exe"))
                         (output (boot-split
@@ -1894,8 +1897,10 @@ and which takes them with it when it ends: again Windows 11's lines."
                            (let ((p (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("input") :wait nil)))
                              ;; an idle program may still be about to empty its queue: its title says when it has
                              (flet ((ready (title)
-                                      (loop repeat 1000 until (equal title (second (first (djos-system::win32-windows)))) do (sleep 1/50)
-                                            finally (format t "~&READY ~A ~S~%" title (second (first (djos-system::win32-windows)))))))
+                                      (let next ((tries 1000))
+                                        (let ((shown (second (first (djos-system::win32-windows)))))
+                                          (cond ((or (equal title shown) (zerop tries)) (format t "~&READY ~A ~S~%" title shown))
+                                                (t (sleep 1/50) (next (1- tries))))))))
                              (ready "key")
                              (djos-system::win32-key 65)
                              (ready "button")
@@ -1910,8 +1915,10 @@ and which takes them with it when it ends: again Windows 11's lines."
                            (format t "~&QUEUES-START~%")
                            (format t "~&QUEUES-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/queues.exe" :root "/w")))
                            ;; a program that ends with a window open: it is gone once PROCESS-WAIT returns
-                           (format t "~&LEFT-OPEN ~S~%" (loop repeat 20 count (progn (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("leave"))
-                                                                                     (djos-system::win32-windows)))))
+                           (format t "~&LEFT-OPEN ~S~%" (let next ((tries 20) (left 0))
+                                                          (cond ((zerop tries) left)
+                                                                (t (djos-system::run-program "/msgwait.exe" :root "/w" :arguments '("leave"))
+                                                                   (next (1- tries) (if (djos-system::win32-windows) (1+ left) left)))))))
                          :extra-files (win32-fixture-files '("msgwait" "othertext" "queues"))
                          :memory 1024 :timeout 120))))
     (is (search (format nil "~{~A~%~}" *win32-msgwait-output*) output) "msgwait.exe: ~A"
@@ -2156,10 +2163,15 @@ hangs over the desktop, which shows again; and before that a click on a window b
                            (format t "~&RAISE-START~%")
                            (format t "~&RAISE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/raise.exe" :root "/w")))
                            (let ((p (djos-system::run-program "/raise.exe" :root "/w" :arguments '("list") :wait nil)))
-                             (flet ((pixel (y) (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* 180 y))))
-                               (loop repeat 1000 until (equal "click" (second (first (djos-system::win32-windows)))) do (sleep 1/50))
+                             (flet ((pixel (y) (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* 180 y)))
+                                    (await-title (title)
+                                      (let next ((tries 1000))
+                                        (unless (or (zerop tries) (equal title (second (first (djos-system::win32-windows)))))
+                                          (sleep 1/50)
+                                          (next (1- tries))))))
+                               (await-title "click")
                                (djos-system::win32-click 70 90)
-                               (loop repeat 1000 until (equal "down" (second (first (djos-system::win32-windows)))) do (sleep 1/50))
+                               (await-title "down")
                                ;; the window ends at y 160; the list is at 144 to 244, its row 4 at 210
                                (let ((over (pixel 210)))
                                  (djos-system::win32-click 180 218)
@@ -2363,7 +2375,10 @@ may refuse: Windows 11's lines.  Then clicks inside a window and on a caption, W
                            (format t "~&ACTIVATE-EXIT ~S~%" (multiple-value-list (djos-system::run-program "/activate.exe" :root "/w")))
                            (dolist (y '(150 90))                         ; the client area, the caption
                              (let ((p (djos-system::run-program "/activate.exe" :root "/w" :arguments '("click") :wait nil)))
-                               (loop repeat 1000 until (find "click" (djos-system::win32-windows) :key #'second :test #'equal) do (sleep 1/50))
+                               (let next ((tries 1000))
+                                 (unless (or (zerop tries) (find "click" (djos-system::win32-windows) :key #'second :test #'equal))
+                                   (sleep 1/50)
+                                   (next (1- tries))))
                                (format t "~&CLICK ~D~%" y)
                                (djos-system::win32-click 100 y)
                                (djos-system::process-wait p)))
@@ -2391,15 +2406,21 @@ may refuse: Windows 11's lines.  Then clicks inside a window and on a caption, W
             (defun console-keys (what)
               "Print the keys that went down since the last call and came to the console."
               (format t "~&CONSOLE ~A ~S~%" what
-                      (loop for event = (djos-system::key-event-dequeue) while event
-                            when (eq (djos-system::key-event-state event) :down) collect (djos-system::key-event-code event))))
+                      (let next ((codes '()))
+                        (let ((event (djos-system::key-event-dequeue)))
+                          (cond ((null event) (reverse codes))
+                                ((eq (djos-system::key-event-state event) :down) (next (cons (djos-system::key-event-code event) codes)))
+                                (t (next codes)))))))
             (defun captions (what)
               "Print the color of each window's caption, by title: blue with the keyboard, gray without."
               (sleep 0.3)
               (format t "~&CAPTIONS ~A~{ ~A~}~%" what
-                      (loop for (nil title (x y)) in (sort (djos-system::win32-windows) #'< :key #'first)
-                            collect (format nil "~A ~(~6,'0X~)" title
-                                            (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* (+ x 200) (+ y 8)))))))
+                      (mapcar (lambda (window)
+                                (destructuring-bind (title (x y &rest size) &rest more) (rest window)
+                                  (declare (ignore size more))
+                                  (format nil "~A ~(~6,'0X~)" title
+                                          (ldb (byte 24 0) (djos-system::canvas-pixel djos-system::*w-screen* (+ x 200) (+ y 8))))))
+                              (sort (djos-system::win32-windows) #'< :key #'first))))
             (djos-system::load-warm-modules :verbose nil)
             (djos-system::set-keyboard-layout :qwerty)
             ;; this kernel has no console, and the firmware leaves the i8042 sending scan-code set 2: translate to set 1
@@ -2494,15 +2515,14 @@ D200: each program hears when it gets and loses the keyboard, by WM_ACTIVATEAPP,
          (output (remove #\Return
                          (boot-with-mouse *keyboard-forms* 45983
                                           (lambda (monitor serial)
-                                            (with-input-from-string (in serial)
-                                              (loop for (line partial?) = (multiple-value-list (read-line in nil)) while line
-                                                    when (and (not partial?) (eql 0 (search "KEY " line)))
-                                                      do (let* ((space (position #\Space line :start 4))
-                                                                (n (and space (parse-integer line :start 4 :end space :junk-allowed t))))
-                                                           (when (and n (> n asked))
-                                                             (setq asked n)
-                                                             (format monitor "sendkey ~A~%" (string-trim '(#\Return #\Space) (subseq line space)))
-                                                             (finish-output monitor))))))
+                                            (dolist (line (text-lines (subseq serial 0 (or (position #\Newline serial :from-end t) 0))))   ; the whole ones
+                                              (when (eql 0 (search "KEY " line))
+                                                (let* ((space (position #\Space line :start 4))
+                                                       (n (and space (parse-integer line :start 4 :end space :junk-allowed t))))
+                                                  (when (and n (> n asked))
+                                                    (setq asked n)
+                                                    (format monitor "sendkey ~A~%" (string-trim '(#\Return #\Space) (subseq line space)))
+                                                    (finish-output monitor))))))
                                           :extra-files (win32-fixture-files '("keys"))
                                           :memory 1024 :timeout 120)))
          (at 0))
@@ -2520,7 +2540,7 @@ still work after that."
   (let* ((directory (merge-pathnames "djos-console-windows/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory :name "djos-genesis-windows"))
          (data (merge-pathnames "data.img" directory))
-         (shots (loop for k below 4 collect (merge-pathnames (format nil "shot-~D.ppm" k) directory)))
+         (shots (mapcar (lambda (k) (merge-pathnames (format nil "shot-~D.ppm" k) directory)) '(0 1 2 3)))
          (lines "(progn (dotimes (i 60) (format t \"~&LINE ~D ~A~%\" (+ 100 i) (make-string 65 :initial-element #\\m))) (sleep 1/2) (values))"))
     (djos-disk-image:write-data-disk data :size-mib 64 :cluster-bytes 512
                                           :files (list (cons "keys.exe" (read-octets-file (djos-build-file "clc-tests/win32/keys.exe")))))
@@ -2538,11 +2558,13 @@ still work after that."
            (flet ((window-pixels (path)      ; keys.exe's window: 300 by 160 at 20, 40
                     (multiple-value-bind (width height rgb) (read-ppm path)
                       (declare (ignore height))
-                      (loop for y from 40 below 200 append (coerce (subseq rgb (* 3 (+ (* y width) 20)) (* 3 (+ (* y width) 320))) 'list))))
+                      (mapcan (lambda (y) (coerce (subseq rgb (* 3 (+ (* y width) 20)) (* 3 (+ (* y width) 320))) 'list))
+                              (integer-range 40 200))))
                   (numbered (path)           ; the numbers of the whole lines that show
-                    (loop for line in (screen-lines path)
-                          when (and (eql 0 (search "LINE " line)) (search (make-string 65 :initial-element #\m) line))
-                            collect (parse-integer line :start 5 :junk-allowed t))))
+                    (mapcar (lambda (line) (parse-integer line :start 5 :junk-allowed t))
+                            (remove-if-not (lambda (line)
+                                             (and (eql 0 (search "LINE " line)) (search (make-string 65 :initial-element #\m) line)))
+                                           (screen-lines path)))))
              (let ((before (window-pixels (first shots))) (lines (screen-lines (second shots))) (after (numbered (third shots))))
                (is (> (length (remove-duplicates before)) 2) "The window does not show")
                (is (equal before (window-pixels (second shots))) "The console drew over the window")
@@ -2551,7 +2573,7 @@ still work after that."
                           (subseq lines 3 12))
                    "Beside the window: ~{~A~%~}" (subseq lines 0 14))
                (is (> (length after) 40) "~S" after)
-               (is (equal after (loop for n from (first after) to 159 collect n)) "Lines missing where the window was: ~S" after)
+               (is (equal after (integer-range (first after) 160)) "Lines missing where the window was: ~S" after)
                (let ((back (numbered (fourth shots))))
                  (is (and back (< (first back) (first after))) "Page Up: ~S after ~S" back after)))))
       (mapc (lambda (path) (ignore-errors (delete-file path))) (cons data shots)))))
@@ -2941,27 +2963,26 @@ signature dropped (its name table must have IDs 1 to 6, or GDI refuses it) and a
 TrueType file whose kerning pairs GDI reports (D161)."
   (let* ((data (read-octets-file (first (inconsolata-files))))
          (count (tt-u16* data 4))
-         (tables (loop for k below count
-                       for at = (+ 12 (* 16 k))
-                       collect (list (map 'string #'code-char (subseq data at (+ at 4)))
-                                     (tt-u32* data (+ at 8)) (tt-u32* data (+ at 12))))))
+         (tables (mapcar (lambda (k)
+                           (let ((at (+ 12 (* 16 k))))
+                             (list (map 'string #'code-char (subseq data at (+ at 4)))
+                                   (tt-u32* data (+ at 8)) (tt-u32* data (+ at 12)))))
+                         (integer-range 0 count))))
     (flet ((table (tag) (let ((e (assoc tag tables :test #'string=))) (subseq data (second e) (+ (second e) (third e)))))
            (glyph (code)
              ;; format 4 of the Windows Unicode subtable
              (let* ((cmap (second (assoc "cmap" tables :test #'string=)))
-                    (sub (loop for k below (tt-u16* data (+ cmap 2))
-                               for at = (+ cmap 4 (* 8 k))
-                               when (and (= (tt-u16* data at) 3) (= (tt-u16* data (+ at 2)) 1))
-                                 return (+ cmap (tt-u32* data (+ at 4)))))
+                    (sub (let ((at (find-if (lambda (at) (and (= (tt-u16* data at) 3) (= (tt-u16* data (+ at 2)) 1)))
+                                            (integer-range (+ cmap 4) (+ cmap 4 (* 8 (tt-u16* data (+ cmap 2)))) 8))))
+                           (+ cmap (tt-u32* data (+ at 4)))))
                     (pairs (floor (tt-u16* data (+ sub 6)) 2)) (ends (+ sub 14)) (starts (+ ends (* 2 pairs) 2))
                     (deltas (+ starts (* 2 pairs))) (offsets (+ deltas (* 2 pairs))))
-               (loop for k below pairs
-                     when (>= (tt-u16* data (+ ends (* 2 k))) code)
-                       return (let ((range (tt-u16* data (+ offsets (* 2 k)))) (delta (tt-u16* data (+ deltas (* 2 k)))))
-                                (if (zerop range)
-                                    (ldb (byte 16 0) (+ code delta))
-                                    (ldb (byte 16 0) (+ delta (tt-u16* data (+ offsets (* 2 k) range
-                                                                              (* 2 (- code (tt-u16* data (+ starts (* 2 k)))))))))))))))
+               (let ((k (find-if (lambda (k) (>= (tt-u16* data (+ ends (* 2 k))) code)) (integer-range 0 pairs))))
+                 (let ((range (tt-u16* data (+ offsets (* 2 k)))) (delta (tt-u16* data (+ deltas (* 2 k)))))
+                   (if (zerop range)
+                       (ldb (byte 16 0) (+ code delta))
+                       (ldb (byte 16 0) (+ delta (tt-u16* data (+ offsets (* 2 k) range
+                                                                 (* 2 (- code (tt-u16* data (+ starts (* 2 k)))))))))))))))
       (let* ((names '((1 "Inconsolata Kern") (2 "Regular") (3 "InconsolataKern-Regular;1") (4 "Inconsolata Kern Regular")
                       (5 "Version 1.000") (6 "InconsolataKern-Regular")))
              (name (let ((strings (octets-builder)) (records (octets-builder)) (n 0))
@@ -2969,7 +2990,7 @@ TrueType file whose kerning pairs GDI reports (D161)."
                        (dolist (entry names)
                          (destructuring-bind (id text) entry
                            (let ((bytes (if (= platform 3)
-                                            (loop for c across text append (list 0 (char-code c)))
+                                            (mapcan (lambda (c) (list 0 (char-code c))) (coerce text 'list))
                                             (map 'list #'char-code text))))
                              (funcall records :b16 platform) (funcall records :b16 (if (= platform 3) 1 0))
                              (funcall records :b16 (if (= platform 3) #x409 0)) (funcall records :b16 id)
@@ -2989,19 +3010,18 @@ TrueType file whose kerning pairs GDI reports (D161)."
                        (funcall out :b16 (first p)) (funcall out :b16 (second p)) (funcall out :b16 (ldb (byte 16 0) (third p))))
                      (funcall out)))
              (contents (sort (append (list (cons "kern" kern) (cons "name" name))
-                                     (loop for (tag) in tables
-                                           unless (member tag '("name" "DSIG") :test #'string=)
-                                             collect (cons tag (let ((bytes (copy-seq (table tag))))
-                                                                 (when (string= tag "head") (fill bytes 0 :start 8 :end 12))
-                                                                 bytes))))
+                                     (mapcar (lambda (tag)
+                                               (let ((bytes (copy-seq (table tag))))
+                                                 (when (string= tag "head") (fill bytes 0 :start 8 :end 12))
+                                                 (cons tag bytes)))
+                                             (remove-if (lambda (tag) (member tag '("name" "DSIG") :test #'string=)) (mapcar #'first tables))))
                              #'string< :key #'car))
              (n (length contents)) (out (octets-builder)))
         (flet ((checksum (bytes)
-                 (let ((sum 0))
-                   (dotimes (k (ceiling (length bytes) 4) sum)
-                     (setf sum (ldb (byte 32 0) (+ sum (loop for b below 4
-                                                             sum (ash (let ((i (+ (* 4 k) b))) (if (< i (length bytes)) (aref bytes i) 0))
-                                                                      (* 8 (- 3 b))))))))))
+                 (flet ((octet (i) (if (< i (length bytes)) (aref bytes i) 0)))
+                   (fold-left (lambda (sum at)
+                                (ldb (byte 32 0) (+ sum (ash (octet at) 24) (ash (octet (+ at 1)) 16) (ash (octet (+ at 2)) 8) (octet (+ at 3)))))
+                              0 (integer-range 0 (length bytes) 4))))
                (padded (length) (* 4 (ceiling length 4))))
           (let ((shift (floor (log n 2))))
             (funcall out :b32 #x00010000) (funcall out :b16 n) (funcall out :b16 (* 16 (expt 2 shift)))
@@ -3014,9 +3034,8 @@ TrueType file whose kerning pairs GDI reports (D161)."
           (dolist (entry contents)
             (funcall out :bytes (cdr entry)) (funcall out :zeros (- (padded (length (cdr entry))) (length (cdr entry)))))
           (let* ((file (funcall out))
-                 (head (loop for k below n for at = (+ 12 (* 16 k))
-                             when (string= (map 'string #'code-char (subseq file at (+ at 4))) "head")
-                               return (tt-u32* file (+ at 8))))
+                 (head (tt-u32* file (+ 8 (find-if (lambda (at) (string= (map 'string #'code-char (subseq file at (+ at 4))) "head"))
+                                                   (integer-range 12 (+ 12 (* 16 n)) 16)))))
                  (adjust (ldb (byte 32 0) (- #xB1B0AFBA (checksum file)))))
             (dotimes (b 4) (setf (aref file (+ head 8 b)) (ldb (byte 8 (* 8 (- 3 b))) adjust)))
             file))))))

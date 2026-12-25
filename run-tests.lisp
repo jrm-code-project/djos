@@ -36,18 +36,24 @@
   (dolist (dir (list (merge-pathnames "../lap/" root) root))
     (push (truename dir) asdf:*central-registry*)))
 
-(defvar *failed* nil)
-(defparameter *reported-test-paths* nil)
+(defvar *failed* nil
+  "The systems with a failed suite so far.")
+(defparameter *reported-test-paths* nil
+  "Whether the paths of the QEMU tests' files have been reported.")
 
 ;; --accel NAME: the QEMU accelerator of every QEMU suite (whpx, the default on Windows; tcg, the
 ;; default elsewhere; kvm, hvf);
 ;; read once DJOS-KERNEL is loaded, which every QEMU suite loads first
 (defvar *accel* (let ((tail (member "--accel" sb-ext:*posix-argv* :test #'string=)))
-                  (and tail (second tail))))
+                  (and tail (second tail)))
+  "The name after --accel on the command line, or NIL.")
 
-(defun option? (name) (member name sb-ext:*posix-argv* :test #'string=))
+(defun option? (name)
+  "Whether the command line has the option NAME."
+  (member name sb-ext:*posix-argv* :test #'string=))
 
 (defun load-suite-system (system)
+  "Load SYSTEM, a test system, and for djos-clc/test set the QEMU accelerator and report the test paths once."
   (asdf:find-system (subseq system 0 (position #\/ system)))
   (ql:quickload system :silent t)
   (when (and (string= system "djos-clc/test") (not *reported-test-paths*)
@@ -67,8 +73,7 @@ naming it LABEL (else SUITE)."
   (load-suite-system system)
   (let ((start (get-internal-real-time)))
     (unless (if tests
-                (let ((results (reduce #'append (mapcar (lambda (name) (fiveam:run (find-symbol name package))) tests)
-                                       :from-end t)))
+                (let ((results (apply #'append (mapcar (lambda (name) (fiveam:run (find-symbol name package))) tests))))
                   (fiveam:explain! results)
                   (fiveam:results-status results))
                 (fiveam:run! (find-symbol suite package)))

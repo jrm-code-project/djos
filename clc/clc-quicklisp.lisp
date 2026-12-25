@@ -347,12 +347,12 @@ downloaded on demand)."
   (let* ((directory (merge-pathnames "dist/" (quicklisp-cache-directory)))
          (subscription (host-fetch "http://beta.quicklisp.org/dist/quicklisp.txt"
                                    (merge-pathnames "subscription.txt" directory)))
-         (distinfo (with-open-file (in subscription)
-                     (loop for line = (read-line in nil) while line
-                           for colon = (position #\: line)
-                           when colon
-                             collect (cons (string-trim " " (subseq line 0 colon))
-                                           (string-trim '(#\Space #\Return) (subseq line (1+ colon)))))))
+         (distinfo (mapcan (lambda (line)
+                             (let ((colon (position #\: line)))
+                               (when colon
+                                 (list (cons (string-trim " " (subseq line 0 colon))
+                                             (string-trim '(#\Space #\Return) (subseq line (1+ colon))))))))
+                           (uiop:read-file-lines subscription)))
          (version (cdr (assoc "version" distinfo :test #'string=)))
          (cache (merge-pathnames (format nil "~A/" version) directory)))
     (flet ((url (key) (cdr (assoc key distinfo :test #'string=)))
@@ -466,7 +466,7 @@ the serial transcript; changes to DISK persist across boots."
                          ;; how many, the latest write date, and how many are native (the bundle magic)
                          (let ((files (directory "/data/cache/**/*.fasl")))
                            (format t "~&FASLS ~D ~D ~D~%" (length files)
-                                   (reduce #'max files :key #'file-write-date :initial-value 0)
+                                   (fold-left #'max 0 (mapcar #'file-write-date files))
                                    (count-if (lambda (file)
                                                (with-open-file (s file :element-type '(unsigned-byte 8))
                                                  (let ((head (make-array 4 :element-type '(unsigned-byte 8))))

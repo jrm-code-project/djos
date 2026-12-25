@@ -16,9 +16,11 @@
 
 (in-package "DJOS-GC-SIM")
 
-(define-condition sim-out-of-memory (error) ())
+(define-condition sim-out-of-memory (error) ()
+  (:documentation "Signaled when a collection leaves no room for a cons."))
 
 (defstruct (sim-heap (:conc-name sim-heap/) (:predicate sim-heap?) (:constructor %make-sim-heap))
+  "A simulated heap of two semispaces in MEMORY; conses are allocated at FREE in the one at FROM-BASE."
   (memory nil :read-only t)
   (semispace-bytes 0 :read-only t)
   (roots nil :read-only t)
@@ -27,6 +29,7 @@
   (collection-count 0))
 
 (defun make-sim-heap (&key (semispace-bytes 4096) (root-count 8))
+  "An empty heap of two semispaces of SEMISPACE-BYTES each, with ROOT-COUNT roots holding NIL."
   (let ((heap (%make-sim-heap
                :memory (make-array (* 2 semispace-bytes) :element-type '(unsigned-byte 8))
                :semispace-bytes semispace-bytes
@@ -35,47 +38,70 @@
           (sim-heap/free heap) +arena-base+)
     heap))
 
-(defun sim-collection-count (heap) (sim-heap/collection-count heap))
+(defun sim-collection-count (heap)
+  "How many collections HEAP has had."
+  (sim-heap/collection-count heap))
 
-(defun sim-root (heap index) (aref (sim-heap/roots heap) index))
+(defun sim-root (heap index)
+  "The descriptor in HEAP's root number INDEX."
+  (aref (sim-heap/roots heap) index))
 
 (defun sim-set-root (heap index descriptor)
+  "Put DESCRIPTOR in HEAP's root number INDEX."
   (setf (aref (sim-heap/roots heap) index) descriptor))
 
 (defun word (heap address)
+  "The 64-bit word at ADDRESS of HEAP."
   (let ((offset (- address +arena-base+))
         (memory (sim-heap/memory heap)))
     (let ((sum 0))
       (dotimes (i 8 sum) (incf sum (ash (aref memory (+ offset i)) (* 8 i)))))))
 
 (defun set-word! (heap address value)
+  "Store the 64-bit word VALUE at ADDRESS of HEAP."
   (let ((offset (- address +arena-base+))
         (memory (sim-heap/memory heap)))
     (dotimes (i 8)
       (setf (aref memory (+ offset i)) (ldb (byte 8 (* 8 i)) value)))))
 
 (defun in-arena? (heap address)
+  "Whether ADDRESS lies in one of HEAP's semispaces."
   (<= +arena-base+ address (+ +arena-base+ (* 2 (sim-heap/semispace-bytes heap)) -1)))
 
 (defun cons-descriptor? (heap descriptor)
+  "Whether DESCRIPTOR points to a cons in HEAP."
   (and (= (logand descriptor +lowtag-mask+) +list-lowtag+)
        (in-arena? heap descriptor)))
 
-(defun car-address (descriptor) (- descriptor +list-lowtag+))
-(defun cdr-address (descriptor) (+ 8 (- descriptor +list-lowtag+)))
+(defun car-address (descriptor)
+  "The address of the car of the cons DESCRIPTOR."
+  (- descriptor +list-lowtag+))
 
-(defun sim-car (heap descriptor) (word heap (car-address descriptor)))
-(defun sim-cdr (heap descriptor) (word heap (cdr-address descriptor)))
+(defun cdr-address (descriptor)
+  "The address of the cdr of the cons DESCRIPTOR."
+  (+ 8 (- descriptor +list-lowtag+)))
+
+(defun sim-car (heap descriptor)
+  "The car of the cons DESCRIPTOR in HEAP."
+  (word heap (car-address descriptor)))
+
+(defun sim-cdr (heap descriptor)
+  "The cdr of the cons DESCRIPTOR in HEAP."
+  (word heap (cdr-address descriptor)))
 
 (defun from-limit (heap)
+  "The end of the semispace HEAP allocates in."
   (+ (sim-heap/from-base heap) (sim-heap/semispace-bytes heap)))
 
 (defun to-base (heap)
+  "The start of the semispace HEAP does not allocate in."
   (if (= (sim-heap/from-base heap) +arena-base+)
       (+ +arena-base+ (sim-heap/semispace-bytes heap))
       +arena-base+))
 
-(defun sim-used-bytes (heap) (- (sim-heap/free heap) (sim-heap/from-base heap)))
+(defun sim-used-bytes (heap)
+  "The bytes of conses allocated in HEAP since the last collection or kept by it."
+  (- (sim-heap/free heap) (sim-heap/from-base heap)))
 
 (defun sim-allocate-cons (heap car cdr)
   "Bump-allocate a cons; signals SIM-OUT-OF-MEMORY when the semispace is full (the caller
@@ -90,10 +116,16 @@ decides when to collect, as the target's allocation trap would)."
 
 ;;; The mutator-visible stores of the simulator keep no card table: with a single generation
 ;;; the barrier has nothing to record (GC.md 4, M4 step 2 adds it).
-(defun sim-rplaca (heap descriptor value) (set-word! heap (car-address descriptor) value))
-(defun sim-rplacd (heap descriptor value) (set-word! heap (cdr-address descriptor) value))
+(defun sim-rplaca (heap descriptor value)
+  "Replace the car of the cons DESCRIPTOR in HEAP by VALUE."
+  (set-word! heap (car-address descriptor) value))
+
+(defun sim-rplacd (heap descriptor value)
+  "Replace the cdr of the cons DESCRIPTOR in HEAP by VALUE."
+  (set-word! heap (cdr-address descriptor) value))
 
 (defun forwarded? (heap descriptor)
+  "Whether the cons DESCRIPTOR in HEAP has been moved: its car is a forwarding marker."
   (= (word heap (car-address descriptor)) (widetag :forwarding-marker)))
 
 (defun evacuate (heap descriptor to-free)
@@ -133,6 +165,7 @@ roots.  Returns the number of bytes surviving."
     (- free start)))
 
 (defun valid-slot? (heap descriptor)
+  "Whether DESCRIPTOR may stand in a live slot of HEAP: a fixnum, NIL, T, or an allocated cons."
   (or (evenp descriptor)                          ; fixnum
       (= descriptor +nil-descriptor+)
       (= descriptor +t-descriptor+)

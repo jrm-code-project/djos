@@ -42,13 +42,21 @@ search standing on it goes on, and is its own NEWER."
   (weakness nil :read-only t)
   newest)
 
-(defun hash-table-count (object) (hash-table/count object))
+(defun hash-table-count (object)
+  "The number of entries in the hash table OBJECT."
+  (hash-table/count object))
 
-(defun hash-table-rehash-size (object) (hash-table/rehash-size object))
+(defun hash-table-rehash-size (object)
+  "The rehash size the hash table OBJECT was made with."
+  (hash-table/rehash-size object))
 
-(defun hash-table-rehash-threshold (object) (hash-table/rehash-threshold object))
+(defun hash-table-rehash-threshold (object)
+  "The rehash threshold the hash table OBJECT was made with."
+  (hash-table/rehash-threshold object))
 
-(defun hash-table-test (object) (hash-table/test object))
+(defun hash-table-test (object)
+  "The test of the hash table OBJECT."
+  (hash-table/test object))
 
 (defun make-hash-table (&key (test 'eql) (size 16) (rehash-size 1.5) (rehash-threshold 1.0) weakness synchronized)
   "Allocate an empty EQ, EQL, EQUAL or EQUALP table with at least SIZE buckets. Every table is synchronized, so SYNCHRONIZED changes nothing."

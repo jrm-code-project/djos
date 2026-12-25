@@ -4,7 +4,8 @@
 
 (in-package "DJOS-KERNEL")
 
-(defparameter *exception-vectors* 32)
+(defparameter *exception-vectors* 32
+  "How many interrupt vectors, from 0, are the CPU's exceptions.")
 
 (defparameter *ist-vectors* '(8 14)
   "Exceptions taken on the interrupt stack (IST 1): a double fault, and a page fault, which may
@@ -123,6 +124,7 @@ boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the
     (lidt (@ (+ :r9 80)))))
 
 (defun isr-label (vector)
+  "The label of the entry of interrupt VECTOR."
   (intern (format nil "ISR-~D" vector) "KEYWORD"))
 
 (defun exception-stubs ()

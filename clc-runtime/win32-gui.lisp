@@ -58,19 +58,33 @@ threads of a program, and what else they share, CLASSES, PROCEDURES and POINT, i
   (procedures '()))
 
 (defun w-gui/focus (gui) "GUI's input state's W-INPUT/FOCUS." (w-input/focus (w-gui/shared gui)))
-(defun (setf w-gui/focus) (value gui) (setf (w-input/focus (w-gui/shared gui)) value))
+(defun (setf w-gui/focus) (value gui)
+  "Make VALUE the window with the focus for GUI's thread and those attached to it."
+  (setf (w-input/focus (w-gui/shared gui)) value))
 (defun w-gui/active (gui) "GUI's input state's W-INPUT/ACTIVE." (w-input/active (w-gui/shared gui)))
-(defun (setf w-gui/active) (value gui) (setf (w-input/active (w-gui/shared gui)) value))
+(defun (setf w-gui/active) (value gui)
+  "Make VALUE the active window for GUI's thread and those attached to it."
+  (setf (w-input/active (w-gui/shared gui)) value))
 (defun w-gui/heard (gui) "GUI's input state's W-INPUT/HEARD." (w-input/heard (w-gui/shared gui)))
-(defun (setf w-gui/heard) (value gui) (setf (w-input/heard (w-gui/shared gui)) value))
+(defun (setf w-gui/heard) (value gui)
+  "Set the HEARD of the input GUI's thread shares."
+  (setf (w-input/heard (w-gui/shared gui)) value))
 (defun w-gui/held (gui) "GUI's input state's W-INPUT/HELD." (w-input/held (w-gui/shared gui)))
-(defun (setf w-gui/held) (value gui) (setf (w-input/held (w-gui/shared gui)) value))
+(defun (setf w-gui/held) (value gui)
+  "Set the HELD of the input GUI's thread shares."
+  (setf (w-input/held (w-gui/shared gui)) value))
 (defun w-gui/capture (gui) "GUI's input state's W-INPUT/CAPTURE." (w-input/capture (w-gui/shared gui)))
-(defun (setf w-gui/capture) (value gui) (setf (w-input/capture (w-gui/shared gui)) value))
+(defun (setf w-gui/capture) (value gui)
+  "Make VALUE the window that has the mouse for GUI's thread and those attached to it."
+  (setf (w-input/capture (w-gui/shared gui)) value))
 (defun w-gui/keys (gui) "GUI's input state's W-INPUT/KEYS." (w-input/keys (w-gui/shared gui)))
-(defun (setf w-gui/keys) (value gui) (setf (w-input/keys (w-gui/shared gui)) value))
+(defun (setf w-gui/keys) (value gui)
+  "Make VALUE the keys that are down for GUI's thread and those attached to it."
+  (setf (w-input/keys (w-gui/shared gui)) value))
 (defun w-gui/buttons (gui) "GUI's input state's W-INPUT/BUTTONS." (w-input/buttons (w-gui/shared gui)))
-(defun (setf w-gui/buttons) (value gui) (setf (w-input/buttons (w-gui/shared gui)) value))
+(defun (setf w-gui/buttons) (value gui)
+  "Make VALUE the mouse buttons that are down for GUI's thread and those attached to it."
+  (setf (w-input/buttons (w-gui/shared gui)) value))
 
 (defstruct (w-request (:conc-name w-request/) (:constructor make-w-request (function)) (:copier nil))
   "Something one program asks of another's Lisp thread (D164): FUNCTION, called there with no arguments, as a
@@ -287,7 +301,7 @@ call made now; without, NIL at once, the call queued even for the running thread
 (defun w-put-rect (address rect)
   "Write RECT's four coordinates as consecutive 32-bit fields at ADDRESS in program memory."
   (let ((b (make-array 16 :element-type '(unsigned-byte 8))))
-    (loop for v in rect for i from 0 by 4 do (put-u32 b i (ldb (byte 32 0) v)))
+    (for-each-from 0 4 rect (lambda (i v) (put-u32 b i (ldb (byte 32 0) v))))
     (w-write address b)))
 
 (defun w-tick ()
@@ -441,18 +455,29 @@ the controls it or they are inside (D160)."
 (defun w-siblings-above (window)
   "The visible windows above WINDOW with its parent (top-level ones, for a top-level window)."
   (let ((parent (w-window/parent window)))
-    (loop for w in *w-windows* until (eq w window)
-          when (and (eq (w-window/parent w) parent) (w-window/visible w)) collect w)))
+    (remove-if-not (lambda (w) (and (eq (w-window/parent w) parent) (w-window/visible w)))
+                   (ldiff *w-windows* (member window *w-windows* :test #'eq)))))
+
+(defun w-clipping-siblings (window)
+  "The rectangles WS_CLIPSIBLINGS takes from WINDOW: the siblings above it and above each ancestor, for those that
+have the style."
+  (mapcan (lambda (w)
+            (if (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
+                (mapcar #'w-window-rect (w-siblings-above w))
+                '()))
+          (cons window (w-ancestors window))))
 
 (defun w-exclusions (window)
   "The screen rectangles WINDOW's client area must not draw on (D158): its visible children under
 WS_CLIPCHILDREN, the siblings above it or above an ancestor with WS_CLIPSIBLINGS.  Other top-level windows have
 surfaces of their own."
   (append (and (logtest (w-window/style window) #x2000000)
-               (loop for child in (w-children window) when (w-window/visible child) collect (w-window-rect child)))
-          (loop for w in (cons window (w-ancestors window))
-                when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
-                  append (mapcar #'w-window-rect (w-siblings-above w)))))
+               (mapcan (lambda (child)
+                         (if (w-window/visible child)
+                             (list (w-window-rect child))
+                             '()))
+                       (w-children window)))
+          (w-clipping-siblings window)))
 
 (defun w-pieces-without (rect cuts)
   "RECT without the rectangles CUTS, as a list of rectangles."
@@ -466,9 +491,7 @@ without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
   (let ((parent (w-window/parent window)))
     (if parent
         (w-pieces-without (w-container-limit (w-intersection (w-window-rect window) (w-clip-rect parent)) window)
-                          (loop for w in (cons window (w-ancestors window))
-                                when (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
-                                  append (mapcar #'w-window-rect (w-siblings-above w))))
+                          (w-clipping-siblings window))
         (list (w-window-rect window)))))
 
 (defun w-region-intersect (left right)
@@ -868,10 +891,12 @@ keep its pixels and have the rest painted."
 (defun w-attached (gui)
   "GUI and those attached to it, directly or by others."
   (let next ((found (list gui)))
-    (let ((more (loop for (a . b) in *w-attachments*
-                      when (and (member a found) (not (member b found))) collect b
-                      when (and (member b found) (not (member a found))) collect a)))
-      (if more (next (cons (first more) found)) found))))
+    (let ((pair (find-if (lambda (pair) (not (eq (null (member (car pair) found)) (null (member (cdr pair) found)))))
+                         *w-attachments*)))
+      (if pair
+          (destructuring-bind (a . b) pair
+            (next (cons (if (member a found) b a) found)))
+          found))))
 
 (defvar *w-fronts* 0 "How often a thread came to the foreground.")
 
@@ -904,8 +929,9 @@ NIL for a switching key.")
 enabled ones if any is; or NIL."
   (let* ((windows (and main (w-program-windows main))) (enabled (or (remove-if-not #'w-window/enabled windows) windows)))
     (and enabled
-         (reduce (lambda (a b) (if (> (w-input/front (w-gui/shared b)) (w-input/front (w-gui/shared a))) b a))
-                 (mapcar #'w-window/gui enabled)))))
+         (destructuring-bind (gui . others) (mapcar #'w-window/gui enabled)
+           (fold-left (lambda (a b) (if (> (w-input/front (w-gui/shared b)) (w-input/front (w-gui/shared a))) b a))
+                      gui others)))))
 
 (defun w-give-keyboard (main &optional gui)
   "The keyboard goes to the program whose main W-GUI is MAIN, or with NIL to the console.  The programs that lost and got it
@@ -970,8 +996,11 @@ the focus and the capture when a window of theirs has them."
 
 (defun w-detach-all (gui)
   "Undo every attachment of GUI, whose thread ends."
-  (loop for pair = (find-if (lambda (pair) (or (eq (car pair) gui) (eq (cdr pair) gui))) *w-attachments*)
-        while pair do (w-detach (car pair) (cdr pair))))
+  (let next ()
+    (let ((pair (find-if (lambda (pair) (or (eq (car pair) gui) (eq (cdr pair) gui))) *w-attachments*)))
+      (when pair
+        (w-detach (car pair) (cdr pair))
+        (next)))))
 
 (defun w-gui-process-ended (w)
   "Called when a program has ended, by its Lisp threads and by whoever waits for it: its windows go."
@@ -995,14 +1024,19 @@ the focus and the capture when a window of theirs has them."
         (setq gone (remove-if-not (lambda (window)
                                     (do ((w window (w-window/parent w))) ((null w) nil) (when (funcall test w) (return t))))
                                   *w-windows*)
-              showed (loop for window in gone
-                           when (and (w-shown? window) (not (member (w-window/parent window) gone)))
-                             collect (cons window (w-frame-pieces window)))
+              showed (mapcan (lambda (window)
+                               (if (and (w-shown? window) (not (member (w-window/parent window) gone)))
+                                   (list (cons window (w-frame-pieces window)))
+                                   '()))
+                             gone)
               *w-windows* (remove-if (lambda (window) (member window gone)) *w-windows*))
         (dolist (window *w-windows*) (when (member (w-window/owner window) gone) (setf (w-window/owner window) nil)))))
     (when gone
       (when *w-window-gone* (dolist (window gone) (funcall *w-window-gone* window nil)))
-      (loop for (window . pieces) in showed do (w-disappeared window pieces)))))
+      (mapc (lambda (entry)
+              (destructuring-bind (window . pieces) entry
+                (w-disappeared window pieces)))
+            showed))))
 
 ;;; ---- drawing surfaces
 
@@ -1234,7 +1268,8 @@ NIL when there is none."
                    (language-entry (dir)
                      ;; US English, then neutral, then any English, then the first
                      (let* ((count (+ (u16 image (+ dir 12)) (u16 image (+ dir 14))))
-                            (ids (loop for i below count collect (little-endian-u32 image (+ dir 16 (* 8 i))))))
+                            (ids (map-range 0 count
+                                   (lambda (i) (little-endian-u32 image (+ dir 16 (* 8 i)))))))
                        (find-entry dir (or (find 1033 ids) (find 0 ids)
                                            (find-if (lambda (id) (= (logand id #x3FF) 9)) ids)
                                            (first ids))))))
@@ -1293,15 +1328,14 @@ NIL when there is none."
   "The items of the MENU template at AT: a list of W-MENU-ITEM."
   (let ((pos (+ at 4 (u16 image (+ at 2)))))
     (labels ((items ()
-               (let ((result '()))
-                 (loop
-                   (let ((flags (u16 image pos)) (id 0))
-                     (incf pos 2)
-                     (unless (logtest flags #x10) (setq id (u16 image pos)) (incf pos 2))
-                     (multiple-value-bind (text next) (w-image-wstring image pos)
-                       (setq pos next)
-                       (push (make-w-menu-item text id flags (if (logtest flags #x10) (items) '())) result))
-                     (when (logtest flags #x80) (return (nreverse result))))))))
+               (let next ((result '()))
+                 (let ((flags (u16 image pos)) (id 0))
+                   (incf pos 2)
+                   (unless (logtest flags #x10) (setq id (u16 image pos)) (incf pos 2))
+                   (multiple-value-bind (text end) (w-image-wstring image pos)
+                     (setq pos end)
+                     (let ((result (cons (make-w-menu-item text id flags (if (logtest flags #x10) (items) '())) result)))
+                       (if (logtest flags #x80) (reverse result) (next result))))))))
       (items))))
 
 (defun w-load-menu (module name)
@@ -1450,7 +1484,10 @@ characters); the characters copied."
                  (length s)))
         (t (let* ((octets (w-units-octets text)) (n (length octets)) (end (if size (min n (1- size)) n)))
              (when (< end n)
-               (loop while (and (plusp end) (= (logand (aref octets end) #xC0) #x80)) do (decf end)))
+               (let next ()
+                 (when (and (plusp end) (= (logand (aref octets end) #xC0) #x80))
+                   (decf end)
+                   (next))))
              (w-put-cstring buffer (subseq octets 0 end))
              end))))
 
@@ -1895,19 +1932,28 @@ region, which W-INVALIDATE makes anew, and a timer's the time it was due.  Call 
                               m)))
                     (w-gui/posted gui))
             (and (w-gui/quit gui) (list (cons #x108 :quit)))
-            (loop for w in *w-windows*                                   ; QS_PAINT
-                  when (and (eq (w-window/gui w) gui) (w-window/invalid w) (w-shown? w))
-                    collect (cons #x20 (w-window/invalid w)))
-            (loop for timer in (w-gui/timers gui)                        ; QS_TIMER
-                  when (>= now (fifth timer)) collect (cons #x10 (fifth timer))))))
+            (mapcan (lambda (w)
+                      (if (and (eq (w-window/gui w) gui) (w-window/invalid w) (w-shown? w))
+                          (list (cons #x20 (w-window/invalid w)))
+                          '()))
+                    *w-windows*)
+            (mapcan (lambda (timer)
+                      (if (>= now (fifth timer))
+                          (list (cons #x10 (fifth timer)))
+                          '()))
+                    (w-gui/timers gui)))))
 
 (defun w-look (gui &optional (mask -1))
   "The thread looks at its queue: what waits there now, of the kinds in MASK, is no longer new to
 MsgWaitForMultipleObjects and GetQueueStatus.  Another thread's request stays new until it is served.  Call it
 holding GUI's lock, before taking a message, so that one that comes later is new."
   (setf (w-gui/seen gui)
-        (loop for (bits . item) in (w-queued gui)
-              when (and (/= bits #x40) (or (logtest bits mask) (member item (w-gui/seen gui)))) collect item)))
+        (mapcan (lambda (entry)
+                  (destructuring-bind (bits . item) entry
+                    (if (and (/= bits #x40) (or (logtest bits mask) (member item (w-gui/seen gui))))
+                        (list item)
+                        '())))
+                (w-queued gui))))
 
 (defun w-queue-bits (gui &optional look)
   "The QS_ bits of everything that waits for GUI's thread, and of what is new since it last looked.  With LOOK, a mask,
@@ -1915,9 +1961,11 @@ it looks at those kinds now (W-LOOK), in one step, so that no message in between
   (call-with-mutex (w-gui/lock gui)
     (lambda ()
       (let ((all 0) (new 0))
-        (loop for (bits . item) in (w-queued gui)
-              do (setq all (logior all bits))
-                 (unless (member item (w-gui/seen gui)) (setq new (logior new bits))))
+        (mapc (lambda (entry)
+                (destructuring-bind (bits . item) entry
+                  (setq all (logior all bits))
+                  (unless (member item (w-gui/seen gui)) (setq new (logior new bits)))))
+              (w-queued gui))
         (when look (w-look gui look))
         (values all new)))))
 
@@ -1935,11 +1983,11 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
            (when (and kept (member kept (w-gui/posted gui) :test #'eq))
              (setf (w-gui/posted gui) (remove kept (w-gui/posted gui) :count 1 :test #'eq))
              kept))
-         (loop while (w-gui/input gui)
-               do (let ((input (w-gui/input gui)))
-                    (setf (w-gui/input gui) (rest input))
-                    (let ((m (w-message-for-input gui (first input))))
-                      (when m (return m)))))
+         (let next ()
+           (let ((input (w-gui/input gui)))
+             (when input
+               (setf (w-gui/input gui) (rest input))
+               (or (w-message-for-input gui (first input)) (next)))))
          (and (w-gui/posted gui) (let ((items (w-gui/posted gui)))
                                    (setf (w-gui/posted gui) (cdr items))
                                    (car items)))
@@ -1978,17 +2026,19 @@ one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character nar
 as on Windows: a program hears that it has the keyboard before its first key (D200)."
   ;; GetMessageW (msg, window, first, last): waits for a message
   (let ((gui (current-w-gui)) (process *w-process*) (address (%w-arg 0)))
-    (loop
+    (let next ()
       (w-serve-requests gui)                                              ; D164: other programs' sent messages
       (let ((m (w-next-message gui)))
-        (when m
-          (w-write-message gui address m wide?)
-          (return (if (= (second m) #x12) 0 1))))
-      (when (or (process/exit-code process) (process/signal process)
-                (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
-        (return 0))
-      (unless (w-serve-requests gui)
-        (w-unlocked (lambda () (sleep 1/100)))))))
+        (cond (m
+               (w-write-message gui address m wide?)
+               (if (= (second m) #x12) 0 1))
+              ((or (process/exit-code process) (process/signal process)
+                   (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
+               0)
+              (t
+               (unless (w-serve-requests gui)
+                 (w-unlocked (lambda () (sleep 1/100))))
+               (next)))))))
 
 (defun w-translate-key (gui handle message vk)
   "TranslateMessage's work for the MESSAGE of the key VK to the window or control HANDLE of GUI's thread: when a key went
@@ -2101,7 +2151,7 @@ rectangle."
             (w-painted window)
             (incf (w-gui/paints (w-window/gui window)))
             (put-u64 b 0 dc)
-            (loop for v in rect for i from 12 by 4 do (put-u32 b i (ldb (byte 32 0) v)))
+            (for-each-from 12 4 rect (lambda (i v) (put-u32 b i (ldb (byte 32 0) v))))
             (w-write (%w-arg 1) b)
             dc)))))
 
@@ -2569,35 +2619,41 @@ among them and the console."
 
 (defun win32-windows ()
   "The visible top-level windows, topmost first: (handle title (x y width height) client-rectangle)."
-  (loop for w in *w-windows* when (and (w-window/visible w) (null (w-window/parent w)))
-        collect (list (w-window/handle w) (w-window/title w)
-                      (list (w-window/x w) (w-window/y w) (w-window/width w) (w-window/height w))
-                      (w-client-rect w))))
+  (mapcan (lambda (w)
+            (if (and (w-window/visible w) (null (w-window/parent w)))
+                (list (list (w-window/handle w) (w-window/title w)
+                            (list (w-window/x w) (w-window/y w) (w-window/width w) (w-window/height w))
+                            (w-client-rect w)))
+                '()))
+          *w-windows*))
 
 (defun win32-child-windows (handle)
   "The visible child windows of the window HANDLE, topmost first: (handle id (x y width height) client-rectangle),
 on the screen."
   (let ((window (lookup-w-window handle)))
     (and window
-         (loop for w in (w-children window) when (w-window/visible w)
-               collect (list (w-window/handle w) (or (cdr (assoc -12 (w-window/longs w))) 0)
-                             (list (w-window/x w) (w-window/y w) (w-window/width w) (w-window/height w))
-                             (w-client-rect w))))))
+         (mapcan (lambda (w)
+                   (if (w-window/visible w)
+                       (list (list (w-window/handle w) (or (cdr (assoc -12 (w-window/longs w))) 0)
+                                   (list (w-window/x w) (w-window/y w) (w-window/width w) (w-window/height w))
+                                   (w-client-rect w)))
+                       '()))
+                 (w-children window)))))
 
 (defun win32-wait-idle (process &key (timeout 30))
   "Waits until PROCESS waits for input with nothing to do, or has ended; true unless TIMEOUT seconds
 passed first.  Of its threads those with windows count, or all when none has, but not one that never looked for input
 while another did."
   (let ((end (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
-    (loop
+    (let next ()
       (let* ((all (and (process/win32 process) (win32/guis (process/win32 process))))
              (guis (or (remove-if-not (lambda (gui) (find gui *w-windows* :key #'w-window/gui)) all) all)))
-        (when (or (process/exit-code process) (process/signal process)
-                  (and (some (lambda (gui) (eq (w-gui/idle gui) t)) guis)
-                       (every (lambda (gui) (and (w-gui/idle gui) (null (w-gui/input gui)))) guis)))
-          (return t)))
-      (when (> (get-internal-real-time) end) (return nil))
-      (sleep 1/50))))
+        (cond ((or (process/exit-code process) (process/signal process)
+                   (and (some (lambda (gui) (eq (w-gui/idle gui) t)) guis)
+                        (every (lambda (gui) (and (w-gui/idle gui) (null (w-gui/input gui)))) guis)))
+               t)
+              ((> (get-internal-real-time) end) nil)
+              (t (sleep 1/50) (next)))))))
 
 (import '(win32-mouse win32-click win32-key win32-windows win32-child-windows win32-wait-idle win32-registry-set win32-registry-value)
         "COMMON-LISP-USER")

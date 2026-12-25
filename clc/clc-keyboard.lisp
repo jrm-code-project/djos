@@ -31,12 +31,15 @@ forms skipped)."
   (find-symbol (string-upcase name) "DJOS-KEYBOARD"))
 
 (defun kb-call (name &rest arguments)
+  "Call the keyboard function NAME, a string, with ARGUMENTS."
   (apply (kb name) arguments))
 
 (defun kb-state (ks accessor)
+  "The value of the keyboard state KS that the function ACCESSOR, a string, reads."
   (funcall (kb accessor) ks))
 
 (defun kb-make-state (&key (layout 0) remap-caps)
+  "A new keyboard state with the layout number LAYOUT, Caps Lock acting as Ctrl if REMAP-CAPS."
   (let ((ks (kb-call "make-keystate")))
     (setf (djos-keyboard::keystate/layout ks) layout)
     (when remap-caps (setf (djos-keyboard::keystate/remap-caps-as-ctrl? ks) t))
@@ -45,11 +48,11 @@ forms skipped)."
 (defun kb-feed (ks &rest bytes)
   "The key events the set 1 BYTES complete, in order."
   (setf djos-keyboard::*scancode-prefix* 0)
-  (loop for byte in bytes
-        for event = (djos-keyboard::scancode-decode ks byte)
-        when event collect event))
+  (remove nil (mapcar (lambda (byte) (djos-keyboard::scancode-decode ks byte)) bytes)))
 
-(defun kb-code (event) (getf (cdr event) :code))
+(defun kb-code (event)
+  "The character or key of the key EVENT."
+  (getf (cdr event) :code))
 
 (test basic-chorded-event-creation
   (let ((ev (djos-keyboard::make-key-event #\x :ctrl t :meta t)))
@@ -203,27 +206,29 @@ forms skipped)."
   ;; for every layout, every character key, with Shift, Caps Lock and Ctrl: the byte the terminal
   ;; transcoder sends is the byte the pre-D125 SCANCODE-CHAR gave
   (let ((layouts (mapcar #'first djos-constants::*keyboard-layouts*)))
-    (loop for layout in layouts
-          for index from 0
-          do (let ((plain (coerce (djos-constants:keymap-bytes nil layout) 'vector))
-                   (shifted (coerce (djos-constants:keymap-bytes t layout) 'vector)))
-               (loop for code from 2 below #x3A
-                     for key-id = (djos-keyboard::set1-key-id code nil)
-                     when (and key-id (not (zerop (aref plain code)))
-                               (not (member code '(#x0E #x0F #x1C #x1D #x2A #x36 #x38))))
-                       do (dolist (shift '(nil t))
-                            (dolist (caps '(nil t))
-                              (dolist (ctrl (if (<= 97 (logior (aref plain code) 32) 122) '(nil t) '(nil)))
-                                (let* ((c (aref (if shift shifted plain) code))
-                                       (letter (<= 97 (logior c 32) 122))
-                                       (c (if (and caps letter) (logxor c 32) c))
-                                       (expected (if (and ctrl letter) (logand c 31) c))
-                                       (ks (kb-make-state :layout index)))
-                                  (when shift (djos-keyboard::process-key-transition ks :lshift t))
-                                  (when caps (djos-keyboard::process-key-transition ks :caps-lock t))
-                                  (when ctrl (djos-keyboard::process-key-transition ks :rctrl t))
-                                  (let ((event (djos-keyboard::process-key-transition ks key-id t)))
-                                    (is (equal (list expected)
-                                               (djos-keyboard::key-event->vt100-bytes event))
-                                        "~S layout, key ~X shift ~S caps ~S ctrl ~S: ~S"
-                                        layout code shift caps ctrl event)))))))))))
+    (mapc
+     (lambda (layout index)
+       (let ((plain (coerce (djos-constants:keymap-bytes nil layout) 'vector))
+             (shifted (coerce (djos-constants:keymap-bytes t layout) 'vector)))
+         (dolist (code (integer-range 2 #x3A))
+           (let ((key-id (djos-keyboard::set1-key-id code nil)))
+             (when (and key-id (not (zerop (aref plain code)))
+                        (not (member code '(#x0E #x0F #x1C #x1D #x2A #x36 #x38))))
+               (dolist (shift '(nil t))
+                 (dolist (caps '(nil t))
+                   (dolist (ctrl (if (<= 97 (logior (aref plain code) 32) 122) '(nil t) '(nil)))
+                     (let* ((c (aref (if shift shifted plain) code))
+                            (letter (<= 97 (logior c 32) 122))
+                            (c (if (and caps letter) (logxor c 32) c))
+                            (expected (if (and ctrl letter) (logand c 31) c))
+                            (ks (kb-make-state :layout index)))
+                       (when shift (djos-keyboard::process-key-transition ks :lshift t))
+                       (when caps (djos-keyboard::process-key-transition ks :caps-lock t))
+                       (when ctrl (djos-keyboard::process-key-transition ks :rctrl t))
+                       (let ((event (djos-keyboard::process-key-transition ks key-id t)))
+                         (is (equal (list expected)
+                                    (djos-keyboard::key-event->vt100-bytes event))
+                             "~S layout, key ~X shift ~S caps ~S ctrl ~S: ~S"
+                             layout code shift caps ctrl event)))))))))))
+     layouts
+     (integer-range 0 (length layouts)))))

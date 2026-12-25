@@ -4,6 +4,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- LOOP and REDUCE leave the source (2026-12-25). The runtime, the compiler,
+  the disk builders and the test harness use higher-order functions, named
+  LET and FOLD-LEFT instead; `lists.lisp` has the helpers `for-each-in-range`,
+  `map-range`, `for-each-from` and `map-from`. LOOP stays in its own
+  implementation, the corpora and the tests that are about it, and DO and
+  DOTIMES stay in low-level code. A debugger frame is a read-only structure
+  (`frame/name`, `frame/rbp`, `frame/return-address`), slots that nothing sets
+  are read-only, and over 200 definitions have gained docstrings. The
+  kernel image and every unit of the previous runtime, built by the compiler
+  before and after, are the same bytes. The full suite with `--selfhost` found
+  two mistakes of the conversion, `w-thread-gui` returning a process entry for
+  a thread and a host helper called in the `nt-edu` program; with both mended
+  their tests pass.
 - The debugger shows the program, not the system (D208, 2026-12-25). New
   CLC-QEMU test `debugger-commands` types every command, by name, alias or
   prefix, and its misuse, in two sessions: 87 checks. The nine tests that use the

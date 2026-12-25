@@ -421,12 +421,12 @@ as a line of text.  Else NIL."
   (print-registers stepper frame))
 
 (defun step-frames (stepper frame)
-  "The stepped calls, innermost first, as the debugger's frames: (name rbp . pc)."
+  "The stepped calls, innermost first, as the debugger's frames."
   (let ((names (stepper/names stepper)))
     (mapcar (lambda (entry)
               (destructuring-bind (stub . pc) entry
                 (let ((code (code-extent (1- pc))))
-                  (list* (or (cdr (assoc code names)) (code-name (1- pc)) '??) (%stack-word stub) pc))))
+                  (make-frame (or (cdr (assoc code names)) (code-name (1- pc)) '??) (%stack-word stub) pc))))
             (remove-if (lambda (entry) (>= (car entry) (stepper/base stepper))) (backtrace-frames frame)))))
 
 (defun print-step-variables (frame code rip)
@@ -434,8 +434,8 @@ as a line of text.  Else NIL."
   (if (< rip (stepped-code/body code))
       (write-line "     The function has no frame yet.")
       (let ((*debugger-locations* (make-hash-table)))
-        ;; the debugger looks one byte before the address of a frame, which is a return address
-        (debugger-print-bindings (list* nil (%stack-word frame) (1+ rip))))))
+        ;; FRAME-PC looks one byte before a return address
+        (debugger-print-bindings (make-frame nil (%stack-word frame) (1+ rip))))))
 
 (defun step-help ()
   "Print the stepper's commands."
@@ -571,17 +571,17 @@ being stepped at the moment.  False if the address is nowhere in the stack's fra
 
 (defun frame-function (frame)
   "The function whose call FRAME is.  Only for a frame that satisfies FRAME-EXIT?."
-  (%stack-object (- (second frame) 8)))
+  (%stack-object (- (frame/rbp frame) 8)))
 
 (defun frame-sourced? (stepper frame)
   "Whether the function FRAME is a call of records its expressions."
-  (let ((code (stepped-code-at stepper (1- (cddr frame)))))
+  (let ((code (stepped-code-at stepper (frame-pc frame))))
     (and code (stepped-code/sourced? code))))
 
 (defun user-frame? (frame)
   "Whether FRAME is a call of a compiled global function of the user's, not the system's."
-  (let ((name (first frame)))
-    (and (symbolp name) (not (eq name :toplevel)) (code-extent (1- (cddr frame)))
+  (let ((name (frame/name frame)))
+    (and (symbolp name) (not (eq name :toplevel)) (code-extent (frame-pc frame))
          (not (member (symbol-package name) (list (find-package "DJOS-SYSTEM") (find-package "COMMON-LISP")))))))
 
 (defun frame-to-step (frames chosen?)
@@ -604,9 +604,9 @@ one that ends when the outermost function that records its source returns, or TA
   (or *stepper*
       (let* ((old (thread/stepper (current-thread))) (stepper (make-stepper 0 nil))
              (last (or (find-if (lambda (frame) (frame-sourced? stepper frame)) frames :from-end t) target))
-             (return-address (%stack-word (+ (second last) 8))))
+             (return-address (%stack-word (+ (frame/rbp last) 8))))
         (multiple-value-bind (entry end) (code-extent (1- return-address))
-          (setf (stepper/base stepper) (%stack-word (second last))
+          (setf (stepper/base stepper) (%stack-word (frame/rbp last))
                 (stepper/driver stepper) (if entry (cons entry (- end entry)) (cons return-address 16))
                 (stepper/names stepper) (and old (stepper/names old))
                 (stepper/prompted? stepper) t
@@ -615,7 +615,7 @@ one that ends when the outermost function that records its source returns, or TA
 (defun step-ready (stepper frame again?)
   "Prepare STEPPER and the thread's fields for going on in FRAME, or for calling its function AGAIN.
 Return the function's STEPPED-CODE."
-  (let ((code (stepped-code-at stepper (1- (cddr frame)))))
+  (let ((code (stepped-code-at stepper (frame-pc frame))))
     (setf (stepper/started? stepper) (not again?)
           (stepper/again? stepper) again?
           (stepper/dispatches stepper) '() (stepper/method stepper) nil
@@ -632,13 +632,13 @@ Return the function's STEPPED-CODE."
 (defun step-on-return (stepper frame)
   "Have STEPPER go on when the call FRAME is in returns.  The kernel replaces that call's return address
 at the next instruction boundary."
-  (let ((callee (find-if (lambda (entry) (and (= (cdr entry) (cddr frame)) (= (%stack-word (car entry)) (second frame))))
+  (let ((callee (find-if (lambda (entry) (and (= (cdr entry) (frame/return-address frame)) (= (%stack-word (car entry)) (frame/rbp frame))))
                          (backtrace-frames (%frame-pointer))))
         (code (stepper/code stepper)))
     (when callee
-      (setf (stepper/record stepper) (and code (expression-at code (1- (cddr frame))))
-            (stepper/rbp stepper) (second frame)
-            (stepper/pending stepper) (cons (+ (car callee) 8) (second frame)))
+      (setf (stepper/record stepper) (and code (expression-at code (frame-pc frame)))
+            (stepper/rbp stepper) (frame/rbp frame)
+            (stepper/pending stepper) (cons (+ (car callee) 8) (frame/rbp frame)))
       (%lap () nil (pushfq) (or :qword (@ :rsp) #x100) (popfq))
       (do () ((null (stepper/pending stepper))))
       t)))
@@ -651,7 +651,7 @@ expression, or by instructions if it records none.  Returns only if that is not 
            (format t "~&This error has no CONTINUE restart to step from. :step n takes restart n and steps; :step :restart runs the frame again.~%"))
           ((null frame)
            (format t "~&Interpreted code cannot be stepped from the middle. :step :restart starts again; a restart's number alone goes on without stepping.~%"))
-          ((null (code-extent (1- (cddr frame)))) (format t "~&This code cannot be stepped.~%"))
+          ((null (code-extent (frame-pc frame))) (format t "~&This code cannot be stepped.~%"))
           ;; ask for the restart's values first: the user may abort that
           (t (step-into-restart frames frame restart (restart-arguments restart))))))
 
@@ -663,7 +663,7 @@ expression, or by instructions if it records none.  Returns only if that is not 
         (unless (stepped-code/sourced? code)
           (setf (stepper/plain stepper) code)
           (format t "~&; ~A does not record its source: stepping by instructions.~%" (stepped-code/name code)))
-        (cond ((and *interrupted-frame* (> (second frame) *interrupted-frame*))
+        (cond ((and *interrupted-frame* (> (frame/rbp frame) *interrupted-frame*))
                ;; interrupted there or in something it called: at the interrupted instruction
                (let ((flags (+ *interrupted-frame* +interrupt-frame-flags+)))
                  (%mem-set-word flags (logior (%stack-word flags) #x100)))
@@ -688,7 +688,7 @@ frame cannot be left, or after FORM."
                (step-ready stepper frame t)
                (setf (stepper/target stepper) (%function-entry (frame-function frame)))
                ;; no call returns to the stepper: :CLC-STEP-LANDING starts it when the unwinding gets there
-               (set-step-field :step-frame (second frame))
+               (set-step-field :step-frame (frame/rbp frame))
                (set-step-field :step-return 1)
                (debugger-frame-exit frame t nil))))))
 

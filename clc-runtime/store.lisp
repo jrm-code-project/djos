@@ -786,7 +786,8 @@ checkpoint's :ACTIVE bank (0 or 1), :EXPANDED and :STORED byte counts, or :ACTIV
     (block-write disk #.djos-constants:+sls-resume-sector+ (lfs-octets 512))
     (block-flush disk)))
 
-(defvar *checkpoint-lock* (make-mutex :name "system checkpoint"))
+(defvar *checkpoint-lock* (make-mutex :name "system checkpoint")
+  "Held while a checkpoint of the system is written.")
 
 (defun checkpoint-system ()
   "Run cooperative save hooks before requesting a VM snapshot or committing dirty pages.

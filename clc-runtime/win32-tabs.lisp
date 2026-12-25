@@ -35,31 +35,33 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
        (fill-rectangle canvas x y width height face)
        (fill-rectangle canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) face)
        (w-draw-bevel canvas x (+ y +w-tab-height+ -1) width (- height +w-tab-height+ -1) t)
-       (loop for rect in rects for k from 0
-             do (destructuring-bind (x1 y1 x2 y2) rect
-                  (let* ((on? (= k selection)) (item (aref (w-tabs/items tabs) k))
-                         (image (gethash item (w-tabs/images tabs) -1))
-                         (left (+ x x1 (if on? -2 0))) (top (+ y y1 (if on? -2 0)))
-                         (right (+ x x2 (if on? 2 0))) (bottom (+ y y2 (if on? 1 0)))
-                         (text-x (+ left 8)))
-                    (fill-rectangle canvas left top (- right left) (- bottom top) face)
-                    (fill-rectangle canvas left top (- right left) 1 (w-color 255 255 255))
-                    (fill-rectangle canvas left top 1 (- bottom top) (w-color 255 255 255))
-                    (fill-rectangle canvas (1- right) top 1 (- bottom top) (w-color 64 64 64))
-                    (unless owner?
-                      (when (and (>= image 0) (/= (w-tabs/image-list tabs) 0))
-                        (w-image-list-paint canvas (w-tabs/image-list tabs) image (+ left 6) (+ top 3))
-                        (setq text-x (+ left 6 (w-tabs/image-width tabs) 4)))
-                      (w-draw-label canvas text-x (+ top 3) (- right 2) (car item) nil ink face))
-                    (when (and on? focus?)
-                      (w-draw-box canvas (+ left 4) (+ top 3) (- right left 8) 16 (w-color 128 128 128))))))))
+       (for-each-from 0 1 rects
+         (lambda (k rect)
+           (destructuring-bind (x1 y1 x2 y2) rect
+             (let* ((on? (= k selection)) (item (aref (w-tabs/items tabs) k))
+                    (image (gethash item (w-tabs/images tabs) -1))
+                    (left (+ x x1 (if on? -2 0))) (top (+ y y1 (if on? -2 0)))
+                    (right (+ x x2 (if on? 2 0))) (bottom (+ y y2 (if on? 1 0)))
+                    (text-x (+ left 8)))
+               (fill-rectangle canvas left top (- right left) (- bottom top) face)
+               (fill-rectangle canvas left top (- right left) 1 (w-color 255 255 255))
+               (fill-rectangle canvas left top 1 (- bottom top) (w-color 255 255 255))
+               (fill-rectangle canvas (1- right) top 1 (- bottom top) (w-color 64 64 64))
+               (unless owner?
+                 (when (and (>= image 0) (/= (w-tabs/image-list tabs) 0))
+                   (w-image-list-paint canvas (w-tabs/image-list tabs) image (+ left 6) (+ top 3))
+                   (setq text-x (+ left 6 (w-tabs/image-width tabs) 4)))
+                 (w-draw-label canvas text-x (+ top 3) (- right 2) (car item) nil ink face))
+               (when (and on? focus?)
+                 (w-draw-box canvas (+ left 4) (+ top 3) (- right left 8) 16 (w-color 128 128 128)))))))))
     (when owner?
-      (loop for rect in rects for k from 0
-            do (destructuring-bind (x1 y1 x2 y2) rect
-                 (let ((on? (= k selection)))
-                   (w-draw-item control 101 k (if on? 1 0)
-                                (list (+ x1 (if on? -2 0) 3) (+ y1 (if on? -2 0) 2) (- (+ x2 (if on? 2 0)) 3) (+ y2 (if on? 1 0)))
-                                (cdr (aref (w-tabs/items tabs) k)))))))))
+      (for-each-from 0 1 rects
+        (lambda (k rect)
+          (destructuring-bind (x1 y1 x2 y2) rect
+            (let ((on? (= k selection)))
+              (w-draw-item control 101 k (if on? 1 0)
+                           (list (+ x1 (if on? -2 0) 3) (+ y1 (if on? -2 0) 2) (- (+ x2 (if on? 2 0)) 3) (+ y2 (if on? 1 0)))
+                           (cdr (aref (w-tabs/items tabs) k))))))))))
 
 (defun w-tabs-choose (control k)
   "Select tab K of CONTROL as the user does: TCN_SELCHANGING (a true answer keeps the old one), then TCN_SELCHANGE."

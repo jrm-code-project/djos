@@ -192,7 +192,8 @@ color (BS_NULL: the null pen); PS_USERSTYLE's COUNT lengths on and off at DASHES
         (w-new-handle (make-w-pen style (if (logtest style #x10000) (max 1 width) 1) (ldb (byte 24 0) (little-endian-u32 b 4))
                                   (and (= (logand style 15) 7) (plusp count)
                                        (let ((d (w-read dashes (* 4 count))))
-                                         (loop for k below count collect (max 1 (little-endian-u32 d (* 4 k)))))))))))
+                                         (map-range 0 count
+                                           (lambda (k) (max 1 (little-endian-u32 d (* 4 k))))))))))))
 
 (define-win32 w-create-pen-indirect ("gdi32.dll" "CreatePenIndirect") (logpen)
   "A pen from a LOGPEN: style, width (a POINT's x), COLORREF."
@@ -258,13 +259,15 @@ rectangles."
       (when on? (push (first points) current))
       (mapc (lambda (a b)
               (let ((length (w-path-length a b)) (done 0))
-                (loop while (> (- length done) left)
-                      do (let ((point (at a b (if (zerop length) 0 (/ (+ done left) length)))))
-                           (incf done left)
-                           (if on?
-                               (progn (push point current) (push (reverse current) pieces) (setq current '()))
-                               (setq current (list point)))
-                           (setq on? (not on?) k (mod (1+ k) (length dashes)) left (nth k dashes))))
+                (let next ()
+                  (when (> (- length done) left)
+                    (let ((point (at a b (if (zerop length) 0 (/ (+ done left) length)))))
+                      (incf done left)
+                      (if on?
+                          (progn (push point current) (push (reverse current) pieces) (setq current '()))
+                          (setq current (list point)))
+                      (setq on? (not on?) k (mod (1+ k) (length dashes)) left (nth k dashes)))
+                    (next)))
                 (decf left (- length done))
                 (when on? (push b current))))
             points (rest points))
@@ -292,13 +295,16 @@ wide as the pen, its joins and, at an open path's ends, its caps."
                                        (d (cons (* half (/ (- (car b) (car a)) length)) (* half (/ (- (cdr b) (cdr a)) length)))))
                                   (values (if (= k 0) (plus a d -1) a) (if (= k (- count 2)) (plus b d) b)))
                                 (values a b)))))
-               (loop for (a b) on path for k from 0 while b
-                     do (multiple-value-bind (from to) (funcall ends k a b)
-                          (let ((n (normal a b)))
-                            (w-fill-polygon paint pixel (list (plus from n) (plus to n) (plus to n -1) (plus from n -1))))))
+               (mapc (lambda (k a b)
+                       (multiple-value-bind (from to) (funcall ends k a b)
+                         (let ((n (normal a b)))
+                           (w-fill-polygon paint pixel (list (plus from n) (plus to n) (plus to n -1) (plus from n -1))))))
+                     (map-range 0 (1- count) #'identity)
+                     path
+                     (rest path))
                ;; joins at the inner points, and where a closed path meets itself
                (let ((joins (if closed? (cons (cons (car (last path 2)) (cons (first path) (second path))) '()) '())))
-                 (loop for (a v b) on path while b do (push (cons a (cons v b)) joins))
+                 (mapc (lambda (a v b) (push (cons a (cons v b)) joins)) path (rest path) (rest (rest path)))
                  (dolist (join joins)
                    (destructuring-bind (a v . b) join
                      (let ((n1 (normal a v)) (n2 (normal v b)))
@@ -394,7 +400,8 @@ cosmetic pen's dash gaps in GAP's pixel (NIL: untouched)."
 (defun w-fill-polygon (paint pixel points)
   "Fill the polygon through POINTS with PAINT in PIXEL, by the alternate rule, at pixel centers."
   (when (and pixel (cddr points))
-    (let* ((ys (mapcar #'cdr points)) (top (floor (reduce #'min ys))) (bottom (ceiling (reduce #'max ys)))
+    (let* ((ys (mapcar #'cdr points)) (top (floor (fold-left #'min (first ys) (rest ys))))
+           (bottom (ceiling (fold-left #'max (first ys) (rest ys))))
            (edges (mapcar #'cons points (append (rest points) (list (first points))))))
       (do ((y top (1+ y))) ((>= y bottom))
         (let next ((xs (w-crossings edges (+ y 1/2))))
@@ -495,11 +502,12 @@ two rays are one.  A list of (x . y), about two pixels apart."
          (two-pi (* 2 pi))
          (sweep (let ((d (mod (if clockwise? (- start end) (- end start)) two-pi))) (if (< d 1e-9) two-pi d)))
          (steps (max 4 (ceiling (* sweep (max a b)) 2))))
-    (loop for k from 0 to steps
-          collect (let* ((phi (+ start (* (if clockwise? -1 1) sweep (/ k steps))))
-                         (c (cos phi)) (s (sin phi))
-                         (r (/ (* a b) (sqrt (+ (expt (* b c) 2) (expt (* a s) 2))))))
-                    (cons (+ cx (* r c)) (- cy (* r s)))))))
+    (map-range 0 (1+ steps)
+      (lambda (k)
+        (let* ((phi (+ start (* (if clockwise? -1 1) sweep (/ k steps))))
+               (c (cos phi)) (s (sin phi))
+               (r (/ (* a b) (sqrt (+ (expt (* b c) 2) (expt (* a s) 2))))))
+          (cons (+ cx (* r c)) (- cy (* r s))))))))
 
 (defun w-arc-call (dc left top right bottom xs ys xe ye kind)
   "Draw the arc of DC's ellipse in LEFT TOP RIGHT BOTTOM from the ray through XS, YS to the one through XE, YE in
@@ -632,8 +640,10 @@ outlined with its pen."
   "The bounding box of RECTS, or (0 0 0 0)."
   (let ((rects (w-clean-rects rects)))
     (if rects
-        (list (reduce #'min rects :key #'first) (reduce #'min rects :key #'second)
-              (reduce #'max rects :key #'third) (reduce #'max rects :key #'fourth))
+        (fold-left (lambda (box rect)
+                     (destructuring-bind (x1 y1 x2 y2) box
+                       (list (min x1 (first rect)) (min y1 (second rect)) (max x2 (third rect)) (max y2 (fourth rect)))))
+                   (first rects) (rest rects))
         (list 0 0 0 0))))
 
 (define-win32 w-create-rect-rgn ("gdi32.dll" "CreateRectRgn") ((left :int) (top :int) (right :int) (bottom :int))

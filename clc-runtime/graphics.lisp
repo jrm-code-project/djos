@@ -404,12 +404,13 @@ back buffer untouched: the arrow, or the cursor image the canvas has (D161; its 
         (w (min (canvas/width canvas) (framebuffer/width fb))) (h (min (canvas/height canvas) (framebuffer/height fb)))
         (image (canvas/cursor-image canvas)))
     (cond ((null image)
-           (loop for line in +cursor-arrow+ for py from y
-                 when (< -1 py h)
-                   do (dotimes (i (length line))
-                        (let ((px (+ x i)) (c (char line i)))
-                          (when (and (< -1 px w) (char/= c #\Space))
-                            (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white)))))))
+           (for-each-from y 1 +cursor-arrow+
+             (lambda (py line)
+               (when (< -1 py h)
+                 (dotimes (i (length line))
+                   (let ((px (+ x i)) (c (char line i)))
+                     (when (and (< -1 px w) (char/= c #\Space))
+                       (%mem-set32 (+ memory (* py pitch) (* 4 px)) (if (char= c #\X) black white)))))))))
           ((eq image :none))
           (t (draw-overlay canvas fb image x y)))))
 

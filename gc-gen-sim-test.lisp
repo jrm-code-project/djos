@@ -10,25 +10,31 @@
 (def-suite gc-gen-sim :description "Generational collector simulation (STRATEGY.md M4 steps 2-3)")
 (in-suite gc-gen-sim)
 
-(defun fixnum-of (n) (* 2 n))
+(defun fixnum-of (n)
+  "The descriptor of the fixnum N."
+  (* 2 n))
 
 (defun read-list (heap descriptor)
+  "The integers in the simulated list DESCRIPTOR of HEAP."
   (let next ((numbers '()) (descriptor descriptor))
     (if (= descriptor +nil-descriptor+)
         (nreverse numbers)
         (next (cons (/ (gen-car heap descriptor) 2) numbers) (gen-cdr heap descriptor)))))
 
 (defun push-number! (heap root n)
+  "Push the fixnum N onto the list in HEAP's root number ROOT, collecting when there is no room."
   (gen-with-gc! heap
                 (lambda ()
                   (gen-set-root! heap root
                                  (gen-allocate-cons! heap (fixnum-of n) (gen-root heap root))))))
 
 (defun make-vector-root! (heap root n)
+  "Put a new vector of N elements, all NIL, in HEAP's root number ROOT."
   (gen-with-gc! heap (lambda () (gen-set-root! heap root (gen-allocate-vector! heap n))))
   (dotimes (i n) (gen-svset! heap (gen-root heap root) i +nil-descriptor+)))
 
 (defun read-string (heap descriptor)
+  "The simulated string DESCRIPTOR of HEAP as a Lisp string."
   (let ((string (make-string (gen-string-length heap descriptor))))
     (dotimes (i (length string) string)
       (setf (char string i) (code-char (gen-schar heap descriptor i))))))

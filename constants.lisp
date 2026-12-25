@@ -130,13 +130,16 @@
     :simple-array-signed-byte-64 :simple-array-single-float
     :simple-array-double-float :simple-base-string :simple-character-string
     :simple-bit-vector :complex-array :complex-vector :complex-base-string
-    :complex-character-string :weak-pointer :layout))
+    :complex-character-string :weak-pointer :layout)
+  "The kinds of header and immediate words, in the order of their widetags.")
 
 (defparameter widetags
   (let ((i -1))
-    (mapcar (lambda (name) (cons name (+ 1 (* 4 (incf i))))) *widetag-names*)))
+    (mapcar (lambda (name) (cons name (+ 1 (* 4 (incf i))))) *widetag-names*))
+  "An alist from each kind of *WIDETAG-NAMES* to its widetag: 1, 5, 9 and so on.")
 
 (defun widetag (name)
+  "The widetag of the kind NAME, a keyword of *WIDETAG-NAMES*; an error for another."
   (or (cdr (assoc name widetags))
       (error "Unknown widetag ~S" name)))
 
@@ -274,6 +277,7 @@ registers in between.")
 
 ;;; Tagging helpers shared by the compiler, the runtime and the tests.
 (defun tag-of (descriptor)
+  "The lowtag of DESCRIPTOR."
   (ldb (byte +lowtag-bits+ 0) descriptor))
 
 (defun pointer-descriptor? (descriptor)
@@ -281,6 +285,7 @@ registers in between.")
   (= (ldb (byte 2 0) descriptor) #b11))
 
 (defun fixnum-descriptor (n)
+  "The descriptor of the fixnum N as an unsigned 64-bit word; an error when N needs more than 63 bits."
   (unless (<= (- (expt 2 62)) n (1- (expt 2 62)))
     (error "~D is not a 63-bit fixnum" n))
   (ldb (byte 64 0) (ash n +fixnum-tag-bits+)))
@@ -288,9 +293,12 @@ registers in between.")
 ;;; GC.md 4.2: one byte per arena card; R12 is biased so the barrier is
 ;;; `shr tmp, 9; mov byte [r12+tmp], 0`.
 (defun card-index (address)
+  "The number of the card that holds ADDRESS, counted from address 0."
   (ash address (- +card-shift+)))
 
 (defun biased-card-table-base (card-table-address &optional (arena-base +arena-base+))
+  "What R12 holds for a card table at CARD-TABLE-ADDRESS: adding an arena address's card index gives its
+card."
   (- card-table-address (card-index arena-base)))
 
 ;;; ---- Layouts the kernel, the compilers and the runtime share
@@ -302,6 +310,8 @@ registers in between.")
 ;;; code holds the same immediates it would with the numbers written out.
 
 (defun field-offset (table field what)
+  "The offset of FIELD in the layout TABLE, a plist; an error naming the table as WHAT when it has no such
+field."
   (or (getf table field) (error "No ~A field ~S." what field)))
 
 (defparameter *static-fields*
@@ -414,6 +424,7 @@ registers in between.")
 held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)
+  "The offset of FIELD in the console block."
   (field-offset *console-fields* field "console"))
 
 (defparameter *keyboard-layouts*
@@ -521,6 +532,7 @@ per layout."
   "Byte offsets of the interrupt state block's fields.")
 
 (defun interrupt-offset (field)
+  "The offset of FIELD in the interrupt state block."
   (field-offset *interrupt-fields* field "interrupt"))
 
 (defparameter *boot-phases*
@@ -584,6 +596,7 @@ alias in the entry area.  D90: :PCID-ON 1 when CR4.PCIDE is on, :PCID-SLOTS 8 sl
 :PCID-NEXT the slot taken last.  D190: :KLOCK-WAITING 1 while this CPU waits for the kernel lock.")
 
 (defun cpu-offset (field)
+  "The offset of FIELD in a CPU's block."
   (field-offset *cpu-fields* field "per-CPU"))
 
 (defconstant +cpu-block-bytes+ #x9000
@@ -630,6 +643,7 @@ instruction; :STEP-RIP is where a stopped thread resumes, and :STEP-SKIP says th
 there has not run yet; :STEP-CALLED is 1 if a call led to where the thread stops.")
 
 (defun thread-offset (field)
+  "The offset of FIELD in a thread's block."
   (field-offset *thread-fields* field "thread"))
 
 (defconstant +values-offset+ #x7800
@@ -673,6 +687,7 @@ sets it (processes.lisp %FRAME-WORD).")
 below it the user frame), which no collection scans.")
 
 (defun frame-offset (field)
+  "The offset of FIELD in the frame the system call entry saves."
   (field-offset *frame-fields* field "frame"))
 
 ;;; What a ring-3 thread's entry to the runtime's system-call function (static root :SYSCALL) has

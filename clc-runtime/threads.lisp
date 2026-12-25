@@ -72,7 +72,8 @@ THREAD ran in the boot that saved this image."
 
 (defvar *current-thread* (current-thread)
   "The initial thread globally, dynamically bound by each Lisp worker.")
-(defvar *main-thread* *current-thread*)
+(defvar *main-thread* *current-thread*
+  "The thread the system started with.")
 (defvar *amb-failure* nil
   "The current search's next alternative, or NIL when exhausted.")
 
@@ -292,7 +293,8 @@ returns its arguments as the values of this call, restoring dynamic bindings."
 (define-condition amb-exhausted (error) ()
   (:report (lambda (condition stream)
              (declare (ignore condition))
-             (write-string "No more AMB choices." stream))))
+             (write-string "No more AMB choices." stream)))
+  (:documentation "Signaled when every choice of an AMB has failed."))
 
 (defmacro with-amb (&body body)
   "Search BODY independently, discarding untried choices on exit."
@@ -680,10 +682,14 @@ an already published result when a continuation re-enters the computation."
           (error "A future cannot touch itself."))
         (call-with-mutex mutex (lambda () (%resolve-future future)) (and skip-busy 0)))))
 
-(defvar *future-lock* (make-mutex :name "Future dispatch"))
-(defvar *future-workers* nil)
-(defvar *future-incoming* nil)
-(defvar *future-pending* nil)
+(defvar *future-lock* (make-mutex :name "Future dispatch")
+  "Held while the workers' list and the queue of jobs change.")
+(defvar *future-workers* nil
+  "The threads that compute futures.")
+(defvar *future-incoming* nil
+  "The jobs queued since a worker last took the queue over, the newest first.")
+(defvar *future-pending* nil
+  "The jobs the next workers take, the oldest first.")
 
 (defun next-future ()
   "Take the oldest job or retire atomically with respect to submissions."

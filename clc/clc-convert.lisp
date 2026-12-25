@@ -575,7 +575,7 @@ compiler has seen it could differ between the host and the target."
 itself works, or NIL."
   (when (and (> (length args) 2) (member op *left-associative*))
     (let ((nodes (convert-arguments args env)))
-      (reduce (lambda (a b) (make-prim-node op (list a b))) nodes))))
+      (fold-left (lambda (a b) (make-prim-node op (list a b))) (first nodes) (rest nodes)))))
 
 (defun aref-node (op args env)
   "A call of OP, AREF or its setter, with one or two subscripts as a primitive (D177, D181), or

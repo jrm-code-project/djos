@@ -32,7 +32,8 @@
 
 (in-package "DJOS-GC-GEN-SIM")
 
-(define-condition gen-out-of-memory (error) ())
+(define-condition gen-out-of-memory (error) ()
+  (:documentation "Signaled when a collection cannot make the room an allocation needs."))
 
 (define-condition gen-allocation-failed (error)
   ((large? :initarg :large? :reader get-large?))
@@ -41,6 +42,8 @@
 (defstruct (region (:conc-name region/) (:predicate region?) (:constructor make-region (base size trigger
                                               &aux (cons-free base)
                                                 (vec-free (+ base (floor size 2))))))
+  "A generation's memory: conses from BASE up, vectors and strings from its middle up, to TRIGGER bytes in
+either half before a collection."
   (base 0 :read-only t)
   (size 0 :read-only t)
   (trigger 0 :read-only t)
@@ -48,6 +51,7 @@
   (vec-free 0))
 
 (defstruct (gen-heap (:conc-name gen-heap/) (:predicate gen-heap?) (:constructor %make-gen-heap))
+  "A simulated heap: its memory, card table, first-object table, regions, roots and collection counts."
   (memory nil :read-only t)
   (cards nil :read-only t)
   (first-objects nil :read-only t)
@@ -75,59 +79,121 @@
        :counts (make-array 5 :initial-element 0)
        :roots (make-array root-count :initial-element +nil-descriptor+)))))
 
-(defun region-vec-base (region) (+ (region/base region) (floor (region/size region) 2)))
-(defun region-end (region) (+ (region/base region) (region/size region)))
-(defun region-cons-used (region) (- (region/cons-free region) (region/base region)))
-(defun region-vec-used (region) (- (region/vec-free region) (region-vec-base region)))
-(defun region (heap generation) (svref (gen-heap/regions heap) generation))
+(defun region-vec-base (region)
+  "Where REGION's half for vectors and strings starts."
+  (+ (region/base region) (floor (region/size region) 2)))
+
+(defun region-end (region)
+  "The address after REGION's last byte."
+  (+ (region/base region) (region/size region)))
+
+(defun region-cons-used (region)
+  "The bytes of conses in REGION."
+  (- (region/cons-free region) (region/base region)))
+
+(defun region-vec-used (region)
+  "The bytes of vectors and strings in REGION."
+  (- (region/vec-free region) (region-vec-base region)))
+
+(defun region (heap generation)
+  "HEAP's region number GENERATION."
+  (svref (gen-heap/regions heap) generation))
 
 (defun over-trigger? (region)
+  "Whether either half of REGION holds more than its trigger allows."
   (or (> (region-cons-used region) (region/trigger region))
       (> (region-vec-used region) (region/trigger region))))
 
-(defun gen-total-count (heap) (gen-heap/total-count heap))
-(defun gen-generation-count (heap generation) (svref (gen-heap/counts heap) generation))
+(defun gen-total-count (heap)
+  "How many collections HEAP has had."
+  (gen-heap/total-count heap))
+
+(defun gen-generation-count (heap generation)
+  "How many collections of GENERATION HEAP has had."
+  (svref (gen-heap/counts heap) generation))
+
 (defun gen-generation-bytes (heap generation)
+  "The bytes in use in HEAP's GENERATION."
   (let ((region (region heap generation)))
     (+ (region-cons-used region) (region-vec-used region))))
-(defun gen-root (heap index) (aref (gen-heap/roots heap) index))
-(defun gen-set-root! (heap index descriptor) (setf (aref (gen-heap/roots heap) index) descriptor))
+
+(defun gen-root (heap index)
+  "The descriptor in HEAP's root number INDEX."
+  (aref (gen-heap/roots heap) index))
+
+(defun gen-set-root! (heap index descriptor)
+  "Put DESCRIPTOR in HEAP's root number INDEX."
+  (setf (aref (gen-heap/roots heap) index) descriptor))
 
 ;;; Memory
 
 (defun word (heap address)
+  "The 64-bit word at ADDRESS of HEAP."
   (let ((offset (- address +arena-base+)) (memory (gen-heap/memory heap)))
     (let ((sum 0))
       (dotimes (i 8 sum) (incf sum (ash (aref memory (+ offset i)) (* 8 i)))))))
 
 (defun set-word! (heap address value)
+  "Store the 64-bit word VALUE at ADDRESS of HEAP, without marking its card."
   (let ((offset (- address +arena-base+)) (memory (gen-heap/memory heap)))
     (dotimes (i 8) (setf (aref memory (+ offset i)) (ldb (byte 8 (* 8 i)) value)))))
 
 (defun zero-bytes! (heap address count)
+  "Clear COUNT bytes at ADDRESS of HEAP."
   (fill (gen-heap/memory heap) 0 :start (- address +arena-base+)
                                  :end (+ (- address +arena-base+) count)))
 
 (defun copy-bytes! (heap from to count)
+  "Copy COUNT bytes of HEAP from address FROM to address TO."
   (replace (gen-heap/memory heap) (gen-heap/memory heap)
            :start1 (- to +arena-base+) :start2 (- from +arena-base+)
            :end2 (+ (- from +arena-base+) count)))
 
-(defun tag-of (descriptor) (logand descriptor +lowtag-mask+))
-(defun pointer? (descriptor) (= (logand descriptor 3) 3))
-(defun car-address (descriptor) (- descriptor +list-lowtag+))
-(defun object-address (descriptor) (- descriptor +other-lowtag+))
-(defun gen-car (heap descriptor) (word heap (car-address descriptor)))
-(defun gen-cdr (heap descriptor) (word heap (+ 8 (car-address descriptor))))
+(defun tag-of (descriptor)
+  "The lowtag of DESCRIPTOR."
+  (logand descriptor +lowtag-mask+))
+
+(defun pointer? (descriptor)
+  "Whether DESCRIPTOR points to an object: its two low bits are set."
+  (= (logand descriptor 3) 3))
+
+(defun car-address (descriptor)
+  "The address of the car of the cons DESCRIPTOR."
+  (- descriptor +list-lowtag+))
+
+(defun object-address (descriptor)
+  "The address of the header of the vector or string DESCRIPTOR."
+  (- descriptor +other-lowtag+))
+
+(defun gen-car (heap descriptor)
+  "The car of the cons DESCRIPTOR in HEAP."
+  (word heap (car-address descriptor)))
+
+(defun gen-cdr (heap descriptor)
+  "The cdr of the cons DESCRIPTOR in HEAP."
+  (word heap (+ 8 (car-address descriptor))))
 
 ;;; Cards and the first-object table
 
-(defun card-index (address) (ash (- address +arena-base+) (- +card-shift+)))
-(defun card-state (heap address) (aref (gen-heap/cards heap) (card-index address)))
+(defun card-index (address)
+  "The number of the arena's card that holds ADDRESS."
+  (ash (- address +arena-base+) (- +card-shift+)))
+
+(defun card-state (heap address)
+  "The state of the card of HEAP that holds ADDRESS."
+  (aref (gen-heap/cards heap) (card-index address)))
+
 (defun set-card-state! (heap address state)
+  "Give the card of HEAP that holds ADDRESS the STATE."
   (setf (aref (gen-heap/cards heap) (card-index address)) state))
-(defun mark-card! (heap address) (set-card-state! heap address +card-dirty+))
-(defun gen-dirty-card-count (heap) (count +card-dirty+ (gen-heap/cards heap)))
+
+(defun mark-card! (heap address)
+  "Note a store at ADDRESS of HEAP: its card is dirty."
+  (set-card-state! heap address +card-dirty+))
+
+(defun gen-dirty-card-count (heap)
+  "How many of HEAP's cards are dirty."
+  (count +card-dirty+ (gen-heap/cards heap)))
 
 (defun note-object! (heap address size)
   "Record ADDRESS as the object covering the first byte of every card that starts inside it."
@@ -139,6 +205,7 @@
 ;;; Objects
 
 (defun object-bytes (kind n)
+  "The size of a :VECTOR of N elements or a :STRING of N characters, header and padding included."
   (ecase kind
     (:vector (* 8 (logand (+ n 3) -2)))
     (:string (+ 16 (logand (+ n 16) -16)))))
@@ -150,9 +217,13 @@
         (object-bytes :string n)
         (object-bytes :vector n))))
 
-(defun string-object? (heap address) (= (word heap address) (widetag :simple-base-string)))
+(defun string-object? (heap address)
+  "Whether the object at ADDRESS of HEAP is a string."
+  (= (word heap address) (widetag :simple-base-string)))
 
 (defun allocate-object! (heap kind n)
+  "Allocate an object of KIND and N elements in HEAP's nursery, or in generation 3 when it is larger than half
+the nursery; its descriptor."
   (let* ((size (object-bytes kind n))
          (nursery (region heap 0))
          (large? (> size (floor (region/size nursery) 2)))
@@ -167,10 +238,17 @@
     (when large? (note-object! heap address size))
     (+ address +other-lowtag+)))
 
-(defun gen-allocate-vector! (heap n) (allocate-object! heap :vector n))
-(defun gen-allocate-string! (heap n) (allocate-object! heap :string n))
+(defun gen-allocate-vector! (heap n)
+  "The descriptor of a new vector of N elements in HEAP."
+  (allocate-object! heap :vector n))
+
+(defun gen-allocate-string! (heap n)
+  "The descriptor of a new string of N characters in HEAP."
+  (allocate-object! heap :string n))
 
 (defun gen-allocate-cons! (heap car cdr)
+  "The descriptor of a new cons of CAR and CDR in HEAP's nursery; signals GEN-ALLOCATION-FAILED when it is
+full."
   (let* ((nursery (region heap 0)) (address (region/cons-free nursery)))
     (when (> (+ address 16) (region-vec-base nursery))
       (error 'gen-allocation-failed :large? nil))
@@ -185,6 +263,7 @@
   (mark-card! heap (car-address descriptor)))
 
 (defun gen-rplacd! (heap descriptor value)
+  "Replace the cdr of the cons DESCRIPTOR in HEAP by VALUE, marking its card."
   (set-word! heap (+ 8 (car-address descriptor)) value)
   (mark-card! heap (car-address descriptor)))
 
@@ -192,25 +271,36 @@
   "A store that omits the barrier: for testing that the verifier catches the omission."
   (set-word! heap (car-address descriptor) value))
 
-(defun gen-vector-length (heap descriptor) (ash (word heap (+ (object-address descriptor) 8)) -1))
-(defun gen-string-length (heap descriptor) (gen-vector-length heap descriptor))
+(defun gen-vector-length (heap descriptor)
+  "The length of the vector DESCRIPTOR in HEAP."
+  (ash (word heap (+ (object-address descriptor) 8)) -1))
+
+(defun gen-string-length (heap descriptor)
+  "The length of the string DESCRIPTOR in HEAP."
+  (gen-vector-length heap descriptor))
 
 (defun element-address (heap descriptor index)
+  "The address of element INDEX of the vector DESCRIPTOR in HEAP; an error out of range."
   (unless (< -1 index (gen-vector-length heap descriptor)) (error "Index ~D out of range" index))
   (+ (object-address descriptor) 16 (* 8 index)))
 
-(defun gen-svref (heap descriptor index) (word heap (element-address heap descriptor index)))
+(defun gen-svref (heap descriptor index)
+  "Element INDEX of the vector DESCRIPTOR in HEAP."
+  (word heap (element-address heap descriptor index)))
 
 (defun gen-svset! (heap descriptor index value)
+  "Store VALUE in element INDEX of the vector DESCRIPTOR in HEAP, marking the element's card."
   (let ((address (element-address heap descriptor index)))
     (set-word! heap address value)
     (mark-card! heap address)))
 
 (defun gen-schar (heap descriptor index)
+  "The code of character INDEX of the string DESCRIPTOR in HEAP."
   (unless (< -1 index (gen-string-length heap descriptor)) (error "Index ~D out of range" index))
   (aref (gen-heap/memory heap) (- (+ (object-address descriptor) 16 index) +arena-base+)))
 
 (defun gen-string-set! (heap descriptor index code)
+  "Store the character code CODE at INDEX of the string DESCRIPTOR in HEAP."
   (unless (< -1 index (gen-string-length heap descriptor)) (error "Index ~D out of range" index))
   (setf (aref (gen-heap/memory heap) (- (+ (object-address descriptor) 16 index) +arena-base+))
         (ldb (byte 8 0) code)))
@@ -218,6 +308,7 @@
 ;;; Generations of addresses
 
 (defun region-index-of (heap address)
+  "The generation whose region of HEAP holds ADDRESS, or NIL."
   (dotimes (i 5)
     (let ((region (region heap i)))
       (when (and (<= (region/base region) address) (< address (region-end region)))

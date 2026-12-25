@@ -92,7 +92,7 @@ button went down on an item, (item x y), until a drag begins or the button comes
 lParam, TVIS_ state bits (TVIS_EXPANDED #x20, the state image in bits 12-15), the cChildren it was given (1: a
 button even without children), its children, its images (-1: asked for) and the text the program gave last."
   (handle nil :read-only t)
-  parent text param state children-flag
+  (parent nil :read-only t) text param state children-flag
   (children '())
   (image 0) (selected-image 0) (shown nil))
 
@@ -548,13 +548,13 @@ selected?) each, and its check; a tab control's (selection texts)."
         (:listview (mapcar (lambda (k)
                              (let ((item (w-listview-item control k)))
                                (append (list (cons (w-lvitem-text item 0)
-                                                   (loop for j from 1 below (length (w-listview/columns (w-listview-of control)))
-                                                         collect (w-lvitem-text item j)))
+                                                   (map-range 1 (length (w-listview/columns (w-listview-of control)))
+                                                     (lambda (j) (w-lvitem-text item j))))
                                              (logtest (w-lvitem/state item) 2) (logtest (w-lvitem/state item) 1))
                                        (and (w-listview-checkboxes? control) (list (= (ldb (byte 4 12) (w-lvitem/state item)) 2))))))
                            (if (w-style? control #x1000)
                                (sort (copy-list (w-listview-indices control)) #'<)
-                               (loop for k below (w-listview-count control) collect k))))
+                               (map-range 0 (w-listview-count control) #'identity))))
         (:treeview (mapcar (lambda (item)
                              (append (list (w-tvitem-depth item) (w-tvitem-label item) (w-tvitem-expanded? item)
                                            (eq item (w-tree/selection (w-tree-of control))))
@@ -601,7 +601,8 @@ cell, from the first in sight, in a list view's other views), or of tab K of the
 (define-win32 w-set-keyboard-state ("user32.dll" "SetKeyboardState") (keys)
   "Take the 256 virtual keys' states, bit 7 of each, for this thread and those attached to it."
   (let ((b (w-read keys 256)))
-    (setf (w-gui/keys (current-w-gui)) (loop for vk below 256 when (logbitp 7 (aref b vk)) collect vk)))
+    (setf (w-gui/keys (current-w-gui))
+          (remove-if-not (lambda (vk) (logbitp 7 (aref b vk))) (map-range 0 256 #'identity))))
   1)
 
 (define-win32 w-get-key-state ("user32.dll" "GetKeyState" "GetAsyncKeyState") ((vk :int))

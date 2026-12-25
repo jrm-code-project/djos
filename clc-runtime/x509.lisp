@@ -12,7 +12,8 @@
   (octets nil :read-only t) (tag 0 :read-only t) (start 0 :read-only t) (content 0 :read-only t) (end 0 :read-only t))
 
 (define-condition der-error (error) ((what :initarg :what :reader der-error-what))
-  (:report (lambda (c stream) (format stream "Bad DER: ~A." (der-error-what c)))))
+  (:report (lambda (c stream) (format stream "Bad DER: ~A." (der-error-what c))))
+  (:documentation "Signaled for octets that are not the DER they should be."))
 
 (defun der-at (octets start &optional (limit (length octets)))
   "The DER element of OCTETS at START, which ends by LIMIT."
@@ -79,11 +80,14 @@
   "The octets of the base64 TEXT, whose other characters are skipped."
   (let ((out (make-array (floor (* 3 (length text)) 4) :element-type '(unsigned-byte 8) :fill-pointer 0))
         (bits 0) (count 0))
-    (loop for c across text
-          for v = (cond ((char<= #\A c #\Z) (- (char-code c) 65)) ((char<= #\a c #\z) (- (char-code c) 71))
-                        ((char<= #\0 c #\9) (+ (char-code c) 4)) ((char= c #\+) 62) ((char= c #\/) 63))
-          when v do (setq bits (logior (ash bits 6) v)) (incf count 6)
-                    (when (>= count 8) (decf count 8) (vector-push (ldb (byte 8 count) bits) out) (setq bits (ldb (byte count 0) bits))))
+    (map nil (lambda (c)
+               (let ((v (cond ((char<= #\A c #\Z) (- (char-code c) 65)) ((char<= #\a c #\z) (- (char-code c) 71))
+                              ((char<= #\0 c #\9) (+ (char-code c) 4)) ((char= c #\+) 62) ((char= c #\/) 63))))
+                 (when v
+                   (setq bits (logior (ash bits 6) v))
+                   (incf count 6)
+                   (when (>= count 8) (decf count 8) (vector-push (ldb (byte 8 count) bits) out) (setq bits (ldb (byte count 0) bits))))))
+             text)
     (coerce out '(simple-array (unsigned-byte 8) (*)))))
 
 (defun base64-encode (octets)

@@ -4,28 +4,55 @@
 (in-package "DJOS-SYSTEM")
 
 (define-condition thread-error (error)
-  ((thread :initarg :thread :reader thread-error-thread)))
+  ((thread :initarg :thread :reader thread-error-thread))
+  (:documentation "An error of an operation on a thread."))
 
 (define-condition join-thread-error (thread-error)
   ((problem :initarg :problem :reader join-thread-problem))
   (:report (lambda (c s)
-             (format s "Cannot join ~S: ~S." (thread-error-thread c) (join-thread-problem c)))))
+             (format s "Cannot join ~S: ~S." (thread-error-thread c) (join-thread-problem c))))
+  (:documentation "Signaled when JOIN-THREAD's thread did not return normally or in time."))
 
 (define-condition interrupt-thread-error (thread-error) ()
-  (:report (lambda (c s) (format s "Cannot interrupt ~S." (thread-error-thread c)))))
+  (:report (lambda (c s) (format s "Cannot interrupt ~S." (thread-error-thread c))))
+  (:documentation "Signaled when INTERRUPT-THREAD's thread has ended."))
 
 (define-condition symbol-value-in-thread-error (thread-error cell-error) ()
   (:report (lambda (c s) (format s "No local binding of ~S in ~S."
-                                 (cell-error-name c) (thread-error-thread c)))))
+                                 (cell-error-name c) (thread-error-thread c))))
+  (:documentation "Signaled when the thread has no binding of its own of the symbol."))
 
-(defun join-thread-error-thread (condition) (thread-error-thread condition))
-(defun interrupt-thread-error-thread (condition) (thread-error-thread condition))
-(defun main-thread () *main-thread*)
-(defun main-thread-p (&optional (thread *current-thread*)) (eq thread *main-thread*))
-(defun thread-name (thread) (thread/name thread))
-(defun (setf thread-name) (name thread) (setf (thread/name thread) name))
-(defun thread-os-tid (thread) (thread/id thread))
-(defun thread-alive-p (thread) (thread-alive? thread))
+(defun join-thread-error-thread (condition)
+  "The thread that could not be joined."
+  (thread-error-thread condition))
+
+(defun interrupt-thread-error-thread (condition)
+  "The thread that could not be interrupted."
+  (thread-error-thread condition))
+
+(defun main-thread ()
+  "The thread the system started with."
+  *main-thread*)
+
+(defun main-thread-p (&optional (thread *current-thread*))
+  "Whether THREAD is the thread the system started with."
+  (eq thread *main-thread*))
+
+(defun thread-name (thread)
+  "THREAD's name."
+  (thread/name thread))
+
+(defun (setf thread-name) (name thread)
+  "Name THREAD NAME."
+  (setf (thread/name thread) name))
+
+(defun thread-os-tid (thread)
+  "THREAD's number."
+  (thread/id thread))
+
+(defun thread-alive-p (thread)
+  "Whether THREAD has not ended."
+  (thread-alive? thread))
 
 (defun thread-local-value (symbol thread errorp &optional (value nil write?))
   "Read or replace an existing dynamic binding, never a global cell. The kernel
@@ -58,9 +85,11 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
           (t (values nil nil)))))
 
 (defun symbol-value-in-thread (symbol thread &optional (errorp t))
+  "SYMBOL's value bound in THREAD, and T; without a binding there an error, or two NILs unless ERRORP."
   (thread-local-value symbol thread errorp))
 
 (defun (setf symbol-value-in-thread) (value symbol thread &optional (errorp t))
+  "Make VALUE the value of SYMBOL's binding in THREAD; without a binding there an error if ERRORP."
   (thread-local-value symbol thread errorp value))
 
 (defun list-all-threads ()
@@ -116,11 +145,25 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
   "Ask THREAD to abort in its own context, running unwind cleanups."
   (sb-interrupt-thread thread (lambda () (abort-thread :allow-exit t))))
 
-(defun mutex-name (mutex) (mutex/name mutex))
-(defun (setf mutex-name) (name mutex) (setf (mutex/name mutex) name))
-(defun mutex-owner (mutex) (mutex/owner mutex))
-(defun holding-mutex-p (mutex) (holding-mutex? mutex))
-(defun waitqueue-name (queue) (waitqueue/name queue))
+(defun mutex-name (mutex)
+  "MUTEX's name."
+  (mutex/name mutex))
+
+(defun (setf mutex-name) (name mutex)
+  "Name MUTEX NAME."
+  (setf (mutex/name mutex) name))
+
+(defun mutex-owner (mutex)
+  "The thread that holds MUTEX, or NIL."
+  (mutex/owner mutex))
+
+(defun holding-mutex-p (mutex)
+  "Whether the running thread holds MUTEX."
+  (holding-mutex? mutex))
+
+(defun waitqueue-name (queue)
+  "The name of the condition variable QUEUE."
+  (waitqueue/name queue))
 
 (defun sb-grab-mutex (mutex &key (waitp t) timeout)
   "Acquire MUTEX, optionally limiting the wait in seconds."
@@ -184,12 +227,14 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
   (sb-condition-notify queue most-positive-fixnum))
 
 (defstruct (semaphore (:conc-name semaphore/) (:constructor build-semaphore (name count)) (:copier nil))
+  "A count that threads wait on until it is above zero."
   (name nil :read-only t)
   (count 0)
   (lock (make-mutex) :read-only t)
   (queue (make-waitqueue) :read-only t))
 
 (defstruct (semaphore-notification (:conc-name semaphore-notification/) (:copier nil))
+  "Says whether a wait on a semaphore got it, also when the wait is left early."
   (status nil))
 
 (defun make-semaphore (&key name (count 0))
@@ -197,10 +242,20 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
   (check-type count (integer 0 *))
   (build-semaphore name count))
 
-(defun semaphore-name (semaphore) (semaphore/name semaphore))
-(defun semaphore-count (semaphore) (semaphore/count semaphore))
-(defun semaphore-notification-status (notification) (semaphore-notification/status notification))
+(defun semaphore-name (semaphore)
+  "SEMAPHORE's name."
+  (semaphore/name semaphore))
+
+(defun semaphore-count (semaphore)
+  "SEMAPHORE's count."
+  (semaphore/count semaphore))
+
+(defun semaphore-notification-status (notification)
+  "Whether the wait given NOTIFICATION got its semaphore."
+  (semaphore-notification/status notification))
+
 (defun clear-semaphore-notification (notification)
+  "Make NOTIFICATION fit for another wait."
   (setf (semaphore-notification/status notification) nil))
 
 (defun signal-semaphore (semaphore &optional (n 1))
@@ -263,8 +318,13 @@ lock prevents recycling the block; CMPXCHG avoids overwriting a concurrent unbin
              (t (push (current-thread) (rwlock/readers lock)))))
      t)))
 
-(defun rwlock-rdlock (lock) (acquire-rwlock lock nil))
-(defun rwlock-wrlock (lock) (acquire-rwlock lock t))
+(defun rwlock-rdlock (lock)
+  "Take LOCK for reading, beside other readers."
+  (acquire-rwlock lock nil))
+
+(defun rwlock-wrlock (lock)
+  "Take LOCK for writing, alone."
+  (acquire-rwlock lock t))
 
 (defun rwlock-unlock (lock)
   "Release a read or write hold owned by the calling thread."

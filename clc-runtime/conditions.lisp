@@ -182,7 +182,9 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   (interactive-function nil :read-only t) (test-function nil :read-only t)
   (conditions nil))                     ; the conditions WITH-CONDITION-RESTARTS associates it with
 
-(defun restart-name (restart) (restart/name restart))
+(defun restart-name (restart)
+  "RESTART's name, NIL for an anonymous one."
+  (restart/name restart))
 
 (defun restart-visible? (restart condition)
   "Check RESTART's condition associations and optional test function."

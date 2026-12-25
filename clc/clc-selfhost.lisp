@@ -339,17 +339,19 @@ file's stand-ins, made to be replaced, and two older cases."
   (let ((seen (make-hash-table :test #'equal)) (problems '()))
     (dolist (file *runtime-files* (nreverse problems))
       (with-open-file (in (djos-build-file (format nil "clc-runtime/~A.lisp" file)))
-        (loop for line = (read-line in nil) while line
-              when (and (> (length line) 7) (string= "(defun " line :end2 7))
-                do (let* ((setf? (char= #\( (char line 7)))
-                          (name (subseq line 7 (if setf?
-                                                   (1+ (position #\) line))
-                                                   (position #\Space line :start 7))))
-                          (earlier (gethash name seen)))
-                     (when (and earlier (string/= earlier "boot")
-                                (not (member name '("print-standard-object" "method-lambda-list-parts") :test #'string=)))
-                       (push (list name earlier file) problems))
-                     (setf (gethash name seen) file)))))))
+        (let next ((line (read-line in nil)))
+          (when line
+            (when (and (> (length line) 7) (string= "(defun " line :end2 7))
+              (let* ((setf? (char= #\( (char line 7)))
+                     (name (subseq line 7 (if setf?
+                                              (1+ (position #\) line))
+                                              (position #\Space line :start 7))))
+                     (earlier (gethash name seen)))
+                (when (and earlier (string/= earlier "boot")
+                           (not (member name '("print-standard-object" "method-lambda-list-parts") :test #'string=)))
+                  (push (list name earlier file) problems))
+                (setf (gethash name seen) file)))
+            (next (read-line in nil))))))))
 
 (test runtime-functions-defined-once
   "No runtime file replaces another's function by using its name again (RUNTIME-FUNCTIONS-DEFINED-TWICE)."
@@ -385,9 +387,9 @@ expansion counting as the macro call, and the code is the same as without them."
 
 (test stepper-heap-constants
   "The stepper reads the collector's tables with offsets of its own: they are the kernel's (D196)."
-  (let ((constants (loop for form in (runtime-file-forms "stepper")
-                         when (and (consp form) (string= (symbol-name (first form)) "DEFCONSTANT"))
-                           collect (cons (symbol-name (second form)) (third form)))))
+  (let ((constants (mapcar (lambda (form) (cons (symbol-name (second form)) (third form)))
+                           (remove-if-not (lambda (form) (and (consp form) (string= (symbol-name (first form)) "DEFCONSTANT")))
+                                          (runtime-file-forms "stepper")))))
     (flet ((value (name) (cdr (assoc name constants :test #'string=))))
       (is (= (value "+HEAP-GENERATION-BYTES+")
              (- (djos-kernel::gc-entry 1 0) (djos-kernel::gc-entry 0 0))))

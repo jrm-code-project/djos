@@ -31,10 +31,11 @@
 (defun tt-axes (data fvar)
   "The axes of the fvar table at FVAR of DATA: a list of (tag minimum default maximum), user coordinates."
   (let ((axes (+ fvar (tt-u16 data (+ fvar 4)))) (size (tt-u16 data (+ fvar 10))))
-    (loop for k below (tt-u16 data (+ fvar 8))
-          collect (let ((at (+ axes (* size k))))
-                    (list (map 'string #'code-char (subseq data at (+ at 4)))
-                          (tt-fixed data (+ at 4)) (tt-fixed data (+ at 8)) (tt-fixed data (+ at 12)))))))
+    (map-range 0 (tt-u16 data (+ fvar 8))
+      (lambda (k)
+        (let ((at (+ axes (* size k))))
+          (list (map 'string #'code-char (subseq data at (+ at 4)))
+                (tt-fixed data (+ at 4)) (tt-fixed data (+ at 8)) (tt-fixed data (+ at 12))))))))
 
 (defun tt-instances (data fvar)
   "The named instances of the fvar table at FVAR of DATA: a list of (subfamily-name-id coordinates), the
@@ -42,10 +43,11 @@ coordinates a list by axis, user coordinates."
   (let* ((axis-count (tt-u16 data (+ fvar 8)))
          (at (+ fvar (tt-u16 data (+ fvar 4)) (* axis-count (tt-u16 data (+ fvar 10)))))
          (size (tt-u16 data (+ fvar 14))))
-    (loop for k below (tt-u16 data (+ fvar 12))
-          collect (let ((instance (+ at (* size k))))
-                    (list (tt-u16 data instance)
-                          (loop for a below axis-count collect (tt-fixed data (+ instance 4 (* 4 a)))))))))
+    (map-range 0 (tt-u16 data (+ fvar 12))
+      (lambda (k)
+        (let ((instance (+ at (* size k))))
+          (list (tt-u16 data instance)
+                (map-range 0 axis-count (lambda (a) (tt-fixed data (+ instance 4 (* 4 a)))))))))))
 
 (defun tt-avar-map (data at count v)
   "V mapped by the COUNT (from to) F2DOT14 pairs of an avar segment map at AT of DATA, piecewise linearly."
@@ -163,21 +165,27 @@ tuples are."
 around them, by the points' original COORDINATES (gvar's inferred deltas): between two such points' coordinates
 by interpolation, outside them the nearer one's delta; one marked point moves the whole contour.  An inferred
 delta is truncated toward zero, as GDI does (D165: its unhinted outlines at 2048 ppem show it)."
-  (let ((marked (loop for k from start to end when (aref given k) collect k)) (n (1+ (- end start))))
+  (let ((marked (remove-if-not (lambda (k) (aref given k)) (map-range start (1+ end) #'identity)))
+        (n (1+ (- end start))))
     (cond ((null marked))
           ((null (rest marked))
            (let ((d (aref deltas (first marked))))
-             (loop for k from start to end unless (aref given k) do (setf (aref deltas k) (truncate d)))))
+             (for-each-in-range start (1+ end)
+               (lambda (k)
+                 (unless (aref given k)
+                   (setf (aref deltas k) (truncate d)))))))
           (t
-           (loop for (a b) on (append marked (list (first marked))) while b
-                 do (let ((x1 (aref coordinates a)) (x2 (aref coordinates b)) (d1 (aref deltas a)) (d2 (aref deltas b)))
-                      (when (> x1 x2) (rotatef x1 x2) (rotatef d1 d2))
-                      (do ((k (+ start (mod (- (1+ a) start) n)) (+ start (mod (- (1+ k) start) n)))) ((= k b))
-                        (let ((x (aref coordinates k)))
-                          (setf (aref deltas k)
-                                (truncate (cond ((<= x x1) d1)
-                                                ((>= x x2) d2)
-                                                (t (+ d1 (/ (* (- d2 d1) (- x x1)) (- x2 x1)))))))))))))))
+           (mapc (lambda (a b)
+                   (let ((x1 (aref coordinates a)) (x2 (aref coordinates b)) (d1 (aref deltas a)) (d2 (aref deltas b)))
+                     (when (> x1 x2) (rotatef x1 x2) (rotatef d1 d2))
+                     (do ((k (+ start (mod (- (1+ a) start) n)) (+ start (mod (- (1+ k) start) n)))) ((= k b))
+                       (let ((x (aref coordinates k)))
+                         (setf (aref deltas k)
+                               (truncate (cond ((<= x x1) d1)
+                                               ((>= x x2) d2)
+                                               (t (+ d1 (/ (* (- d2 d1) (- x x1)) (- x2 x1)))))))))))
+                 marked
+                 (append (rest marked) (list (first marked))))))))
 
 (defun tt-glyph-variation (face glyph point-count &optional xs ys ends)
   "GLYPH's deltas in FACE at the face's coordinates (gvar): two vectors of POINT-COUNT + 4 numbers (the outline's
@@ -389,15 +397,18 @@ none of them."
          (axis-size (tt-u16 data (+ stat 4))) (axis-count (tt-u16 data (+ stat 6)))
          (design (+ stat (tt-u32 data (+ stat 8))))
          (value-count (tt-u16 data (+ stat 12))) (value-offsets (+ stat (tt-u32 data (+ stat 14))))
-         (axis-values (loop for k below value-count
-                       for at = (+ value-offsets (tt-u16 data (+ value-offsets (* 2 k))))
-                       for format = (tt-u16 data at)
-                       when (member format '(1 2 3))
-                         collect (list (tt-u16 data (+ at 2)) (tt-u16 data (+ at 4)) (tt-u16 data (+ at 6))
-                                       (tt-fixed data (+ at 8))
-                                       (if (= format 2) (tt-fixed data (+ at 12)) (tt-fixed data (+ at 8)))
-                                       (if (= format 2) (tt-fixed data (+ at 16)) (tt-fixed data (+ at 8))))))
-         (order (sort (loop for a below axis-count collect a) #'<
+         (axis-values (remove nil
+                              (map-range 0 value-count
+                                (lambda (k)
+                                  (let* ((at (+ value-offsets (tt-u16 data (+ value-offsets (* 2 k)))))
+                                         (format (tt-u16 data at)))
+                                    (if (member format '(1 2 3))
+                                        (list (tt-u16 data (+ at 2)) (tt-u16 data (+ at 4)) (tt-u16 data (+ at 6))
+                                              (tt-fixed data (+ at 8))
+                                              (if (= format 2) (tt-fixed data (+ at 12)) (tt-fixed data (+ at 8)))
+                                              (if (= format 2) (tt-fixed data (+ at 16)) (tt-fixed data (+ at 8))))
+                                        nil))))))
+         (order (sort (map-range 0 axis-count #'identity) #'<
                       :key (lambda (a) (tt-u16 data (+ design (* axis-size a) 6))))))
     (when name
       (mapcan (lambda (a)

@@ -138,12 +138,13 @@ list, LVN_ODCACHEHINT first; its items as its view shows them."
              (unless (logtest answer 4)                                               ; CDRF_SKIPDEFAULT
                (if (w-listview-grouped? control)
                    ;; D161: a header before each group's items
-                   (loop for line in (nthcdr (w-listview/top view) (w-listview-lines control))
-                         for row below (w-listview-page control)
-                         do (if (integerp line)
-                                (w-paint-lvitem control canvas x y line ink field focus? dc answer)
-                                (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field
-                                                      (w-listview-group-state control (second line)))))
+                   (mapc (lambda (line row)
+                           (if (integerp line)
+                               (w-paint-lvitem control canvas x y line ink field focus? dc answer)
+                               (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field
+                                                     (w-listview-group-state control (second line)))))
+                         (nthcdr (w-listview/top view) (w-listview-lines control))
+                         (map-range 0 (w-listview-page control) #'identity))
                    (if (w-listview-icon-groups? control)
                        ;; D162: the icon views in groups, a header across the view above each
                        (dolist (place (w-listview-group-layout control))
@@ -267,10 +268,11 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
       (let* ((first (w-listview-first control))
              (ks (if (w-listview-icon-groups? control)
                      (w-listview-shown control)
-                     (loop for k from first below (min (w-listview-count control) (+ first (w-listview-page control))) collect k))))
-        (or (loop for k in ks
-                  do (destructuring-bind (x1 y1 x2 y2) (w-listview-item-rect control k)
-                       (when (and (<= x1 px) (< px x2) (<= y1 py) (< py y2)) (return (values k 0)))))
+                     (map-range first (min (w-listview-count control) (+ first (w-listview-page control))) #'identity))))
+        (or (find-if (lambda (k)
+                       (destructuring-bind (x1 y1 x2 y2) (w-listview-item-rect control k)
+                         (and (<= x1 px) (< px x2) (<= y1 py) (< py y2))))
+                     ks)
             -1))))
 
 (defun w-listview-activate (control code k px py)
@@ -504,9 +506,10 @@ insertion sort, stable."
                      (w-redraw-control control) 1)
                     ((< -1 k (length columns))                                    ; (-1, -2: to fit)
                      (let* ((column (aref columns k)) (asked (w-s32 (ldb (byte 32 0) lparam)))
-                            (fit (+ 12 (* 8 (reduce #'max (w-listview-indices control)
-                                                    :key (lambda (j) (length (w-lvitem-text (w-listview-item control j) k)))
-                                                    :initial-value (if (= asked -2) (length (first column)) 0))))))
+                            (fit (+ 12 (* 8 (fold-left (lambda (most j)
+                                                         (max most (length (w-lvitem-text (w-listview-item control j) k))))
+                                                       (if (= asked -2) (length (first column)) 0)
+                                                       (w-listview-indices control))))))
                        (setf (aref columns k) (list (first column) (if (< asked 0) fit asked) (third column)))
                        (w-redraw-control control)
                        1))
@@ -647,10 +650,11 @@ NIL."
         (#x10A4 1)                                                                  ; SETTILEINFO
         (#x10A5 (w-put-u32 (+ lparam 8) 0) 1)                                       ; GETTILEINFO: no columns
         (#x1041 (setf (w-listview/work-areas view)                                  ; SETWORKAREAS
-                      (loop for j below (max 0 (min k 64)) collect (w-get-rect (+ lparam (* 16 j)))))
+                      (map-range 0 (max 0 (min k 64)) (lambda (j) (w-get-rect (+ lparam (* 16 j))))))
                 (changed 0))
-        (#x1046 (loop for area in (w-listview/work-areas view) for j below (max 0 k)  ; GETWORKAREAS
-                      do (w-put-rect (+ lparam (* 16 j)) area))
+        (#x1046 (mapc (lambda (j area) (w-put-rect (+ lparam (* 16 j)) area))
+                      (map-range 0 (max 0 k) #'identity)
+                      (w-listview/work-areas view))
                 0)
         (#x1049 (w-put-u32 lparam (length (w-listview/work-areas view))) 0)        ; GETNUMBEROFWORKAREAS
         (#x1021 (w-listview-drag-image control k lparam))                           ; CREATEDRAGIMAGE
@@ -868,7 +872,7 @@ small-icon views down the columns under LVS_ALIGNLEFT, and the icon views in gro
   (if (w-style? control #x1000)
       (sort (let ((ks '())) (maphash (lambda (k item) (declare (ignore item)) (push k ks)) (w-listview/virtual (w-listview-of control))) ks)
             #'<)
-      (loop for k below (w-listview-count control) collect k)))
+      (map-range 0 (w-listview-count control) #'identity)))
 
 (defun w-listview-selected (control)
   "The indices of CONTROL's selected items."

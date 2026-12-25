@@ -88,7 +88,7 @@ expected values.  Return NIL if any :NOTES entry appears in *DISABLED-NOTES*."
 DEFTESTs (DEF-FOLD-TEST, DEFHARMLESS, ...): expanded with the host definitions host-load-forms made."
   (cond ((deftest-form? form) (list form))
         ((and (consp form) (symbolp (car form)) (string= (symbol-name (car form)) "PROGN"))
-         (let ((inner (mapcar #'test-forms (cdr form)))) (and (every #'identity inner) (reduce #'append inner))))
+         (let ((inner (mapcar #'test-forms (cdr form)))) (and (every #'identity inner) (apply #'append inner))))
         ((and (consp form) (symbolp (car form)) (eq (symbol-package (car form)) (find-package "CL-TEST"))
               (macro-function (car form)))
          (let ((expansion (ignore-errors (macroexpand-1 form))))

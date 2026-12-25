@@ -21,7 +21,8 @@
    (status :initarg :status :reader get-status))
   (:report (lambda (condition stream)
              (format stream "zlib ~A failed with status ~D"
-                     (get-operation condition) (get-status condition)))))
+                     (get-operation condition) (get-status condition))))
+  (:documentation "Signaled when a zlib operation fails with a status."))
 
 (defun %zlib-transform (operation octets capacity)
   "With *FOREIGN-LIBRARY* bound to libz, call compress or uncompress with an in/out uLongf."

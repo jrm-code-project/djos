@@ -38,9 +38,10 @@
   "The SecBuffers of the SecBufferDesc at DESCRIPTOR: a list of (address type size pointer)."
   (unless (eql descriptor 0)
     (let ((count (w-u32 (+ descriptor 4))) (array (w-u64 (+ descriptor 8))))
-      (loop for k below count
-            for at = (+ array (* 16 k))
-            collect (list at (logand (w-u32 (+ at 4)) #x0FFFFFFF) (w-u32 at) (w-u64 (+ at 8)))))))
+      (map-range 0 count
+        (lambda (k)
+          (let ((at (+ array (* 16 k))))
+            (list at (logand (w-u32 (+ at 4)) #x0FFFFFFF) (w-u32 at) (w-u64 (+ at 8)))))))))
 
 (defun w-set-sec-buffer (buffer type size pointer)
   "Make the SecBuffer at BUFFER of TYPE, SIZE octets at POINTER."
@@ -115,9 +116,10 @@ the server's name with them, and ALPN protocols given with them."
                            0))
              (alpn (when (and (= version 5) (> (w-u32 (+ auth-data 56)) 0) (/= 0 (w-u64 (+ auth-data 64))))
                      (let* ((parameters (w-u64 (+ auth-data 64))) (count (w-u32 parameters)) (ids (w-u64 (+ parameters 8))))
-                       (loop for k below count
-                             for at = (+ ids (* 16 k))
-                             collect (map 'string #'code-char (w-read (w-u64 (+ at 8)) (w-u16 at)))))))
+                       (map-range 0 count
+                         (lambda (k)
+                           (let ((at (+ ids (* 16 k))))
+                             (map 'string #'code-char (w-read (w-u64 (+ at 8)) (w-u16 at)))))))))
              (versions (remove-if (lambda (v)
                                     (let ((bit (if (eq v :tls13) #x2000 #x800)))
                                       (or (and (/= enabled 0) (not (logtest enabled bit))) (logtest disabled bit))))
@@ -307,9 +309,12 @@ SEC_I_CONTEXT_EXPIRED."
       (let ((bits (certificate/key-bits certificate)))
         (blob (+ info 120) (subseq bits 1)) (w-put-u32 (+ info 136) (aref bits 0)))
       (let* ((extensions (certificate/extensions certificate)) (array (w-allocate (* 32 (max 1 (length extensions))) t)))
-        (loop for (name critical? value) in extensions
-              for at from array by 32
-              do (oid at name) (w-put-u32 (+ at 8) (w-truth critical?)) (blob (+ at 16) value))
+        (for-each-from array 32 extensions
+          (lambda (at entry)
+            (destructuring-bind (name critical? value) entry
+              (oid at name)
+              (w-put-u32 (+ at 8) (w-truth critical?))
+              (blob (+ at 16) value))))
         (w-put-u32 (+ info 192) (length extensions)) (w-put-u64 (+ info 200) array))
       (w-put-u32 context 1)                     ; X509_ASN_ENCODING
       (w-put-u64 (+ context 8) encoded) (w-put-u32 (+ context 16) (length octets))
@@ -413,17 +418,17 @@ server's certificate (a CERT_CONTEXT the program frees) and the cipher's informa
   "The SecurityFunctionTable: its version and the functions' addresses."
   (let ((table (w-allocate (* 8 (1+ (length +w-sspi-table+))) t)))
     (w-put-u32 table 4)
-    (loop for name in +w-sspi-table+
-          for at from (+ table 8) by 8
-          do (w-put-u64 at (w-function-address
-                            (cond ((null name) "DjosSspiUnsupported")
-                                  ((member name '("FreeCredentialsHandle" "DeleteSecurityContext" "ApplyControlToken" "FreeContextBuffer"
-                                                  "EncryptMessage" "DecryptMessage" "AcceptSecurityContext" "CompleteAuthToken"
-                                                  "ImpersonateSecurityContext" "RevertSecurityContext" "MakeSignature" "VerifySignature"
-                                                  "ExportSecurityContext" "ImportSecurityContextW" "AddCredentialsW" "QuerySecurityContextToken")
-                                           :test #'string=)
-                                   name)
-                                  (t (concatenate 'string name (if wide? "W" "A")))))))
+    (for-each-from (+ table 8) 8 +w-sspi-table+
+      (lambda (at name)
+        (w-put-u64 at (w-function-address
+                       (cond ((null name) "DjosSspiUnsupported")
+                             ((member name '("FreeCredentialsHandle" "DeleteSecurityContext" "ApplyControlToken" "FreeContextBuffer"
+                                             "EncryptMessage" "DecryptMessage" "AcceptSecurityContext" "CompleteAuthToken"
+                                             "ImpersonateSecurityContext" "RevertSecurityContext" "MakeSignature" "VerifySignature"
+                                             "ExportSecurityContext" "ImportSecurityContextW" "AddCredentialsW" "QuerySecurityContextToken")
+                                      :test #'string=)
+                              name)
+                             (t (concatenate 'string name (if wide? "W" "A"))))))))
     table))
 
 ;;; ---- CRYPT32: stores
@@ -526,17 +531,23 @@ certificate; after PREVIOUS."
 
 (define-win32 w-cert-find-extension ("crypt32.dll" "CertFindExtension") ((oid :narrow) (count :uint) extensions)
   "The CERT_EXTENSION of OID among COUNT at EXTENSIONS, or NULL."
-  (or (loop for k below count
-            for at = (+ extensions (* 32 k))
-            when (string= (w-string (w-u64 at)) oid) return at)
+  (or (let next ((k 0))
+        (and (< k count)
+             (let ((at (+ extensions (* 32 k))))
+               (if (string= (w-string (w-u64 at)) oid) at (next (1+ k))))))
       (w-fail #x80092004 0)))
 
 (defun w-certificate-name (certificate type flags parameter)
   "CertGetNameString's text of CERTIFICATE for TYPE: the common name (or the first DNS name), a DNS name (all of
 them, NUL-separated, with CERT_NAME_SEARCH_ALL_NAMES_FLAG), or the attribute whose OID PARAMETER points to."
-  (let ((dns (loop for (kind name) in (certificate/names certificate) when (eq kind :dns) collect name))
+  (let ((dns (mapcan (lambda (entry)
+                       (destructuring-bind (kind name) entry
+                         (if (eq kind :dns)
+                             (list name)
+                             '())))
+                     (certificate/names certificate)))
         (issuer? (logtest flags 1)))
-    (cond ((and (= type 6) (logtest flags 2) (not issuer?)) (format nil "~{~A~^~C~}" (loop for d in dns append (list d (code-char 0)))))
+    (cond ((and (= type 6) (logtest flags 2) (not issuer?)) (format nil "~{~A~^~C~}" (mapcan (lambda (d) (list d (code-char 0))) dns)))
           ((and (= type 6) (not issuer?) dns) (first dns))
           ((= type 3)
            (let ((name (der-parse (if issuer? (certificate/issuer certificate) (certificate/subject certificate))))
@@ -594,13 +605,13 @@ certificates, with its trust status."
           (let* ((n (length chain))
                  (elements (w-allocate (* 8 n) t))
                  (simple (w-allocate 40 t)) (simples (w-allocate 8 t)) (top (w-allocate 64 t)))
-            (loop for certificate in chain
-                  for k from 0
-                  do (let ((element (w-allocate 56 t)))
-                       (w-put-u32 element 56)
-                       (w-put-u64 (+ element 8) (if (= k 0) context (w-certificate-context certificate)))
-                       (w-put-u32 (+ element 16) (if (= k 0) status 0))
-                       (w-put-u64 (+ elements (* 8 k)) element)))
+            (for-each-from 0 1 chain
+              (lambda (k certificate)
+                (let ((element (w-allocate 56 t)))
+                  (w-put-u32 element 56)
+                  (w-put-u64 (+ element 8) (if (= k 0) context (w-certificate-context certificate)))
+                  (w-put-u32 (+ element 16) (if (= k 0) status 0))
+                  (w-put-u64 (+ elements (* 8 k)) element))))
             (w-put-u32 simple 40) (w-put-u32 (+ simple 4) status) (w-put-u32 (+ simple 12) n) (w-put-u64 (+ simple 16) elements)
             (w-put-u64 simples simple)
             (w-put-u32 top 64) (w-put-u32 (+ top 4) status) (w-put-u32 (+ top 12) 1) (w-put-u64 (+ top 16) simples)

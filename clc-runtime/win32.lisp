@@ -103,7 +103,7 @@ from its input and not read, and what ungetc pushed back (D150)."
   (handles (make-hash-table) :read-only t)           ; KERNEL32 handle -> W-FILE, PROCESS or another object (D150)
   (next-handle #x100)
   (reservations (make-hash-table) :read-only t)      ; VirtualAlloc's: address -> bytes (D150)
-  (standard (list #x10 #x14 #x18))      ; the handles of stdin, stdout and stderr (D150)
+  (standard (list #x10 #x14 #x18) :read-only t)      ; the handles of stdin, stdout and stderr (D150)
   (exit-functions '())                  ; atexit's, the last registered first (D150)
   (modules '())                         ; the PE images and system DLLs, in load order
   (heap-next +w-heap-base+)
@@ -232,8 +232,8 @@ that gives :ENDED ends the thread (D151)."
           ((and entry (eq (fourth entry) 'w-lisp-callback))
            (w-invoke 'w-lisp-callback
                      (list* (ldb (byte 32 32) (%frame-word frame #.(djos-constants:frame-offset :rax)))
-                            (append (loop for k from 0 below 4 collect (user-xmm block k))
-                                    (loop for k from 0 below 12 collect (%w-arg k))))))
+                            (append (map-range 0 4 (lambda (k) (user-xmm block k)))
+                                    (map-range 0 12 (lambda (k) (%w-arg k)))))))
           ((and entry (eq (third entry) :callback)) (w-invoke (fourth entry)))
           (t
            (let ((result (handler-case
@@ -253,7 +253,7 @@ that gives :ENDED ends the thread (D151)."
   "W-WITH-ERROR of FUNCTION, the function of the table's ENTRY, printed when *W-TRACE*."
   (if (not *w-trace*)
       (w-with-error function)
-      (let ((arguments (loop for k below 6 collect (ldb (byte 64 0) (%w-arg k)))))
+      (let ((arguments (map-range 0 6 (lambda (k) (ldb (byte 64 0) (%w-arg k))))))
         (let ((result (w-with-error function)))
           (ignore-errors
            (format (process/error-output *w-process*) "~&[~D ~A~{ ~X~}] ~S ~A~%" (w-thread/id *w-thread*) (second entry) arguments
@@ -309,14 +309,17 @@ anything else is a structured exception, for the program's handlers (D151, win32
 (defun w-take (box)
   "The message in BOX once there is one; throws to %W-STOP once the program or the thread has ended.  It
 yields for a while, then sleeps until W-POST, or 10 ms to look whether the program has ended."
-  (let ((looks 0) (process *w-process*))
-    (loop
+  (let ((process *w-process*))
+    (let next ((looks 1))
       (let ((m (car box)))
-        (when m (setf (car box) nil) (return m)))
-      (when (or (process/exit-code process) (process/signal process) (process/released process) (w-thread/exit-code *w-thread*))
-        (throw '%w-stop nil))
-      (if (< (incf looks) 2000) (thread-yield)
-          (await-notification (cdr box) (+ (get-internal-real-time) 10) (lambda () (car box)))))))
+        (cond (m (setf (car box) nil) m)
+              ((or (process/exit-code process) (process/signal process) (process/released process) (w-thread/exit-code *w-thread*))
+               (throw '%w-stop nil))
+              (t
+               (if (< looks 2000)
+                   (thread-yield)
+                   (await-notification (cdr box) (+ (get-internal-real-time) 10) (lambda () (car box))))
+               (next (1+ looks))))))))
 
 (defvar *w-return-xmm0* nil "Set by a call on the Lisp thread whose result is floating point: XMM0's bits (D153).")
 
@@ -356,9 +359,10 @@ program (W-RESUME-AT, D151)."
 process ends."
   (let ((*w* w) (*w-process* process) (*w-thread* thread) (*w-frame* nil) (*demand-process* process))
     (catch '%w-stop
-      (loop
+      (let next ()
         (let ((m (w-take (w-thread/to-lisp thread))))
-          (w-post (w-thread/to-program thread) (%w-run-invoke m)))))
+          (w-post (w-thread/to-program thread) (%w-run-invoke m)))
+        (next)))
     ;; the program has ended: its windows go (win32-gui.lisp)
     (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
       (funcall 'w-gui-process-ended w))))
@@ -367,7 +371,7 @@ process ends."
   "%W-CALL-BACK for a function of more than four arguments, the others on the program's stack (D152)."
   (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
     ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end
-    (loop for word in more for at from (- rsp 8) by 8 do (w-put-u64 at word))
+    (for-each-from (- rsp 8) 8 more (lambda (at word) (w-put-u64 at word)))
     (%w-call-back function a b c d nil rsp)))
 
 (defvar *w-update* nil
@@ -388,14 +392,14 @@ a stack pointer alone.  XMM, (index . bits) each, sets XMM registers 0-3 for flo
         (w-unlocked
             (lambda ()
               (w-post (w-thread/to-program thread) (list :call function a b c d (cond (under (car under)) (at at) (t (first (first *w-invokes*)))) xmm))
-              (loop
+              (let next ()
                 (let ((m (w-take (w-thread/to-lisp thread))))
-                  (if (eq (first m) :result)
-                      (return (values (second m) (third m)))
-                      (w-post (w-thread/to-program thread) (%w-run-invoke m)))))))
+                  (cond ((eq (first m) :result) (values (second m) (third m)))
+                        (t (w-post (w-thread/to-program thread) (%w-run-invoke m))
+                           (next)))))))
       (when under (pop (w-thread/under thread))))))
 
-(defun w-invoke (function &optional (arguments (loop for k from 0 below 12 collect (%w-arg k)))
+(defun w-invoke (function &optional (arguments (map-range 0 12 (lambda (k) (%w-arg k))))
                                     (rsp (ldb (byte 64 0) (%frame-word *w-frame* #.(djos-constants:frame-offset :rsp)))))
   "On the program's thread: have its Lisp thread do FUNCTION with ARGUMENTS, where it may call the program
 back.  RSP is the program's stack pointer: at a return address, or anywhere for an exception."
@@ -406,13 +410,16 @@ back.  RSP is the program's stack pointer: at a return address, or anywhere for 
 
 (defun w-apply-context (context frame block)
   "Set the thread's registers in FRAME and its x87/SSE state in BLOCK from CONTEXT, a CONTEXT's 1232 octets (D151)."
-  (loop for register in +w-context-registers+ for at from #x78 by 8 do (%frame-set frame register (u64 context at)))
+  (for-each-from #x78 8 +w-context-registers+
+    (lambda (at register) (%frame-set frame register (u64 context at))))
   (%frame-set frame #.(djos-constants:frame-offset :rip) (u64 context #xF8))
   ;; RFLAGS: the bits a program may change, IF on
   (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logand (little-endian-u32 context #x44) #xDD5)))
   (let ((image (- block #.djos-constants:+user-fxsave-bytes+)))
-    (loop for i from 0 below #.djos-constants:+user-fxsave-bytes+ by 4
-          do (%mem-set32 (+ image i) (little-endian-u32 context (+ #x100 i))))
+    (for-each-in-range 0 #.djos-constants:+user-fxsave-bytes+
+      (lambda (i)
+        (%mem-set32 (+ image i) (little-endian-u32 context (+ #x100 i))))
+      4)
     (%mem-set32 (+ image 24) (logand (little-endian-u32 context #x34) #xFFFF))      ; MXCSR: a reserved bit would fault
     (%mem-set32 (+ image 28) 0)))
 
@@ -486,16 +493,16 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
 
 (defun w-cbytes (address &optional (limit (* 16 1024 1024)))
   "The bytes of the NUL-terminated string at ADDRESS, without the NUL, an octet vector."
-  (let ((out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
-        (a address))
-    (loop
+  (let ((out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (let next ((a address))
       (let* ((n (min (- 4096 (logand a 4095)) 512))
              (b (w-read a n))
              (nul (position 0 b)))
         (dotimes (i (or nul n)) (vector-push-extend (aref b i) out))
-        (when nul (return))
-        (setq a (+ a n))
-        (when (> (- a address) limit) (error "A string at ~X has no end." address))))
+        (unless nul
+          (let ((a (+ a n)))
+            (when (> (- a address) limit) (error "A string at ~X has no end." address))
+            (next a)))))
     (let ((v (make-array (length out) :element-type '(unsigned-byte 8))))
       (replace v out)
       v)))
@@ -508,16 +515,19 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
   "The NUL-terminated UTF-16 string at ADDRESS (surrogates kept as two characters), or NIL for 0."
   (if (eql address 0)
       nil
-      (let ((out (make-string-output-stream)) (a address))
-        (loop
+      (let ((out (make-string-output-stream)))
+        (let next ((a address))
           (let* ((n (min (- 4096 (logand a 4095)) 512))
-                 (b (w-read a n)))
-            (do ((k 0 (+ k 2))) ((>= k n))
-              (let ((unit (logior (aref b k) (ash (aref b (1+ k)) 8))))
-                (when (= unit 0) (return-from w-wstring (get-output-stream-string out)))
-                (write-char (code-char unit) out)))
-            (setq a (+ a n))
-            (when (> (- a address) limit) (error "A string at ~X has no end." address)))))))
+                 (b (w-read a n))
+                 (nul (do ((k 0 (+ k 2))) ((>= k n) nil)
+                        (let ((unit (logior (aref b k) (ash (aref b (1+ k)) 8))))
+                          (when (= unit 0) (return k))
+                          (write-char (code-char unit) out)))))
+            (if nul
+                (get-output-stream-string out)
+                (let ((a (+ a n)))
+                  (when (> (- a address) limit) (error "A string at ~X has no end." address))
+                  (next a))))))))
 
 (defun w-wide-octets (string)
   "Encode the low 16 bits of each character in STRING in little-endian order, followed by a wide
