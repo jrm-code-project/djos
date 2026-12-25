@@ -1487,6 +1487,31 @@ volume is clean again after QUIT."
         (is (logbitp 27 (djos-disk-image::get-integer disk (+ fat 4) 4)))))
     (ignore-errors (delete-file data))))
 
+(test listener-init-file
+  "D197: the listener loads /data/.djosrc before its first prompt, in COMMON-LISP-USER with the network
+up.  An error in the file ends it and leaves the listener and what the file did so far."
+  (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory))
+         (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory)))
+    (unwind-protect
+         (flet ((session (text)
+                  "The transcript of a boot with TEXT as the init file."
+                  (djos-disk-image:write-data-disk data :size-mib 64 :cluster-bytes 512
+                                                        :files (list (cons ".djosrc" (map 'vector #'char-code text))))
+                  (listener-session image '("(list :found *from-init*)" "(quit)")
+                                    :timeout 300
+                                    :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
+                                                          "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))))
+           (macrolet ((has (output s) `(is (search ,s ,output) "missing ~S in:~%~A" ,s ,output)))
+             (let ((good (session (format nil "(defvar *from-init* (list 6 (package-name *package*)))~%"))))
+               (has good "DJOS: loaded /data/.djosrc")
+               (has good "(:FOUND (6 \"COMMON-LISP-USER\"))"))
+             (let ((bad (session (format nil "(defvar *from-init* 7)~%(error \"no such luck\")~%(setq *from-init* 8)~%"))))
+               (has bad "DJOS: /data/.djosrc: no such luck")
+               (has bad "(:FOUND 7)")
+               (has bad "DJOS: listener done"))))
+      (when (probe-file data) (delete-file data)))))
+
 (defparameter *vkbd-ring-form*
   (concatenate
    'string

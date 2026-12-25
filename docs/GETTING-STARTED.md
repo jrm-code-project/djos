@@ -153,11 +153,27 @@ and ordinary `read-line` prompts still wait for Enter.
 
 To chat, type plain text such as `Hey, you there?` and press Enter. The
 listener passes the entire edited line to `chatbot:chat` as a string. If
-the `CHATBOT` package is absent, it tries `(ql:quickload "chatbot")` when
-Quicklisp is available. The chatbot may send the message to its configured
+the `CHATBOT` package is absent, it loads the init file (below), then tries
+`(ql:quickload "chatbot")` when Quicklisp is available. The chatbot may send the message to its configured
 service. A single word like `Hello` is a message unless it names a bound
 variable. Numbers, keywords, package-qualified symbols, quoted input and
 parenthesized forms still go to Lisp.
+
+**Init file.** Before its first prompt the listener loads `/data/.djosrc`, when the data
+disk has one, in `CL-USER` with the network and Quicklisp ready. An error in it is printed
+and ends the file, not the listener. Ctrl-C enters the debugger; its ABORT restart skips the
+rest. A checkpoint on an attached store disk resumes past it, with the code and systems it was
+saved with, whatever build is on the boot disk: `(discard-checkpoint!)` returns to fresh boots. To
+boot with the chatbot listening:
+
+```lisp
+(ql:quickload "chatbot")
+(setf (chatbot::current-default-conversation) (chatbot:new-chat-persona "V"))
+```
+
+`chatbot:chat` needs that default conversation: without one, plain text is an error. The first
+boot of a new DJOS build compiles the systems the file loads, minutes for the chatbot, before the
+prompt appears. Later boots load their FASLs in seconds.
 
 Edit the current line in the listener or debugger:
 
@@ -762,8 +778,11 @@ The disk has one owner at a time. Starting a VM dismounts it from Windows, and
 Windows, run DJOS against them, and read the results back on Windows.
 
 `(quit)` unmounts the volume cleanly. After a crash, a `(reboot)`, or a VM turned off
-without `(quit)`, DJOS mounts the volume read-only until Windows repairs it with
-`chkdsk X: /f` (X being the drive letter from `-MountData`).
+without `(quit)`, the volume is dirty and DJOS mounts it read-only. In an elevated PowerShell
+`run-qemu.ps1` and `run-hyperv.ps1` find that and run `chkdsk` before they attach the disk
+(`repair-data-disk.ps1`, about 3 s when nothing is wrong). Otherwise run `chkdsk X: /f` yourself (X
+being the drive letter from `-MountData`). While the volume is read-only, compiled FASLs stay in
+memory and every boot compiles again.
 
 ## 6. Real hardware
 
@@ -814,7 +833,7 @@ Two scripts test DJOS under Hyper-V, each in its own VM, from an elevated PowerS
 | `not found: C:\Program Files\qemu\...` | QEMU is elsewhere: pass `-Qemu` and `-Firmware` |
 | `OVMF firmware not found; set OVMF=` (`run-qemu.sh`) | Install OVMF or point `OVMF=` at `OVMF_CODE.fd` |
 | `... is mounted on Windows or attached to a VM` | Run `.\run-hyperv.ps1 -DismountData`, or stop the VM using the disk |
-| `DJOS: mounted ... at /data/, read-only: ...` | The volume wasn't unmounted cleanly: `-MountData`, then `chkdsk X: /f` on Windows |
+| `DJOS: mounted ... at /data/, read-only: ...` | The volume wasn't unmounted cleanly: run `.\repair-data-disk.ps1` elevated, or `-MountData`, then `chkdsk X: /f` on Windows |
 | Typing in the Hyper-V window does nothing | Check the boot log for `DJOS: VMBus keyboard ready`; without it the keyboard didn't connect. Type in the terminal (COM1) meanwhile |
 | `(network-start)` says `no network device` under Hyper-V | Start the VM with `-Network` |
 | Booting takes minutes | QEMU is emulating (TCG): use an accelerator (section 4.2) |

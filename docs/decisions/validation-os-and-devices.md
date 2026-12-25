@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The listener's init file, and a boot that ends with the chatbot listening (D197, 2026-12-24).
+  - CLC-QEMU `listener-init-file` (5/5): a good init file, and one whose error leaves the listener and what it had done.
+    `genesis-disk-listener` 83/83. Smoke passed; the full suite was not run.
+  - On copies of a data disk whose `.djosrc` loads `chatbot` and a persona, under WHPX: 14 minutes with an empty FASL
+    cache, 41 to 46 s after launch with a full one (7 of 7 boots, one without a network), and a chat message answered.
+    `go-qemu.ps1` on the real disks: 53 and 35 s.
+  - Before, a checkpoint on the store disk resumed on every boot, with an older runtime and no chatbot.
+  - A guest killed while compiling left `/data/` read-only, and the next boot compiled everything again into memory.
+    `repair-data-disk.ps1` repaired that disk with chkdsk, and the boot after it compiled only what was missing.
+  - Not tried: `run-hyperv.ps1` with the init file.
 - Owned windows destroyed with their owner (D195, 2026-12-24).
   - CLC-QEMU `win32-owned-windows`: `owned.c` prints the messages each window hears, what is left and the focus when
     windows with owned windows, theirs and children are destroyed, by DestroyWindow, WM_CLOSE or from another's WM_DESTROY,

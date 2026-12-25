@@ -92,6 +92,9 @@ if (-not $NoDataDisk) {
         $attached = $false
         try { $attached = (Get-VHD -Path $DataDisk).Attached } catch { }
         if ($attached) { throw "$DataDisk is mounted on Windows or attached to a VM; run .\run-hyperv.ps1 -DismountData first" }
+        # after a closed window or a crash the volume is dirty and DJOS would mount it read-only (D197)
+        $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
+        if (Test-Path $repair) { & $repair -DataDisk $DataDisk }
     }
     # Without a variable store OVMF would keep its variables in a file NvVars on the data volume
     $vars = [IO.Path]::ChangeExtension($DataDisk, $null).TrimEnd('.') + '-ovmf-vars.fd'

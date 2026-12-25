@@ -732,11 +732,32 @@ Nothing is written back first: unmount volumes before."
       (incf address 8))
     (values)))
 
+(defun load-init-file ()
+  "Load .djosrc from the home directory (/data/) in COMMON-LISP-USER, when there is one (D197).  An
+error ends the file and is reported: a bad init file must not cost the listener.  Ctrl-C enters the
+debugger, whose ABORT skips the rest."
+  (let ((file (probe-file (merge-pathnames ".djosrc" (user-homedir-pathname))))
+        (*package* (find-package "COMMON-LISP-USER")))
+    (when file
+      (restart-case
+          (handler-case
+              (let ((*debugger-interactive* t))
+                (format t "~&DJOS: loading ~A~%" (namestring file))
+                (load file)
+                (format t "~&DJOS: loaded ~A~%" (namestring file)))
+            (error (e) (format t "~&DJOS: ~A: ~A~%" (namestring file) e)))
+        (abort ()
+          :report "Skip the rest of the init file."
+          (setq *console-line* nil)
+          (format t "~&DJOS: ~A: skipped~%" (namestring file)))))))
+
 (defun listener-read-form (eof)
   "Read Lisp normally, or pass an edited message as literal data to the optional chatbot."
   (let ((message (catch 'listener-chat
                    (let ((*listener-reading* :start))
                      (return-from listener-read-form (read *standard-input* nil eof))))))
+    ;; a checkpoint resumes past the init file, perhaps saved without the chatbot
+    (unless (find-package "CHATBOT") (load-init-file))
     (unless (find-package "CHATBOT")
       (let ((load (and (find-package "QL") (find-symbol "QUICKLOAD" "QL"))))
         (when (and load (fboundp load)) (funcall load "chatbot"))))
@@ -803,6 +824,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (format t "~&DJOS listener: ~A ~A; (quit) leaves.~%" (lisp-implementation-type) (lisp-implementation-version))
   (let ((*package* (find-package "COMMON-LISP-USER")) (eof (list nil)))
     (catch 'tcp-listener-state-quit
+      (load-init-file)
       (block nil                        ; end of file returns
         (let next ()
           (fresh-line)

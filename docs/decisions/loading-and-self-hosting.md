@@ -487,3 +487,21 @@ the calling LAP separately accounts for live registers and interrupt space.
   descriptors, closure entries and versioned roots. The walkers inspect
   tags before converting words to fixnums; arbitrary immediates retain
   their full width. Byte payloads are never scanned as descriptors.
+
+## D197. The listener's init file (D43, D59, D138)
+
+After its banner, with the devices, Quicklisp, the network and the console monitor started, the
+listener loads `/data/.djosrc` (`user-homedir-pathname`) in `COMMON-LISP-USER`. It is source, or a
+native FASL, as for `load`. An error ends the file and is reported, because an unattended boot must
+still reach the prompt. Ctrl-C enters the debugger, whose ABORT skips the rest. Quicklisp's own
+`local-init/` runs too early: before the network, and before Ctrl-C works.
+
+A checkpoint (D138) returns into the evaluation that saved it and never reaches the init file. It
+also runs the runtime it was saved with, not the boot disk's. So a chat message typed when there is no
+`CHATBOT` package loads the init file first; only then does the listener try `ql:quickload`. A
+checkpoint saved by an older build does neither: `(discard-checkpoint!)`.
+
+An init file that loads a large system depends on ASDF's cache on `/data/` (D59). A guest that stops
+without `(quit)` leaves the volume dirty, so it is mounted read-only, the cache moves to memory and
+every boot compiles again. On Windows the run scripts therefore repair a dirty volume first
+(`repair-data-disk.ps1`), which needs elevation; without it they warn and boot.

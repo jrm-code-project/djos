@@ -355,6 +355,9 @@ Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
 if ($useData) {
     # in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
     $null = Dismount-DataDisk
+    # after a VM turned off without (quit) the volume is dirty and DJOS would mount it read-only (D197)
+    $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
+    if (Test-Path $repair) { & $repair -DataDisk $DataDisk }
     $dataLocation = if ($StoreDisk) { 2 } else { 1 }
     Add-VMHardDiskDrive -VMName $Name -Path $DataDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation $dataLocation
 }
