@@ -758,7 +758,7 @@ data disk.
 **Images.** An image saved as `/data/djos.core` boots under Hyper-V as under QEMU
 (section 4.5): the firmware reads it from the data disk.
 
-**The self-host disk.** `-SelfHost` boots it with 2.5 GiB and no data disk. It takes no
+**The self-host disk.** `-SelfHost` boots it with 12 GiB and no data disk. It takes no
 input: the target compiles the compiler twice and compares the results
 ([LOADING.md](LOADING.md) section 5), then the script turns the VM off.
 
@@ -781,7 +781,7 @@ Options of `run-hyperv.ps1`:
 | `-Resume` | Continue the saved VM without a fresh boot. [Saved state vs. arena checkpoints](ORTHOGONAL-PERSISTENCE.md#continuing-a-running-computation-on-hyper-v) |
 | `-Remove` | Turn the VM off and delete it |
 | `-Name NAME` | Use another VM name (default `DJOS`); the COM1 pipe is `\\.\pipe\NAME-com1` |
-| `-MemoryMB N` | Memory (default 8192; 2560 with `-SelfHost`) |
+| `-MemoryMB N` | Memory (default 8192; 12288 with `-SelfHost`, which runs out of heap with 8192) |
 | `-Quicklisp` | Accepted, a no-op: the disk has Quicklisp |
 | `-SelfHost` | Boot the self-host disk |
 | `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |

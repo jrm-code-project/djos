@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `run-hyperv.ps1 -SelfHost` gives its VM 12 GiB (2026-12-25), not 2.5, with
+  which the self-host disk ran out of heap in 28 s. The heap is 3/4 of the RAM
+  above 4 GiB (D143), and Hyper-V has nearly 4 GiB below. On Hyper-V 8 GiB
+  failed after 54 s; 10, 12 and 16 GiB reached `DJOS IS FULLY SELF-HOSTING` in
+  314, 274 and 250 s, side by side. QEMU's q35 has 2 GiB below, and passes
+  with 8 GiB (492 s).
 - The host's labels are not interned (2026-12-25). SBCL keeps interned keywords
   in a space of 63 MB that never grows, and stops when it is full. CLC interned
   every label for good: `build.lisp` peaked at 60.9 MB, and D210's 697 more

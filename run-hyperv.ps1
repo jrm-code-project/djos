@@ -73,12 +73,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # the listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
-# fixed-point script and no data disk; 2 GiB, or 2.5 GiB for -SelfHost (writing its disk holds the
-# compiled kernel, the initrd and the 64 MiB image at once)
+# fixed-point script and no data disk; 8 GiB, or 12 GiB for -SelfHost: the heap is 3/4 of the RAM above
+# 4 GiB (D143), which with 8 GiB is too little to compile the compiler (10 GiB passes)
 $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-selfhost.vhdx' }
                                    else { 'build\genesis\djos-genesis.vhdx' })
 if ($SelfHost) { $NoDataDisk = $true }
-if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 2560 }
+if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 12288 }
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'
 $disk = Join-Path $vmDirectory "$Name.vhdx"
 $pipeName = "$Name-com1"
