@@ -69,52 +69,67 @@
 ;;; D100: the 16 bytes before a listener kernel's image section descriptor (kernel.lisp :PE-CORE): a
 ;;; delta from the descriptor to the image's bytes in the loaded kernel, then their length, both 0
 ;;; in a plain kernel.  SAVE-LISP-AND-DIE :EXECUTABLE T fills them in.
-(defparameter +pe-core-magic+ "DJOS-PE-CORE-V1.")
+(defparameter +pe-core-magic+ "DJOS-PE-CORE-V1."
+  "The ASCII signature that marks a kernel's image section descriptor (D100).")
 
 ;;; OBJECT-LAYOUT.md 1, 2
-(defconstant +word-bytes+ 8)
+(defconstant +word-bytes+ 8 "Bytes in a machine word, which a descriptor fills.")
 
 ;;; x86-64 translation, not GC.md's +PAGE-BYTES+. Each level indexes
 ;;; one page of 64-bit entries; a large mapping stops at the directory.
-(defconstant +hw-page-shift+ 12)
-(defconstant +hw-page-bytes+ (ash 1 +hw-page-shift+))
-(defconstant +hw-page-mask+ (1- +hw-page-bytes+))
-(defconstant +hw-page-words+ (/ +hw-page-bytes+ +word-bytes+))
+(defconstant +hw-page-shift+ 12 "Log2 of the CPU's page size.")
+(defconstant +hw-page-bytes+ (ash 1 +hw-page-shift+) "The CPU's page size: 4 KiB.")
+(defconstant +hw-page-mask+ (1- +hw-page-bytes+)
+  "The bits of an address that are its offset in a 4 KiB page.")
+(defconstant +hw-page-words+ (/ +hw-page-bytes+ +word-bytes+) "Words in a 4 KiB page.")
 (defconstant +frame-count-shift+ (- 2 +hw-page-shift+)
   "Shift a byte distance to its offset in the array of 32-bit frame reference counts.")
 ;;; :HIGH-REGIONS records start with the physical base, then these fields.
-(defconstant +region-entry-shift+ 5)
-(defconstant +region-entry-bytes+ (ash 1 +region-entry-shift+))
-(defconstant +region-end+ 8)
-(defconstant +region-counts+ 16)
-(defconstant +region-next+ 24)
-(defconstant +pt-entries+ +hw-page-words+)
-(defconstant +pt-index-mask+ (1- +pt-entries+))
-(defconstant +pt-index-bits+ (integer-length +pt-index-mask+))
-(defconstant +large-page-shift+ (+ +hw-page-shift+ +pt-index-bits+))
-(defconstant +large-page-bytes+ (ash 1 +large-page-shift+))
-(defconstant +large-page-mask+ (1- +large-page-bytes+))
-(defconstant +pdpt-shift+ (+ +large-page-shift+ +pt-index-bits+))
-(defconstant +pml4-shift+ (+ +pdpt-shift+ +pt-index-bits+))
-(defconstant +user-pml4-entries+ (/ +pt-entries+ 2))
+(defconstant +region-entry-shift+ 5 "Log2 of the size of a :HIGH-REGIONS record.")
+(defconstant +region-entry-bytes+ (ash 1 +region-entry-shift+)
+  "The size of a :HIGH-REGIONS record: 32 bytes.")
+(defconstant +region-end+ 8 "Offset in a :HIGH-REGIONS record of the physical address after the region.")
+(defconstant +region-counts+ 16
+  "Offset in a :HIGH-REGIONS record of the address of the region's frame reference counts, 0 until its first
+use.")
+(defconstant +region-next+ 24
+  "Offset in a :HIGH-REGIONS record of the physical address of the next frames to hand out.")
+(defconstant +pt-entries+ +hw-page-words+ "Entries in a page table of any level: 512.")
+(defconstant +pt-index-mask+ (1- +pt-entries+) "The mask of an index into a page table.")
+(defconstant +pt-index-bits+ (integer-length +pt-index-mask+)
+  "Address bits that each level of the page tables translates: 9.")
+(defconstant +large-page-shift+ (+ +hw-page-shift+ +pt-index-bits+)
+  "Log2 of the size of a large page, which one page directory entry maps.")
+(defconstant +large-page-bytes+ (ash 1 +large-page-shift+) "The size of a large page: 2 MiB.")
+(defconstant +large-page-mask+ (1- +large-page-bytes+)
+  "The bits of an address that are its offset in a large page.")
+(defconstant +pdpt-shift+ (+ +large-page-shift+ +pt-index-bits+)
+  "Log2 of what one page directory pointer entry maps: 1 GiB.")
+(defconstant +pml4-shift+ (+ +pdpt-shift+ +pt-index-bits+) "Log2 of what one PML4 entry maps: 512 GiB.")
+(defconstant +user-pml4-entries+ (/ +pt-entries+ 2) "PML4 entries for ring 3's addresses: the lower half.")
 (defconstant +entry-pml4-slot+ (1- +pt-entries+) "Kernel entry area shared by all address spaces.")
 
 (defconstant +vkbd-ring-pages+ 17 "Hyper-V keyboard: one control page and sixteen data pages per direction.")
-(defconstant +vkbd-data-bytes+ (* (1- +vkbd-ring-pages+) +hw-page-bytes+))
+(defconstant +vkbd-data-bytes+ (* (1- +vkbd-ring-pages+) +hw-page-bytes+)
+  "The Hyper-V keyboard's data bytes per direction: its ring without the control page.")
 
-(defconstant +object-alignment+ 16)
-(defconstant +fixnum-tag-bits+ 1)
-(defconstant +lowtag-bits+ 4)
-(defconstant +lowtag-mask+ #xF)
-(defconstant +instance-lowtag+ #b0011)
-(defconstant +list-lowtag+ #b0111)
-(defconstant +fun-lowtag+ #b1011)
-(defconstant +other-lowtag+ #b1111)
-(defconstant +other-immediate-0-lowtag+ #b0001)
-(defconstant +other-immediate-1-lowtag+ #b0101)
-(defconstant +other-immediate-2-lowtag+ #b1001)
-(defconstant +other-immediate-3-lowtag+ #b1101)
-(defconstant +widetag-mask+ #xFF)
+(defconstant +object-alignment+ 16
+  "The alignment of heap objects in bytes, which leaves four bits for the lowtag.")
+(defconstant +fixnum-tag-bits+ 1
+  "Low bits of a fixnum that are its tag, always 0: the value is shifted left by this.")
+(defconstant +lowtag-bits+ 4 "Low bits of a descriptor that are its lowtag.")
+(defconstant +lowtag-mask+ #xF "The mask of a descriptor's lowtag.")
+(defconstant +instance-lowtag+ #b0011 "The lowtag of a pointer to a structure or other instance.")
+(defconstant +list-lowtag+ #b0111 "The lowtag of a pointer to a cons, and of NIL.")
+(defconstant +fun-lowtag+ #b1011 "The lowtag of a pointer to a function.")
+(defconstant +other-lowtag+ #b1111
+  "The lowtag of a pointer to any other heap object, such as a vector or a symbol.")
+(defconstant +other-immediate-0-lowtag+ #b0001
+  "The first of the four low nibbles of headers and immediates, which are no pointers or fixnums.")
+(defconstant +other-immediate-1-lowtag+ #b0101 "The second low nibble of headers and immediates.")
+(defconstant +other-immediate-2-lowtag+ #b1001 "The third low nibble of headers and immediates.")
+(defconstant +other-immediate-3-lowtag+ #b1101 "The fourth low nibble of headers and immediates.")
+(defconstant +widetag-mask+ #xFF "The mask of the widetag, the low byte of a header or immediate.")
 (defconstant +room-type-slots+ (* 2 (1+ +widetag-mask+)) "Byte and object counts per header byte.")
 (defconstant +room-slots+ (+ +room-type-slots+ (* 4 4))
   "Type counts followed by cons bytes, vector bytes, capacity and collections for each generation.")
@@ -144,31 +159,36 @@
       (error "Unknown widetag ~S" name)))
 
 ;;; GC.md 2.1, 4.2, 5.1, 12; BOOT.md 4.1, 5.2
-(defconstant +page-bytes+ 32768)
-(defconstant +card-shift+ 9)
-(defconstant +card-bytes+ (ash 1 +card-shift+))
-(defconstant +card-dirty+ 0)
-(defconstant +card-clean+ 1)
-(defconstant +generation-count+ 6)
-(defconstant +gen-immobile+ #xFD)
-(defconstant +gen-scratch+ #xFE)
-(defconstant +gen-pseudo-static+ #xFF)
-(defconstant +saved-heap-generation+ 5)
-(defconstant +arena-base+ #x10000000)
-(defconstant +sls-base+ +arena-base+)
-(defconstant +sls-total-bytes+ (* 500 1024 1024 1024))
-(defconstant +sls-superblock-bytes+ +page-bytes+)
+(defconstant +page-bytes+ 32768 "The size of a GC page (GC.md 2.1): 32 KiB, not the CPU's page.")
+(defconstant +card-shift+ 9 "Log2 of the size of a card.")
+(defconstant +card-bytes+ (ash 1 +card-shift+)
+  "Bytes of the heap that one byte of the card table stands for: 512.")
+(defconstant +card-dirty+ 0 "The card table's byte for a card that was stored to.")
+(defconstant +card-clean+ 1 "The card table's byte for a card without stores since it was last cleaned.")
+(defconstant +generation-count+ 6 "The specification's number of normal generations, 0 to 5 (GC.md 5.1).")
+(defconstant +gen-immobile+ #xFD "The specification's generation number of immobile space (GC.md 5.1).")
+(defconstant +gen-scratch+ #xFE "The specification's generation number of scratch pages (GC.md 5.1).")
+(defconstant +gen-pseudo-static+ #xFF "The specification's generation number of static space (GC.md 5.1).")
+(defconstant +saved-heap-generation+ 5
+  "The specification's generation for the objects of a saved heap (BOOT.md).")
+(defconstant +arena-base+ #x10000000 "Where the arena starts, just above static space.")
+(defconstant +sls-base+ +arena-base+ "The address the single-level store's window starts at.")
+(defconstant +sls-total-bytes+ (* 500 1024 1024 1024) "The most a single-level store holds: 500 GiB.")
+(defconstant +sls-superblock-bytes+ +page-bytes+
+  "The size of the single-level store's superblock, before the redo log: 32 KiB.")
 (defconstant +sls-tracked+ #x200 "Bit 9 on a non-present SLS leaf without a resident frame.")
-(defconstant +sls-sb-magic+ 0)
-(defconstant +sls-sb-gen+ #x10)
-(defconstant +sls-sb-pages+ #x18)
-(defconstant +sls-sb-rsp+ #x20)
-(defconstant +sls-sb-cr3+ #x28)
-(defconstant +sls-sb-static+ #x30)
-(defconstant +sls-sb-immobile+ #x38)
-(defconstant +sls-sb-cards+ #x40)
-(defconstant +sls-sb-log+ #x48)
-(defconstant +sls-sb-hash+ #x50)
+(defconstant +sls-sb-magic+ 0 "Offset in the superblock of its ASCII signature.")
+(defconstant +sls-sb-gen+ #x10 "Offset in the superblock of the generation, which counts the commits.")
+(defconstant +sls-sb-pages+ #x18 "Offset in the superblock of the number of 4 KiB pages after it.")
+(defconstant +sls-sb-rsp+ #x20 "Offset in the superblock reserved for a saved RSP; nothing uses it.")
+(defconstant +sls-sb-cr3+ #x28 "Offset in the superblock reserved for a saved CR3; nothing uses it.")
+(defconstant +sls-sb-static+ #x30 "Offset in the superblock reserved for static space; nothing uses it.")
+(defconstant +sls-sb-immobile+ #x38 "Offset in the superblock reserved for immobile space; nothing uses it.")
+(defconstant +sls-sb-cards+ #x40 "Offset in the superblock reserved for the card table; nothing uses it.")
+(defconstant +sls-sb-log+ #x48
+  "Offset in the superblock of the redo log's first sector, 0 when there is nothing to redo.")
+(defconstant +sls-sb-hash+ #x50
+  "Offset in the superblock of the anchor's SHA-256 hash; the version tag follows its 32 bytes.")
 (defconstant +sls-version-tag+ #x3256
   "\"V2\" as a little-endian u16 at +SLS-SB-HASH+ + 32: the D168 layout with 4 GiB checkpoint banks.
 D144's \"V1\" disks keep mapped pages where bank A now lies, so neither EFI nor MOUNT-SLS takes them.")
@@ -176,7 +196,7 @@ D144's \"V1\" disks keep mapped pages where bank A now lies, so neither EFI nor 
 ;;; descriptor at 8, the redo anchor at 32), the redo log from sector 64 (65536 records of nine
 ;;; sectors, to 288 MiB), checkpoint bank A at 320 MiB and bank B 4 GiB above it (both 2 MiB
 ;;; aligned, ending at 8512 MiB), then mapped pages from window address +SLS-PAGE-START+.
-(defconstant +sls-resume-sector+ 8)
+(defconstant +sls-resume-sector+ 8 "The sector of the descriptor of the checkpoint to resume.")
 (defconstant +sls-resume-magic+ #x324D5352534F4A44 "DJOSRSM2: the D168 descriptor with 64-bit lengths.")
 (defconstant +sls-bank-bytes+ #x100000000 "One checkpoint bank: 4 GiB (D168; 192 MiB before).")
 (defconstant +sls-image-lba+ (* 320 2048) "Bank A's first sector; bank B follows it directly.")
@@ -209,34 +229,47 @@ above bank B's end.  D144 used 1 GiB.")
           (aref header (+ +sls-sb-hash+ 33)) (ldb (byte 8 8) +sls-version-tag+))
     (dotimes (i 8 header)
       (setf (aref header (+ +sls-sb-pages+ i)) (ldb (byte 8 (* 8 i)) pages)))))
-(defconstant +static-size+ (* 16 1024 1024))
+(defconstant +static-size+ (* 16 1024 1024) "The size of static space: 16 MiB.")
 ;;; Interim static space (BOOT.md 4): the 16 MiB just below the arena.  NIL's cons-shaped words start at
 ;;; B = base + 16 (a pad word precedes the symbol at B - 8, OBJECT-LAYOUT.md 5); D = B + 7.
-(defconstant +static-base+ (- +arena-base+ +static-size+))
-(defconstant +nil-address+ (+ +static-base+ 16))
-(defconstant +nil-descriptor+ (+ +nil-address+ +list-lowtag+))
+(defconstant +static-base+ (- +arena-base+ +static-size+) "The address static space starts at.")
+(defconstant +nil-address+ (+ +static-base+ 16)
+  "The address of NIL's words that read as a cons, whose car and cdr are NIL.")
+(defconstant +nil-descriptor+ (+ +nil-address+ +list-lowtag+) "NIL as a descriptor.")
 ;;; The symbol T: an ordinary 48-byte symbol object, 16-byte aligned, after NIL's.
-(defconstant +t-address+ (+ +static-base+ 64))
-(defconstant +t-descriptor+ (+ +t-address+ +other-lowtag+))
-(defconstant +immobile-size+ (* 256 1024 1024))
+(defconstant +t-address+ (+ +static-base+ 64) "The address of the symbol T.")
+(defconstant +t-descriptor+ (+ +t-address+ +other-lowtag+) "T as a descriptor.")
+(defconstant +immobile-size+ (* 256 1024 1024)
+  "The specification's default size of immobile space, 256 MiB (BOOT.md 12); the kernel's is
++IMMOBILE-SPACE-SIZE+.")
 
 ;;; D143: each window owns a PML4 slot. The D108 write alias is an offset from RX.
-(defconstant +immobile-space-start+ (ash 32 +pml4-shift+))
-(defconstant +immobile-space-size+ (ash 1 31))
-(defconstant +code-alias-base+ (ash 1 +pml4-shift+))
-(defconstant +region-base+ (+ +immobile-space-start+ +immobile-space-size+))
-(defconstant +dynamic-space-start+ (ash 64 +pml4-shift+))
-(defconstant +dynamic-space-size+ (ash 1 37))
-(defconstant +phys-map-base+ (ash 65 +pml4-shift+))
-(defconstant +card-table-base+ (ash 96 +pml4-shift+))
-(defconstant +first-object-base+ (+ +card-table-base+ (ash +dynamic-space-size+ (- +card-shift+))))
-(defconstant +region-window-bytes+ (- (ash 1 +pml4-shift+) +immobile-space-size+))
+(defconstant +immobile-space-start+ (ash 32 +pml4-shift+)
+  "The address of immobile space, where compiled code runs: PML4 slot 32.")
+(defconstant +immobile-space-size+ (ash 1 31)
+  "The size of immobile space: 2 GiB, so that 32-bit relative calls reach all of it.")
+(defconstant +code-alias-base+ (ash 1 +pml4-shift+)
+  "What to add to an address in immobile space for its writable alias (D108).")
+(defconstant +region-base+ (+ +immobile-space-start+ +immobile-space-size+)
+  "The address of the window that memory regions are mapped in, right after immobile space.")
+(defconstant +dynamic-space-start+ (ash 64 +pml4-shift+)
+  "The address of the garbage-collected heap: PML4 slot 64.")
+(defconstant +dynamic-space-size+ (ash 1 37) "The most address space the heap uses: 128 GiB.")
+(defconstant +phys-map-base+ (ash 65 +pml4-shift+)
+  "The address that physical address 0 is mapped at: PML4 slot 65.")
+(defconstant +card-table-base+ (ash 96 +pml4-shift+) "The address of the heap's card table: PML4 slot 96.")
+(defconstant +first-object-base+ (+ +card-table-base+ (ash +dynamic-space-size+ (- +card-shift+)))
+  "The address of the table of the first object on each card, after the largest card table.")
+(defconstant +region-window-bytes+ (- (ash 1 +pml4-shift+) +immobile-space-size+)
+  "The size of the memory regions' window: the rest of immobile space's PML4 slot.")
 ;;; D85 (STRATEGY.md M11 step 1): the entry area, PML4 slot 511 (canonical #xFFFFFF8000000000), which
 ;;; every address space will share: the per-CPU blocks and the IDT.  Negative, so it is a fixnum.
-(defconstant +entry-area-base+ (- (expt 2 39)))
+(defconstant +entry-area-base+ (- (expt 2 39))
+  "The address of the kernel entry area, PML4 slot 511, as a signed number.")
 
 ;;; THREADS.md 2-5; OS.md 3.2
-(defconstant +thread-block-bytes+ (* 32 1024))
+(defconstant +thread-block-bytes+ (* 32 1024)
+  "The size of a thread's block, which R13 points to: header, TLS cells and values buffer.")
 (defconstant +thread-stack-bytes+ (* 4 1024 1024)
   "Control stack of a thread other than thread 0 (THREADS.md 5); thread 0 keeps the kernel's
 STACK-BYTES.")
@@ -259,21 +292,31 @@ frame above the soft limit puts it back.")
 ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
 at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
 registers in between.")
-(defconstant +tcb-pseudo-atomic-depth-offset+ #x100)
-(defconstant +tcb-interrupt-pending-offset+ #x108)
-(defconstant +tcb-interrupt-queue-offset+ #x110)
-(defconstant +tcb-interrupted-state-offset+ #x118)
-(defconstant +thread-header-bytes+ #x180)
-(defconstant +per-cpu-struct-bytes+ 4096)
-(defconstant +interrupt-stack-bytes+ (* 16 1024))
-(defconstant +per-cpu-block-bytes+ (+ +per-cpu-struct-bytes+ +interrupt-stack-bytes+))
-(defconstant +alien-stack-bytes+ (* 1024 1024))
+(defconstant +tcb-pseudo-atomic-depth-offset+ #x100
+  "Offset in the thread block of the number of pseudo-atomic sections the thread is in.")
+(defconstant +tcb-interrupt-pending-offset+ #x108
+  "Offset in the thread block of the flag that an interrupt for the thread waits.")
+(defconstant +tcb-interrupt-queue-offset+ #x110
+  "Offset in the thread block of the list of functions INTERRUPT-THREAD queued, or NIL.")
+(defconstant +tcb-interrupted-state-offset+ #x118
+  "Offset in the thread block of the flag that an interrupt ended the thread's last wait.")
+(defconstant +thread-header-bytes+ #x180 "The size of the thread block's header; the TLS cells follow it.")
+(defconstant +per-cpu-struct-bytes+ 4096
+  "The specification's size of a CPU's structure; the kernel's blocks are +CPU-BLOCK-BYTES+ long.")
+(defconstant +interrupt-stack-bytes+ (* 16 1024) "The specification's size of a CPU's interrupt stack.")
+(defconstant +per-cpu-block-bytes+ (+ +per-cpu-struct-bytes+ +interrupt-stack-bytes+)
+  "The specification's size of a CPU's structure and its interrupt stack.")
+(defconstant +alien-stack-bytes+ (* 1024 1024)
+  "The specification's size of a thread's stack for foreign calls (BOOT.md).")
 
 ;;; BOOT.md 12; WINDRV.md 6.1; RUNTIME.md 4; COFF.md 1
-(defconstant +dma-pool-default+ (* 16 1024 1024))
-(defconstant +nt-pool-default+ (* 32 1024 1024))
-(defconstant +reserve-pages+ 64)
-(defconstant +section-name-max+ 8)
+(defconstant +dma-pool-default+ (* 16 1024 1024)
+  "The specification's default size of the pool of physically contiguous memory (BOOT.md 12).")
+(defconstant +nt-pool-default+ (* 32 1024 1024)
+  "The specification's default size of the NT drivers' memory pool (WINDRV.md 6.1).")
+(defconstant +reserve-pages+ 64
+  "The specification's GC pages kept for handling an exhausted heap (RUNTIME.md 4).")
+(defconstant +section-name-max+ 8 "The most characters in a section name of an object file (COFF.md 1).")
 
 ;;; Tagging helpers shared by the compiler, the runtime and the tests.
 (defun tag-of (descriptor)
@@ -346,18 +389,21 @@ field."
 (defconstant +static-root-count+ 18 "Root words scanned by the collector.")
 
 ;;; FASL.md 11: little-endian LFB1 frame header, then the payload.
-(defconstant +lfb-magic+ #x3142464C)
-(defconstant +lfb-length+ 4)
-(defconstant +lfb-index+ 8)
-(defconstant +lfb-crc+ 12)
-(defconstant +lfb-header-bytes+ 16)
+(defconstant +lfb-magic+ #x3142464C
+  "What an LFB1 frame starts with: its name in ASCII as a little-endian u32.")
+(defconstant +lfb-length+ 4 "Offset in the frame header of the payload's length.")
+(defconstant +lfb-index+ 8 "Offset in the frame header of the frame's index.")
+(defconstant +lfb-crc+ 12 "Offset in the frame header of the payload's CRC-32.")
+(defconstant +lfb-header-bytes+ 16 "The size of the frame header; the payload follows it.")
 
 ;;; SAVE-RESTORE.md 9: the image prepends four words to the snapshot's
 ;;; four extent words and static roots. Its member records follow those roots.
 (defconstant +snapshot-root-count+ 16
   "Image versions 2 and 3 omit the interrupt and step dispatchers, reinstalled by init hooks.")
-(defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +snapshot-root-count+)))
-(defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+))
+(defconstant +snapshot-header-bytes+ (* +word-bytes+ (+ 4 +snapshot-root-count+))
+  "The size of a snapshot's header: four extent words and the static roots.")
+(defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+)
+  "The size of an image's header: four words, then the snapshot's header.")
 (defconstant +image-member-bytes+ (* 4 +word-bytes+) "Saved code, size, CRC and relocated code.")
 (defconstant +boot-member-bytes+ (* 2 +word-bytes+) "Object and text addresses in :MEMBER-TABLE.")
 (defconstant +unit-record-bytes+ (* 4 +word-bytes+) "Code, size, object and length in :UNIT-TABLE.")
@@ -365,20 +411,22 @@ field."
 
 ;;; DATA-DISK.md 6: the disk builders and mounted volumes use the same
 ;;; directory entries. A long name spans entries of 13 UTF-16 code units.
-(defconstant +sector-bytes+ 512)
+(defconstant +sector-bytes+ 512 "The size of a disk sector.")
 (defconstant +fat-reserved-sectors+ 32 "Default reserved area when formatting a FAT32 volume.")
 (defconstant +fat-count+ 2 "Number of FAT copies written by the formatters.")
 (defconstant +fat32-minimum-clusters+ 65525 "Below this count a FAT volume is FAT12 or FAT16.")
 (defconstant +fat32-mask+ #x0FFFFFFF "Only the low 28 bits of a FAT32 entry belong to the chain.")
 (defconstant +fat32-eoc-min+ #x0FFFFFF8 "First value accepted as end-of-chain.")
 (defconstant +fat32-eoc+ #x0FFFFFFF "End-of-chain marker written by DJOS.")
-(defconstant +fat-dirent-bytes+ 32)
-(defconstant +fat-name-bytes+ 11)
-(defconstant +fat-attr-offset+ +fat-name-bytes+)
-(defconstant +fat-deleted+ #xE5)
-(defconstant +lfn-units+ 13)
-(defconstant +lfn-attr+ #x0F)
-(defconstant +lfn-checksum-offset+ 13)
+(defconstant +fat-dirent-bytes+ 32 "The size of a FAT directory entry.")
+(defconstant +fat-name-bytes+ 11
+  "Bytes of an 8.3 name in a directory entry, padded with spaces, without the dot.")
+(defconstant +fat-attr-offset+ +fat-name-bytes+ "Offset in a directory entry of the attribute byte.")
+(defconstant +fat-deleted+ #xE5 "The first name byte of a deleted directory entry.")
+(defconstant +lfn-units+ 13 "UTF-16 code units of the name that one long-name entry holds.")
+(defconstant +lfn-attr+ #x0F "The attribute byte that marks a long-name entry.")
+(defconstant +lfn-checksum-offset+ 13
+  "Offset in a long-name entry of the checksum of the short name it belongs to.")
 
 (defparameter *static-roots*
   '(:packages 0 :current-package 1 :gensym-counter 2 :keyword 3 :common-lisp 4 ; an image's roots
@@ -656,8 +704,8 @@ there has not run yet; :STEP-CALLED is 1 if a call led to where the thread stops
 (defparameter *unwind-fields*
   '(:previous 0 :tag 8 :frame 16 :bindings 24 :resume 32 :kind 40 :mask 44)
   "CLC exit record. The last word packs the tagged kind and the raw interrupt mask.")
-(defconstant +unwind-words+ 6)
-(defconstant +unwind-bytes+ (* +unwind-words+ +word-bytes+))
+(defconstant +unwind-words+ 6 "Words in a CLC exit record (*UNWIND-FIELDS*).")
+(defconstant +unwind-bytes+ (* +unwind-words+ +word-bytes+) "The size of a CLC exit record.")
 
 (defun unwind-offset (field)
   "Byte offset from the base of a CLC exit record."
