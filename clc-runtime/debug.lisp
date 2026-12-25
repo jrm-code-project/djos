@@ -16,7 +16,8 @@
 ;;;;   :restart                   re-enter the current frame with its original arguments
 ;;;;   :return form               return the form's values to the current frame's caller
 ;;;;   :e                         the condition again
-;;;;   :a                         the nearest ABORT restart that leaves this level
+;;;;   :a                         the innermost ABORT restart outside this level: back to the level
+;;;;                              below, or from level 1 to the listener
 ;;;;   :help                      the commands
 ;;;;   anything else              a form, evaluated and its values printed; an error in it
 ;;;;                              enters a nested level
@@ -104,6 +105,21 @@ file compiled) makes it again, or the new unit's functions would be named after 
 
 (defconstant +interrupt-frame-rip+ 96 "The interrupted RIP's offset from *INTERRUPTED-FRAME*.")
 (defconstant +interrupt-frame-flags+ 88 "The interrupted RFLAGS' offset from *INTERRUPTED-FRAME*.")
+(defconstant +interrupt-frame-end+ 104 "The interrupted RSP's offset from *INTERRUPTED-FRAME*.")
+
+(defun interrupted-address ()
+  "The address to show for the code *INTERRUPTED-FRAME* interrupted, as a return address: readers look one
+byte before it.  An assembly routine has no frame and no name, so for one it is the return address into the
+compiled function that called it, the innermost such address on the stack above that function's frame."
+  (let* ((rip (%stack-word (+ *interrupted-frame* +interrupt-frame-rip+)))
+         (start (+ *interrupted-frame* +interrupt-frame-end+))
+         (end (min (%stack-word *interrupted-frame*) (+ start 512) (control-stack-high))))
+    (if (code-extent rip)
+        (1+ rip)
+        (let next ((address start))
+          (cond ((>= address end) (1+ rip))
+                ((code-extent (1- (%stack-word address))) (%stack-word address))
+                (t (next (+ address 8))))))))
 
 (defun backtrace-frames (rbp)
   "The frames from RBP up: a list of (rbp . return-address), innermost first."
@@ -114,9 +130,8 @@ file compiled) makes it again, or the new unit's functions would be named after 
     (do ((count 0 (+ count 1)))
         ((or (>= count 5000) (not (and (> rbp 0) (< rbp high) (zerop (logand rbp 7))))))
       (let ((next (%stack-word rbp))
-            ;; the interrupted code goes on at its RIP itself; readers look one byte before an address
             (return-address (if (eql rbp *interrupted-frame*)
-                                (1+ (%stack-word (+ rbp +interrupt-frame-rip+)))
+                                (interrupted-address)
                                 (%stack-word (+ rbp 8)))))
         (push (cons rbp (if (and (= return-address trampoline) (plusp stepped)) stepped return-address)) frames)
         (unless (and (> next rbp) (< next high)) (return))
@@ -309,14 +324,9 @@ the lexical scope. Arguments are pushed left to right above the caller's RBP."
     (error () (format t "#<~S, whose report failed>" (type-of condition))))
   (terpri))
 
-(defun debugger-restarts (condition)
-  "Print the numbered restarts applicable to CONDITION and return them in display order.  Only the
-outermost ABORT (the listener's) is offered: the other aborts are the debugger levels' and libraries'
-own, and each leads to the same prompt or deeper."
-  (let* ((all (compute-restarts condition))
-         (last-abort (find 'abort all :key #'restart-name :from-end t))
-         (restarts (remove-if (lambda (r) (and (eq (restart-name r) 'abort) (not (eq r last-abort)))) all))
-         (width (fold-left (lambda (n r) (max n (length (symbol-name (restart-name r))))) 0 restarts)))
+(defun debugger-print-restarts (restarts)
+  "Print RESTARTS, innermost first, with the numbers that invoke them."
+  (let ((width (fold-left (lambda (n r) (max n (length (symbol-name (restart-name r))))) 0 restarts)))
     (format t "~&~%Restarts  (type a number)~%")
     (do ((tail restarts (cdr tail)) (i 0 (+ i 1))) ((endp tail))
       (let ((r (car tail)))
@@ -327,12 +337,11 @@ own, and each leads to the same prompt or deeper."
           (handler-case (print-restart r *standard-output*)
             (error () (write-string "(its report failed)"))))
         (terpri)))
-    (format t "~%  :b Backtrace    :e Condition    :a Abort    :help Commands~%~%")
-    restarts))
+    (format t "~%  :b Backtrace    :e Condition    :a Abort    :help Commands~%~%")))
 
 (defun debugger-help ()
   "Print the commands accepted at the interactive debugger prompt."
-  (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level~%  :e           Show the condition again~%")
+  (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level: return to the one below, or to the listener~%  :e           Show the condition again~%")
   (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :env [:i]    Inspect the frame's variables, or the interpreted code's~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
   (format t "  :restart     Retry this frame with its original arguments~%  :return form Return the form's values from this frame~%")
   (format t "~%Stepping~%  :step        Continue under the single stepper~%  :step n      Invoke a listed restart, then step~%  :step :restart  Call this frame's function, or evaluate an interpreted form, again under the stepper~%")
@@ -360,7 +369,7 @@ entry mask in slot 3.  Never infer a closure from its printed name."
 (defun debugger-frame-exit (frame restart form)
   "Unwind through FRAME and return FORM's values from it, or with RESTART call its function again."
   (if (frame-exit? frame)
-      (%debug-frame-exit (second frame) restart (unless restart (multiple-value-list (eval form))))
+      (%debug-frame-exit (second frame) restart (unless restart (multiple-value-list (evaluate-typed-form form))))
       (write-line "Select a live compiled frame inside the listener with :frame n.")))
 
 (defun run-debugger (condition)
@@ -369,16 +378,19 @@ entry mask in slot 3.  Never infer a closure from its printed name."
          (*debugger-level* level)
          (*debugger-hook* nil)
          (*debugger-locations* (make-hash-table))
+         ;; those outside this level, innermost first: the ABORT of each level below is among them
+         (restarts (compute-restarts condition))
          (frames (debugger-frames))
          (current 0)
          (tag (list 'debugger level))
          (eof (list nil)))
-    (debugger-describe condition)
     (do () (nil)
+      (debugger-describe condition)
       (catch tag
         (restart-bind ((abort (lambda () (throw tag nil))
                               :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
-          (let ((restarts (debugger-restarts condition)) (first t))
+          (debugger-print-restarts restarts)
+          (let ((first t))
             (do () (nil)
               (format t "~&~D] " level)
               (finish-output)
@@ -420,7 +432,7 @@ entry mask in slot 3.  Never infer a closure from its printed name."
                                 (t (format t "~&Choose a frame from 0 to ~D.~%" (1- (length frames))))))
                          ((:e :error) (debugger-describe condition))
                          ((:a :abort)
-                          (let ((outer (find 'abort (compute-restarts condition) :key #'restart-name :from-end t)))
+                          (let ((outer (find 'abort restarts :key #'restart-name)))
                             (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
                          ((:v) (when frames (debugger-print-bindings (nth current frames))))
                          ((:env :environment)
@@ -453,7 +465,7 @@ entry mask in slot 3.  Never infer a closure from its printed name."
                               (debugger-frame-exit (nth current frames) nil argument)))
                          ((:help :h :?) (debugger-help))
                          (t (format t "~&Unknown command ~S; :help lists them.~%" form)))))
-                    (t (let ((values (multiple-value-list (eval form))))
+                    (t (let ((values (multiple-value-list (evaluate-typed-form form))))
                          (if values
                              (dolist (v values) (fresh-line) (prin1 v))
                              (progn (fresh-line) (write-string ";; No values")))))))))))))))

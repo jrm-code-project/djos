@@ -300,7 +300,7 @@ MISSING is a string saying why there is no value. KEY is a hash table entry's ke
                        (cond ((null p))
                              ((part/key? p) (enter (part/key p)))
                              (t (format t "~&Only hash table entries have keys.~%")))))
-                 (:i (if arguments (enter (eval (first arguments))) (format t "~&Usage: :i form~%")))
+                 (:i (if arguments (enter (evaluate-typed-form (first arguments))) (format t "~&Usage: :i form~%")))
                  (:u (cond (history
                             (let ((before (pop history))) (setq *inspected* (car before) start (cdr before)))
                             (show))
@@ -312,7 +312,7 @@ MISSING is a string saying why there is no value. KEY is a hash table entry's ke
                            (let ((p (numbered (first arguments))))
                              (cond ((null p))
                                    ((part/writer p)
-                                    (funcall (part/writer p) (eval (second arguments)))
+                                    (funcall (part/writer p) (evaluate-typed-form (second arguments)))
                                     (show))
                                    (t (format t "~&Part ~D cannot be set.~%" (first arguments)))))
                            (format t "~&Usage: :set n form~%")))
@@ -346,7 +346,7 @@ MISSING is a string saying why there is no value. KEY is a hash table entry's ke
                              ((part/missing p) (format t "~&Part ~D has no value: ~A.~%" form (part/missing p)))
                              (t (enter (part/value p))))))
                     ((keywordp form) (command form (rest forms)))
-                    (t (dolist (f forms) (print-values (multiple-value-list (eval f))))))))))))
+                    (t (dolist (f forms) (print-values (multiple-value-list (evaluate-typed-form f))))))))))))
   (values))
 
 (import '(*inspected* *inspector-page-size*) "COMMON-LISP-USER")

@@ -308,9 +308,14 @@ step>
 **Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
 the nesting level, condition type and thread above the error message. The number
 in the `1] ` prompt increases for nested errors.
-- Type a restart's number to invoke it. Only one `ABORT` is listed, `[ABORT] Return to the listener.`
-  (it also leaves nested debugger levels), and it goes back to `CL-USER> `.
-- `:a` leaves the current level. `:b` shows the backtrace, with `>` marking
+- Type a restart's number to invoke it. They are listed innermost first, with an `ABORT` for each
+  level below and `[ABORT] Return to the listener.` last, which leaves them all.
+- After a mistyped variable or function, `USE-VALUE` asks for a value to use this time only, and
+  `STORE-VALUE` asks for one to set the variable (or define the function) to. Use `STORE-VALUE` if the
+  code will reach the mistake again, as a recursive function does. Or repair it yourself, for example with
+  `(setq l 1)`, and take `CONTINUE` to try again. The value may be any form.
+- `:a` leaves the current level: an error in a form typed at level 2 opens level 3, from which
+  `:a` goes back to level 2 and its error. `:b` shows the backtrace, with `>` marking
   the selected frame. Use `:frame n`, `:up` or `:down` to change frames and
   `:v` to inspect arguments and locals, including empty bindings omitted from the trace.
 - `:dis` disassembles the selected frame's function around the call it is in, which `=>` marks:
@@ -318,7 +323,7 @@ in the `1] ` prompt increases for nested errors.
 - `:env` inspects the frame's variables (see **Lexical environments** below).
 - `:restart` runs the selected call again with its original closure and arguments.
   Side effects from the first attempt are not undone.
-- `:step` takes the `CONTINUE` restart, after `(break)` or Ctrl-C, and single-steps from there;
+- `:step` takes the `CONTINUE` restart, for example after `(break)` or Ctrl-C, and single-steps from there;
   `:step n` does so with restart n, such as a `USE-VALUE`. `:step :restart` calls the function again
   under the stepper, with its original arguments, as `:restart` does. Each steps the selected frame,
   or, if you have not selected one, the innermost function that records its source. Interpreted code

@@ -1103,6 +1103,51 @@ works at the debugger's prompt; and afterwards nothing is stepped or masked."
         (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
         (when at (setq start (+ at (length s))))))))
 
+(test debugger-restarts
+  "A mistyped variable or function can be repaired from the debugger (D196): USE-VALUE and STORE-VALUE ask for
+the value, CONTINUE tries again, :STEP n asks before it steps, an error in the value typed leaves the first
+error to return to, and any number of errors can nest."
+  (let ((output (listener-session
+                 (build-genesis-disk! (merge-pathnames "djos-restarts/" (uiop:temporary-directory))
+                                      :extra-files (list (cons "/src/fib.lisp" "(defun cfib (n) (declare (optimize (debug 3))) (if (< n 2) l (+ (cfib (- n 1)) (cfib (- n 2)))))
+(defun ccall (n) (declare (optimize (debug 3))) (list (no-such n) n))
+(defvar *spin* t)
+(defun cspin (n) (declare (optimize (debug 3))) (do ((i 0 (1+ i))) ((not *spin*) (list n))))")))
+                 '("(defun fib (n) (if (< n 2) l (+ (fib (- n 1)) (fib (- n 2)))))"
+                   "(list :use (fib 3))"
+                   "1" (:after "this time: " "1") "1" (:after "this time: " "(+ 1 1)") "(use-value 3)"
+                   "(list :store (fib 3))" "2" (:after "value for L: " "1")
+                   "(list :kept l (fib 4))" "(makunbound 'l)"
+                   "(list :retry (fib 3))" "0" "(setq l 2)" "0" "(makunbound 'l)"
+                   "(fasload (compile-file \"/boot-volume/src/fib.lisp\" :output-file \"/tmp/fib.fasl\"))"
+                   "(list :typo (cfib 2))" "2" (:after "value for L: " "m") "3" (:after "value for L: " "(* 2 2)") "(makunbound 'l)"
+                   "(list :typo (cfib 2))" ":step 2" (:after "value for L: " "5")
+                   ":s" ":c"
+                   "(list :call (ccall 4))" "1" (:after "this time: " "'1+")
+                   "(list :define (ccall 4))" "2" (:after "NO-SUCH as: " "(lambda (x) (* x 10))")
+                   "(list :defined (ccall 5))"
+                   ;; interrupted in an assembly routine too, a backtrace shows the function
+                   "(defvar *lost* nil)"
+                   "(defun look () (let ((names (djos-system::backtrace-names))) (unless (member 'cspin names) (push names *lost*))))"
+                   "(let ((th (djos-system::make-thread (lambda () (cspin 1))))) (sleep 0.5) (dotimes (i 1000) (djos-system::interrupt-thread th #'look) (sleep 0.002)) (setq *spin* nil) (list :spun (djos-system::join-thread th) :lost *lost*))"
+                   "(car 1)" "(car 2)" "(car 3)" "(car 4)" "(car 5)" "(car 6)" "(car 7)" ":a" "(list :at 6)" ":a" "4" "(car 8)" ":a"
+                   "(list :end (+ 40 2))" "(quit)")
+                 :memory 2048 :timeout 150))
+        (start 0))
+    (dolist (s (list "The variable L is unbound" "0: [CONTINUE]" "1: [USE-VALUE]" "2: [STORE-VALUE]" "3: [ABORT]"
+                     "(:USE 6)" "(:STORE 3)" "(:KEPT 1 5)"
+                     "(list :retry" "-- Debugger 1 --" "] 0" "The variable L is unbound" "(setq l 2)" "(:RETRY 6)"
+                     "(list :typo" "-- Debugger 2 --" "The variable M is unbound"
+                     "3: [ENTER-AGAIN]" "New value for L:" "(:TYPO 8)" "(makunbound 'l)" ":step 2" "New value for L:" "(cfib (- n 1)) => 5"
+                     "CFIB +" "(:TYPO 10)"
+                     "The function NO-SUCH is undefined" "(:CALL (5 4))" "(:DEFINE (40 4))" "(:DEFINED (50 5))" "(:SPUN (1) :LOST NIL)"
+                     "-- Debugger 7 --" "0: [ABORT] Return to debugger level 6." "6: [ABORT] Return to the listener."
+                     "-- Debugger 6 --" "The value 6 is not" "6] (list :at 6)" "-- Debugger 5 --" "5] 4"
+                     ";; back in the listener" "-- Debugger 1 --" ";; back in the listener" "(:END 42)"))
+      (let ((at (search s output :start2 start)))
+        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
+        (when at (setq start (+ at (length s))))))))
+
 (test inspector
   "D185: INSPECT shows the parts of each kind of object, moves into them and back, pages through big
 ones, stores into them, evaluates forms, and is still there after an error in one."
@@ -1399,7 +1444,7 @@ volume is clean again after QUIT."
       (has ":INCOMPLETE-UTF8")
       (has (format nil "(:NAME 'FOO~%   :ACCESSOR 'BAR)"))
       (has "0: [ABORT] Return to the listener.")
-      (is (not (search "Return to debugger level" output)) "the debugger's own abort restarts are hidden")
+      (has (format nil "0: [ABORT] Return to debugger level 1.~%  1: [ABORT] Return to the listener."))
       (let* ((b (search (format nil "~%1] :b") output))
              (f1 (and b (search "(f1 5)" output :start2 b)))
              (f2 (and f1 (search "(f2 5)" output :start2 f1)))

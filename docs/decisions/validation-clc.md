@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Restarts that ask (2026-12-24, D81, D196). USE-VALUE for an unbound variable
+  or undefined function was called without a value when chosen by number, and
+  signalled an arity error instead. It asks now, as does the new STORE-VALUE;
+  CONTINUE tries again. Errors in forms typed at a prompt no longer count
+  towards the recursive-error limit, which halted the system at the fifth.
+  After Ctrl-C inside an assembly routine the backtrace and `:step` find the
+  function that called it. `:a` leaves one level, not all of them, and every
+  level's ABORT is listed. New CLC-QEMU test `debugger-restarts`.
 - The debugger's `:step` (2026-12-24, D196). New CLC-QEMU test
   `stepper-from-debugger`: BREAK, a USE-VALUE restart and Ctrl-C continued by
   steps, frames and interpreted forms started again, and a form being stepped

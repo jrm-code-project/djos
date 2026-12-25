@@ -219,8 +219,11 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   "Invoke the restart with arguments from its interactive function or none by default."
   (let ((r (find-restart restart)))
     (unless r (error '%simple-control-error :format-control "No restart ~S is active." :format-arguments (list restart)))
-    (apply (restart/function r)
-           (if (restart/interactive-function r) (funcall (restart/interactive-function r)) nil))))
+    (apply (restart/function r) (restart-arguments r))))
+
+(defun restart-arguments (restart)
+  "The arguments RESTART's interactive function asks the user for, or none if it has no such function."
+  (if (restart/interactive-function restart) (funcall (restart/interactive-function restart)) nil))
 
 (defun abort (&optional condition)
   "Invoke the ABORT restart for CONDITION and signal a control error if it returns."
@@ -367,16 +370,62 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   (let ((*runtime-error-depth* (+ *runtime-error-depth* 1)))
     (signal-runtime-error code datum extra)))
 
+(defun evaluate-typed-form (form)
+  "Evaluate FORM, which the user typed at a prompt.  Its errors are new ones, not errors while signalling
+the error that led to the prompt, so they do not count towards HANDLE-RUNTIME-ERROR's limit."
+  (let ((*runtime-error-depth* 0)) (eval form)))
+
+(defun prompt-for-value (control &rest arguments)
+  "Prompt on *QUERY-IO* with CONTROL and ARGUMENTS, evaluate the form read, and return a list of its value,
+as a restart's interactive function must.  After an error in it, the ENTER-AGAIN restart prompts again."
+  (do () (nil)
+    (restart-case
+        (progn
+          (format *query-io* "~&~?" control arguments)
+          (finish-output *query-io*)
+          (return (list (evaluate-typed-form (read *query-io*)))))
+      (enter-again () :report "Enter the value again." nil))))
+
+(defun unbound-variable-value (name)
+  "Signal that the variable NAME is unbound, and return the value the restart chosen gives this reference."
+  (restart-case (error 'unbound-variable :name name)
+    (continue ()
+      :report (lambda (s) (format s "Retry, if you have given ~S a value." name))
+      (if (boundp name) (symbol-value name) (unbound-variable-value name)))
+    (use-value (value)
+      :report (lambda (s) (format s "Enter a value to use for ~S this time only." name))
+      :interactive (lambda () (prompt-for-value "Value to use for ~S this time: " name))
+      value)
+    (store-value (value)
+      :report (lambda (s) (format s "Enter a value to set ~S to." name))
+      :interactive (lambda () (prompt-for-value "New value for ~S: " name))
+      (set name value))))
+
+(defun undefined-function-value (name)
+  "Signal that the function NAME is undefined, and return the function the restart chosen gives this call."
+  (flet ((designated (function) (if (functionp function) function (fdefinition function))))
+    (restart-case (error 'undefined-function :name name)
+      (continue ()
+        :report (lambda (s) (format s "Retry, if you have defined ~S." name))
+        (if (and (fboundp name) (not (special-operator-p name)) (not (macro-function name)))
+            (fdefinition name)
+            (undefined-function-value name)))
+      (use-value (function)
+        :report (lambda (s) (format s "Enter a function to call instead of ~S this time only." name))
+        :interactive (lambda () (prompt-for-value "Function to call instead of ~S this time: " name))
+        (designated function))
+      (store-value (function)
+        :report (lambda (s) (format s "Enter a function to define ~S as." name))
+        :interactive (lambda () (prompt-for-value "Function to define ~S as: " name))
+        (setf (fdefinition name) (designated function))))))
+
 (defun signal-runtime-error (code datum extra)
   "Translate CODE and its operands to a condition or a recoverable lookup result."
   (case code
     (0 (error 'type-error :datum datum
               :expected-type (if (fixnum? extra) (svref *trap-types* extra) extra)))
-    (1 (or (setf-function-fallback datum)
-           (restart-case (error 'undefined-function :name datum)
-             (use-value (f) f))))
-    (2 (restart-case (error 'unbound-variable :name datum)
-         (use-value (v) v)))
+    (1 (or (setf-function-fallback datum) (undefined-function-value datum)))
+    (2 (unbound-variable-value datum))
     (3 (error 'program-error-arity :function datum :count extra))
     (4 (error 'type-error :datum datum :expected-type 'function))
     (5 (error '%simple-control-error :format-control "Attempt to THROW to a tag that does not exist: ~S"
@@ -436,9 +485,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
          :format-arguments (list place value type-string type)))
 (defun assert-prompt (place)
   "Prompt on *QUERY-IO* for a replacement for PLACE and evaluate the form read."
-  (format *query-io* "~&Value for ~S: " place)
-  (finish-output *query-io*)
-  (eval (read *query-io*)))
+  (first (prompt-for-value "Value for ~S: " place)))
 (defun etypecase-failure (key type)
   "Signal that KEY failed to match the expected TYPE in an exhaustive type dispatch."
   (error 'type-error :datum key :expected-type type))

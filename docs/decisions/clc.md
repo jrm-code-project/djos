@@ -478,10 +478,12 @@ so no handler ever saw the stack of the error.
 - **Levels.** The debugger prints the condition and the numbered restarts, then reads lines at
   the prompt `N] `, N being the nesting level. Each level adds an `abort` restart ("Return to
   debugger level N."), and an error in a form typed there enters level N+1. The display lists
-  only the outermost `abort` (the listener's), since the others lead to the same prompt or deeper.
+  the restarts outside the level, innermost first, with every level's `abort` (until 2026-12-24 only
+  the listener's).
 - **Commands.** A number invokes that restart interactively. `:b [n]` is the backtrace,
   `:up`/`:down`/`:frame [n]` move or show the current frame, `:e` shows the condition again, and
-  `:a` invokes the outermost `abort`. Anything else is evaluated and its values
+  `:a` invokes the innermost `abort` outside the level, which goes back to the level below and shows
+  its condition again (until 2026-12-24 the outermost). Anything else is evaluated and its values
   printed. End of input returns, and `invoke-debugger` then reports as before.
 - **Backtrace.** It walks the RBP chain. Every CLC function opens its frame with `push rbp; mov
   rbp, rsp`, so the walk stays below the thread's `control_stack_high` and reads only stack words.

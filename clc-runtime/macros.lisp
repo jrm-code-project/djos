@@ -116,7 +116,7 @@
                                              clauses)))))
            (store-value (,v)
              :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
-             :interactive (lambda () (list (eval (read *query-io*))))
+             :interactive (lambda () (prompt-for-value "New value for ~S: " ',keyplace))
              (setf ,keyplace ,v)))))))
 
 (defmacro typecase (key &body clauses)
@@ -147,7 +147,7 @@
                  (t (etypecase-failure ,keyplace '(or ,@(mapcar #'first clauses))))))
            (store-value (,v)
              :report (lambda (s) (format s "Supply a new value for ~S." ',keyplace))
-             :interactive (lambda () (list (eval (read *query-io*))))
+             :interactive (lambda () (prompt-for-value "New value for ~S: " ',keyplace))
              (setf ,keyplace ,v)))))))
 
 ;;; ---- iteration
@@ -583,7 +583,7 @@ the accessing form."
          (restart-case (check-type-error ',place ,place ',type ,type-string)
            (store-value (,v)
              :report (lambda (s) (format s "Supply a new value for ~S." ',place))
-             :interactive (lambda () (list (eval (read *query-io*))))
+             :interactive (lambda () (prompt-for-value "New value for ~S: " ',place))
              (setf ,place ,v)))))))
 
 
