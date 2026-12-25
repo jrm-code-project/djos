@@ -595,21 +595,23 @@ NIL without a controller.  Once a controller is started, it only returns the dev
   "A plist for each USB device: :port (its root port), :route (the hub ports below it, xHCI 8.9: one
 per four bits), :slot, :speed (:low :full :high :super), :vendor, :product, :interfaces ((class
 subclass protocol number) ...), :kind (:hub, :keyboard, :mouse or :other) and, for a keyboard,
-:reports (reports taken)."
+:reports (reports taken).  Then the devices attached from other machines (USBIP-DEVICES)."
   (let ((x *xhci*))
-    (and x
-         (mapcar (lambda (d)
-                   (let ((k (usb-device/keyboard d)))
-                     (list :port (usb-device/port d) :route (usb-device/route d) :slot (usb-device/slot d)
-                           :speed (case (usb-device/speed d) (1 :full) (2 :low) (3 :high) (t :super))
-                           :vendor (usb-device/vendor d) :product (usb-device/product d)
-                           :interfaces (usb-device/interfaces d)
-                           :kind (cond ((= (usb-device/class d) 9) :hub)
-                                       (k :keyboard)
-                                       ((find '(3 1 2) (usb-device/interfaces d) :test (lambda (a b) (equal a (subseq b 0 3))))
-                                        :mouse)
-                                       (t :other))
-                           :reports (and k (usb-keyboard/keys k)))))
-                 (reverse (xhci/devices x))))))
+    (append
+     (and x
+          (mapcar (lambda (d)
+                    (let ((k (usb-device/keyboard d)))
+                      (list :port (usb-device/port d) :route (usb-device/route d) :slot (usb-device/slot d)
+                            :speed (case (usb-device/speed d) (1 :full) (2 :low) (3 :high) (t :super))
+                            :vendor (usb-device/vendor d) :product (usb-device/product d)
+                            :interfaces (usb-device/interfaces d)
+                            :kind (cond ((= (usb-device/class d) 9) :hub)
+                                        (k :keyboard)
+                                        ((find '(3 1 2) (usb-device/interfaces d) :test (lambda (a b) (equal a (subseq b 0 3))))
+                                         :mouse)
+                                        (t :other))
+                            :reports (and k (usb-keyboard/keys k)))))
+                  (reverse (xhci/devices x))))
+     (when (fboundp 'usbip-devices) (funcall 'usbip-devices)))))
 
 (import '(usb-start usb-devices) "COMMON-LISP-USER")

@@ -25,6 +25,9 @@
 #   .\run-qemu.ps1 -SerialPort 4555   put COM1 on the host's 127.0.0.1:4555 (TCP) instead of this
 #                               terminal, for scripts: QEMU's stdio on Windows drops each carriage return
 #                               it reads from a pipe, and any input the guest is not ready to take
+#   .\run-qemu.ps1 -Facecam     give DJOS this PC's Elgato Facecam MK.2 over USB/IP (share-usb.ps1, usbipd-win;
+#                               D211): it is in (usb-devices), and Windows has it back after (quit).  DJOS has
+#                               no camera driver yet, so no picture
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -55,6 +58,7 @@ param(
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
     [string]$LinuxDisk,
+    [switch]$Facecam,
     [string]$Name
 )
 $ErrorActionPreference = 'Stop'
@@ -127,5 +131,10 @@ if ($StoreDisk) {
 # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
 $arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
+if ($Facecam) {
+    # the listener attaches the device this setting names, from the host (10.0.2.2) (D211)
+    $camera = & (Join-Path $PSScriptRoot 'share-usb.ps1')
+    $arguments += @('-fw_cfg', "name=opt/djos/usb,string=$camera")
+}
 if ($Headless) { $arguments += @('-display', 'none') }
 & $Qemu @arguments

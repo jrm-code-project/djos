@@ -232,6 +232,7 @@ Options of `run-qemu.ps1`:
 | `-Cpus N` | Virtual processors (default and minimum 6). The listener's threads use them all (section 4.3) |
 | `-SerialPort N` | COM1 on the host's 127.0.0.1:N (TCP) instead of this terminal, for scripts. On Windows QEMU's terminal input drops each carriage return it reads from a pipe and whatever the guest is not ready to take, for example during a long collection; over TCP it waits. Connect early: output printed before that is lost. A form is read as soon as its last `)` arrives |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
+| `-Facecam` | Give DJOS this PC's Elgato Facecam MK.2 (section 4.8) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
@@ -690,6 +691,34 @@ pages can reach disk on eviction; `(sync-store!)` flushes them all. `(quit)`
 also syncs. Sync before `(reboot)` or stopping a VM; a forced reset can lose
 writes. Sync is not a transaction. See [D137](decisions/storage-and-images.md#d137-single-level-store).
 
+### 4.8 The PC's USB devices
+
+DJOS can attach a USB device of the Windows PC it runs on, over the network (USB/IP, DECISIONS.md D211).
+Install [usbipd-win](https://github.com/dorssel/usbipd-win) once (`winget install dorssel.usbipd-win`), then:
+
+```powershell
+.\run-qemu.ps1 -Facecam       # the Elgato Facecam MK.2, under QEMU
+.\run-hyperv.ps1 -Facecam     # the same under Hyper-V; the terminal types (usbip-attach ...) for you
+```
+
+`(usb-devices)` then lists the camera. **There is no picture yet:** DJOS has no camera driver. While DJOS has the
+camera, Windows' programs do not; they get it back after `(quit)`, or when the script has turned the VM off. If
+you turned it off some other way, run `.\share-usb.ps1 -Release`.
+
+The first time, Windows asks for administrator rights to share the camera, which then stays shared: Windows uses it
+as before until DJOS attaches it. `usbipd unbind --hardware-id 0fd9:0094` ends that. usbipd-win's installer lets every
+machine on your local network attach what you share. `run-hyperv.ps1 -Facecam` narrows that to the VM's switch;
+`run-qemu.ps1` only warns, since QEMU does not need the port open at all.
+
+For another device, share it with `.\share-usb.ps1 -HardwareId VVVV:PPPP` (`usbipd list` shows the numbers; for
+Hyper-V add `-Adapter "vEthernet (Default Switch)"`) and attach it in the listener:
+
+```lisp
+(usbip-list)                  ; what the host shares
+(usbip-attach "0fd9:0094")    ; or by its bus ID, "1-6"; :host names a machine other than the gateway
+(usbip-detach)                ; give everything back
+```
+
 ## 5. Booting under Hyper-V
 
 ### 5.1 Setup
@@ -785,6 +814,7 @@ Options of `run-hyperv.ps1`:
 | `-Quicklisp` | Accepted, a no-op: the disk has Quicklisp |
 | `-SelfHost` | Boot the self-host disk |
 | `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |
+| `-Facecam` | Give DJOS this PC's Elgato Facecam MK.2; implies `-Network` (section 4.8) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
 | `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 |
@@ -865,6 +895,8 @@ Two scripts test DJOS under Hyper-V, each in its own VM, from an elevated PowerS
 | `DJOS: mounted ... at /data/, read-only: ...` | The volume wasn't unmounted cleanly: run `.\repair-data-disk.ps1` elevated, or `-MountData`, then `chkdsk X: /f` on Windows |
 | Typing in the Hyper-V window does nothing | Check the boot log for `DJOS: VMBus keyboard ready`; without it the keyboard didn't connect. Type in the terminal (COM1) meanwhile |
 | `(network-start)` says `no network device` under Hyper-V | Start the VM with `-Network` |
+| `usbipd-win is not installed` with `-Facecam` | `winget install dorssel.usbipd-win` (section 4.8) |
+| `... is attached to ...` with `-Facecam`, or Windows cannot find the camera | Another machine has it, or a VM was turned off outside the script: `.\share-usb.ps1 -Release` |
 | Booting takes minutes | QEMU is emulating (TCG): use an accelerator (section 4.2) |
 | A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |
 | The build fails to find LAP | Clone https://github.com/jrm-code-project/lap as `../lap/` next to this repository |

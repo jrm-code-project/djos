@@ -337,6 +337,17 @@ Built (M9, `clc-runtime/xhci.lisp`, DECISIONS.md D106): a first step of the abov
 - Not yet: USB 3 hubs, mice (found, not used), report protocol, hot plug, interrupts, USB 3 link-state
   handling beyond what the controller does itself.
 
+**USB/IP** (`clc-runtime/usbip.lisp`, DECISIONS.md D211): devices of another machine, over TCP port 3240,
+one connection per device. No controller is involved and nothing is shared with the xHCI driver but the list
+`usb-devices` returns.
+- `usbip-attach` lists what the host shares, imports one device, reads its configuration and name and sets
+  the configuration; `usbip-detach` closes the connection, which gives the device back.
+- Transfers: `usbip-submit` (control, bulk, interrupt, isochronous), `usbip-wait`, `usbip-cancel`
+  (USBIP_CMD_UNLINK), and `usbip-control`. Several may be under way, from several threads; answers are kept
+  by number until their waiter takes them. A driver finds the endpoints in `usbip-device/configuration`.
+- Not yet: a class driver of any kind (so no keyboard and no camera picture through it), and any
+  authentication or encryption: the protocol has none.
+
 ---
 
 ## 9. virtio (common) and virtio-blk

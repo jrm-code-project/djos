@@ -17,6 +17,10 @@
 #   -Network [-Switch NAME]       give the VM a network adapter on a virtual switch (the Default Switch:
 #                                 NAT, DHCP and DNS), which the listener's (network-start) drives
 #                                 through NetVSC (DECISIONS.md D66)
+#   .\run-hyperv.ps1 -Facecam     give DJOS this PC's Elgato Facecam MK.2 over USB/IP (share-usb.ps1,
+#                                 usbipd-win; D211), with -Network: this terminal types (usbip-attach ...)
+#                                 at the first prompt, and Windows has the camera back when the VM is
+#                                 turned off.  DJOS has no camera driver yet, so no picture
 #   .\run-hyperv.ps1 -SelfHost    boot the self-host disk instead: no input; the target compiles the
 #                                 compiler twice and compares the results, then the VM is turned off
 #   -Genesis                      still accepted: the listener disk is the default (D97)
@@ -69,7 +73,8 @@ param(
     [switch]$MountData,
     [switch]$DismountData,
     [switch]$ResetDataDisk,
-    [string]$LinuxDisk
+    [string]$LinuxDisk,
+    [switch]$Facecam
 )
 $ErrorActionPreference = 'Stop'
 # the listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
@@ -79,6 +84,10 @@ $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-
                                    else { 'build\genesis\djos-genesis.vhdx' })
 if ($SelfHost) { $NoDataDisk = $true }
 if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 12288 }
+if ($Facecam) {
+    if ($SelfHost) { throw '-SelfHost takes no input, so it cannot be combined with -Facecam' }
+    $Network = $true
+}
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'
 $disk = Join-Path $vmDirectory "$Name.vhdx"
 $pipeName = "$Name-com1"
@@ -124,12 +133,13 @@ function Dismount-DataDisk([switch]$Quiet) {
 }
 
 function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [string]$EndPattern = '',
-                               [Diagnostics.Stopwatch]$BootTimer) {
+                               [Diagnostics.Stopwatch]$BootTimer, [string]$FirstLine = '') {
     # Relays this console to the VM's COM1 pipe until the VM goes away or Ctrl+] is pressed.  With
     # redirected input (scripts, tests), each input line is sent followed by CR once the output ends
     # in a prompt ("PACKAGE> "), since the firmware reads and drops what arrives while it boots; the relay
     # then ends when the pipe does.  With EndPattern, a regex, the relay also ends once the output
     # has matched it and then stayed quiet for a second; it returns $true then, $false otherwise.
+    # FirstLine, if any, is typed at the first prompt, before any other input.
     $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipeName,
         [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
     try { $pipe.Connect($TimeoutSeconds * 1000) }
@@ -194,7 +204,12 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 [Console]::Out.Write(($text -replace "`f", "$([char]27)[2J$([char]27)[H"))
             }
             if ($ended -and ([DateTime]::Now - $ended).TotalSeconds -ge 1) { return $true }
-            if ($redirected) {
+            if ($FirstLine -and $tail -match '(?:^|\n)\S+> $') {
+                $tail = ''
+                Start-Sleep -Milliseconds 300
+                & $send ([System.Text.Encoding]::ASCII.GetBytes($FirstLine + "`r"))
+                $FirstLine = ''
+            } elseif ($redirected) {
                 # Also accept the old prompt from saved images.
                 if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ") -or $tail -match '(?:^|\n)\S+> $') {
                     $tail = ''
@@ -233,12 +248,12 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
     return $false
 }
 
-function Connect-Listener([Diagnostics.Stopwatch]$BootTimer) {
+function Connect-Listener([Diagnostics.Stopwatch]$BootTimer, [string]$FirstLine = '') {
     if ($Window -and -not $NoWindow) { Start-Process vmconnect.exe -ArgumentList 'localhost', $Name }
     if (-not $NoConsole) {
         # Wait for a complete genesis line: COM1 can split a progress message right after the prefix.
         $end = 'compiled code returned -?\d+\r?\n|PANIC|DJOS: genesis: (?!initrd of|image of|heap moved by|not booting)[^\r\n]+\r?\n|saved image .*\r?\n|CLC error|UEFI call failed|arena exhausted|no conventional memory region'
-        if (Connect-SerialConsole $pipeName -EndPattern $end -BootTimer $BootTimer) {
+        if (Connect-SerialConsole $pipeName -EndPattern $end -BootTimer $BootTimer -FirstLine $FirstLine) {
             Stop-VM -Name $Name -TurnOff -Force
             Write-Host "The boot has finished; VM $Name turned off." -ForegroundColor DarkGray
         }
@@ -372,7 +387,23 @@ if ($LinuxDisk) {
     if ($linux.Attached) { throw "$LinuxDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $linux.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3
 }
+$attachCamera = ''
+if ($Facecam) {
+    # the VM reaches this PC at the switch's address; Hyper-V has no setting to tell the guest of the camera (D211)
+    $adapter = "vEthernet ($Switch)"
+    $address = (Get-NetIPAddress -InterfaceAlias $adapter -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+    if (-not $address) { throw "Windows has no address on the switch '$Switch', so the VM could not reach the camera" }
+    $camera = & (Join-Path $PSScriptRoot 'share-usb.ps1') -Adapter $adapter
+    $attachCamera = "(usbip-attach `"$camera`" :host `"$address`")"
+}
 $bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name
 Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
-Connect-Listener -BootTimer $bootTimer
+if ($Facecam -and $NoConsole) { Write-Host "For the camera, type at the listener: $attachCamera" }
+Connect-Listener -BootTimer $bootTimer -FirstLine $attachCamera
+if ($Facecam) {
+    # a VM that is turned off does not hang up, so usbipd would keep the camera for it; its COM1 closes a
+    # little before its state is Off
+    for ($i = 0; $i -lt 50 -and (Get-VM -Name $Name).State -notin 'Off', 'Running'; $i++) { Start-Sleep -Milliseconds 200 }
+    if ((Get-VM -Name $Name).State -eq 'Off') { & (Join-Path $PSScriptRoot 'share-usb.ps1') -Release }
+}

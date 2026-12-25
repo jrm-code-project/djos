@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The PC's camera in DJOS over USB/IP, from both launchers (D211, 2026-12-25).
+  - CLC-QEMU `usbip-client` (17/17): a host thread plays usbipd. The list, QEMU's setting, attaching and detaching, a control
+    stall, an isochronous transfer, two bulk answers out of order, 100000 bytes out, a silent endpoint cancelled, and an
+    answer that breaks off, after which the device is gone and no lock is held.
+  - The real Elgato Facecam MK.2 through usbipd-win 5.3.0, `run-qemu.ps1 -Facecam` and `run-hyperv.ps1 -Facecam`: named in
+    `(usb-devices)`, back on Windows after `(quit)`. Under QEMU also its HID report descriptor, 32 isochronous packets
+    (empty: no stream was started) and a cancelled interrupt transfer.
+  - A control transfer takes 51 ms from QEMU, 50 ms from Hyper-V and 52 ms from Windows itself: the camera or usbipd, not DJOS.
+  - A VM turned off without `(quit)` left the camera attached: the launcher looked at the VM's state while it was still
+    stopping. It now waits; two cut-offs gave the camera back.
 - A broken connection's error is heard outside the network's locks, and `close` with `:abort` sends nothing (D210, 2026-12-25).
   - The hang was found in the memory of a chatbot's guest, read from the host: the listener's thread owned a connection's
     mutex and waited for it, in Dexador's handler for "reset by the peer", on top of the `tcp-write` that signalled it.

@@ -5104,6 +5104,167 @@ including binary bodies and error statuses, and verify the guest can ping the ga
   (check-http-server "e1000" "e1000 100e")
   (check-http-server "e1000e" "e1000 10d3"))
 
+(defparameter *usbip-test-descriptors*
+  (let ((configuration (append '(9 2 0 0 2 7 0 #x80 50)
+                               '(9 4 0 0 1 14 1 0 0) '(7 5 #x84 3 64 0 8)
+                               '(9 4 1 0 0 14 2 0 0)
+                               '(9 4 1 1 1 14 2 0 0) '(7 5 #x81 1 0 4 1))))
+    (setf (nth 2 configuration) (length configuration))
+    (flet ((text (string) (list* (+ 2 (* 2 (length string))) 3 (mapcan (lambda (c) (list (char-code c) 0)) (coerce string 'list)))))
+      (list (cons #x100 '(18 1 0 3 239 2 1 9 9 18 1 0 0 1 1 2 3 1))
+            (cons #x200 configuration)
+            (cons #x300 '(4 3 9 4))
+            (cons #x302 (text "Test Camera")))))
+  "The descriptors of USBIP-TEST-SERVE's device: (value . octets), VALUE being GET_DESCRIPTOR's.  Its video
+interface (number 1) has an alternate setting with an isochronous endpoint, as a camera's has.")
+
+(defun usbip-test-answer (stream number status data &key (length (length data)) (packets '()) (command 3))
+  "Write a USB/IP answer to the transfer NUMBER on STREAM: its header, DATA and isochronous PACKETS' lengths."
+  (flet ((words (&rest words)
+           (dolist (word words) (dotimes (k 4) (write-byte (ldb (byte 8 (- 24 (* 8 k))) word) stream)))))
+    (words command number 0 0 0 (ldb (byte 32 0) status) length 0 (if packets (length packets) #xFFFFFFFF) 0 0 0)
+    (write-sequence data stream)
+    (let ((offset 0))
+      (dolist (packet packets)
+        (words offset 1024 packet 0)
+        (incf offset 1024)))
+    (finish-output stream)))
+
+(defun usbip-test-transfers (stream)
+  "Answer the transfers that arrive on STREAM for the test device, until its end.  Endpoint 1 IN is isochronous
+(packet K holds K+1 bytes K); 2 IN answers its second transfer before its first; 2 OUT answers with the sum
+of the bytes as the count taken; 4 IN never answers, but lets a transfer be taken back; 5 IN breaks off in
+the middle of an answer.  The control request #x99 stalls."
+  (let ((held nil))
+    (let next ()
+      (let ((header (make-array 48 :element-type '(unsigned-byte 8))))
+        (when (= (read-sequence header stream) 48)
+          (flet ((word (i) (fold-left (lambda (n k) (+ (* 256 n) (aref header (+ i k)))) 0 '(0 1 2 3)))
+                 (take (n) (let ((v (make-array n :element-type '(unsigned-byte 8)))) (read-sequence v stream) v)))
+            (let* ((number (word 4)) (in? (= (word 12) 1)) (endpoint (word 16)) (length (word 24)) (count (word 32))
+                   (data (if (or in? (= (word 0) 2)) #() (take length))))
+              (unless (or (= (word 0) 2) (= count #xFFFFFFFF)) (take (* 16 count)))
+              (cond ((= (word 0) 2) (usbip-test-answer stream number -104 #() :command 4))
+                    ((and (= endpoint 0) (= (aref header 41) #x99)) (usbip-test-answer stream number -32 #()))
+                    ((= endpoint 0)
+                     (let ((descriptor (cdr (assoc (+ (aref header 42) (* 256 (aref header 43))) *usbip-test-descriptors*))))
+                       (usbip-test-answer stream number 0 (if in? (subseq descriptor 0 (min length (length descriptor))) #()))))
+                    ((= endpoint 1)
+                     (usbip-test-answer stream number 0
+                                        (apply #'append (mapcar (lambda (k) (make-list (+ k 1) :initial-element k)) (alexandria:iota count)))
+                                        :packets (alexandria:iota count :start 1)))
+                    ((and in? (= endpoint 2) held)
+                     (usbip-test-answer stream number 0 '(2 2))
+                     (usbip-test-answer stream (shiftf held nil) 0 '(1)))
+                    ((and in? (= endpoint 2)) (setq held number))
+                    ((= endpoint 2) (usbip-test-answer stream number 0 #() :length (fold-left #'+ 0 (coerce data 'list))))
+                    ((= endpoint 5) (write-sequence '(0 0 0 3 0 0) stream) (finish-output stream)))
+              (unless (= endpoint 5) (next)))))))))
+
+(defun usbip-test-serve (listener finished?)
+  "A USB/IP host on LISTENER, one connection after another until FINISHED? returns true: it shares 1-6
+(0fd9:0094) and 2-1 (1209:0001), which is in use.  How many times 1-6 was handed over."
+  (let ((imports 0))
+    (flet ((record (bus-id vendor product interfaces)
+             (let ((v (make-array (+ 312 (if interfaces 8 0)) :element-type '(unsigned-byte 8) :initial-element 0)))
+               (replace v (map 'vector #'char-code bus-id) :start1 256)
+               (replace v (list 0 0 0 1 0 0 0 6 0 0 0 5 (ash vendor -8) (logand vendor 255) (ash product -8) (logand product 255)
+                                1 0 239 2 1 1 1 2)
+                        :start1 288)
+               v)))
+      (let next ()
+        (unless (funcall finished?)
+          (let ((socket (handler-case (funcall (sock "SOCKET-ACCEPT") listener) (error () nil))))
+            (if (null socket)
+                (sleep 0.02)
+                (unwind-protect
+                     (let ((stream (funcall (sock "SOCKET-MAKE-STREAM") socket :input t :output t :buffering :full
+                                                                               :element-type '(unsigned-byte 8) :timeout 60))
+                           (request (make-array 8 :element-type '(unsigned-byte 8)))
+                           (name (make-array 32 :element-type '(unsigned-byte 8))))
+                       (ignore-errors
+                        (read-sequence request stream)
+                        (cond ((= (aref request 3) 5)
+                               (write-sequence '(1 #x11 0 5 0 0 0 0 0 0 0 2) stream)
+                               (write-sequence (record "1-6" #x0fd9 #x0094 t) stream)
+                               (write-sequence (record "2-1" #x1209 #x0001 t) stream)
+                               (finish-output stream))
+                              (t
+                               (read-sequence name stream)
+                               (let ((free? (= (aref name 0) (char-code #\1))))
+                                 (write-sequence (list 1 #x11 0 3 0 0 0 (if free? 0 2)) stream)
+                                 (when free?
+                                   (incf imports)
+                                   (write-sequence (record "1-6" #x0fd9 #x0094 nil) stream))
+                                 (finish-output stream)
+                                 (when free? (usbip-test-transfers stream)))))))
+                  (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))))
+          (next))))
+    imports))
+
+(test usbip-client
+  "D211: USB devices of the host over USB/IP, from a host thread that plays one (USBIP-TEST-SERVE).  The guest
+lists what is shared, attaches the device that QEMU's setting opt/djos/usb names, as the listener does, and
+USB-DEVICES describes it; transfers of each kind, answers out of order, a transfer taken back, a stall;
+detaching and attaching again; an answer that breaks off is an error, after which the device is gone."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (listener port) (tcp-server-socket)
+    (let* ((finished nil)
+           (host (sb-thread:make-thread (lambda () (usbip-test-serve listener (lambda () finished))) :name "USB/IP host"))
+           (output
+             (unwind-protect
+                  (boot-split
+                   `((in-package "DJOS-CL-USER")
+                     (defmacro reason (&body body)
+                       "The text of the error that BODY signals."
+                       `(handler-case (progn ,@body) (error (e) (princ-to-string e))))
+                     (djos-system::network-start)
+                     (format t "~&SHARED ~S~%" (mapcar (lambda (d) (list (getf d :bus-id) (getf d :vendor) (getf d :product) (getf d :speed)))
+                                                       (djos-system::usbip-list :port ,port)))
+                     (format t "~&SETTINGS ~S ~S~%" (djos-system::qemu-setting "opt/djos/usb") (djos-system::qemu-setting "opt/djos/none"))
+                     (format t "~&SEVERAL ~A~%" (reason (djos-system::usbip-attach nil :port ,port)))
+                     (format t "~&ABSENT ~A~%" (reason (djos-system::usbip-attach "1234:5678" :port ,port)))
+                     (format t "~&BUSY ~A~%" (reason (djos-system::usbip-attach "2-1" :port ,port)))
+                     (djos-system::usbip-boot-attach :port ,port)
+                     (format t "~&DEVICES ~S~%" (djos-system::usb-devices))
+                     (let ((d (first djos-system::*usbip-devices*)))
+                       (format t "~&STALL ~A~%" (reason (djos-system::usbip-control d #x80 #x99 0 0 8)))
+                       (format t "~&ISOCHRONOUS ~S~%"
+                               (multiple-value-list
+                                (djos-system::usbip-wait d (djos-system::usbip-submit d #x81 3072 :packets '(1024 1024 1024)))))
+                       (let* ((one (djos-system::usbip-submit d #x82 8)) (two (djos-system::usbip-submit d #x82 8)))
+                         (format t "~&ORDER ~S ~S~%" (djos-system::usbip-wait d one) (djos-system::usbip-wait d two)))
+                       (format t "~&OUT ~S~%"
+                               (djos-system::usbip-wait d (djos-system::usbip-submit d 2 100000 :data (make-array 100000 :element-type '(unsigned-byte 8)
+                                                                                                                 :initial-element 3))))
+                       (let ((silent (djos-system::usbip-submit d #x84 8)))
+                         (format t "~&SILENT ~S ~S ~S~%" (djos-system::usbip-wait d silent :timeout 1/2)
+                                 (djos-system::usbip-cancel d silent) (djos-system::usbip-device/replies d))))
+                     (format t "~&DETACHED ~S ~S~%" (djos-system::usbip-detach) (djos-system::usb-devices))
+                     (djos-system::usbip-attach "1-6" :port ,port)
+                     (let* ((d (first djos-system::*usbip-devices*)) (n (djos-system::usbip-submit d #x85 8)))
+                       (format t "~&BROKEN ~A~%" (reason (djos-system::usbip-wait d n)))
+                       (format t "~&GONE ~S ~A~%" (djos-system::usb-devices) (reason (djos-system::usbip-submit d #x85 8)))
+                       (format t "~&HELD ~S~%" (mapcar #'djos-system::holding-mutex?
+                                                       (list (djos-system::usbip-device/send-lock d) (djos-system::usbip-device/receive-lock d))))))
+                   :timeout 60
+                   :qemu-arguments (list* "-fw_cfg" "name=opt/djos/usb,string=0fd9:0094" *qemu-network-arguments*))
+               (setq finished t))))
+      (is (eql 2 (sb-thread:join-thread host :default :timeout :timeout 70)))
+      (funcall (sock "SOCKET-CLOSE") listener)
+      (check-guest-lines output
+                         "SHARED ((\"1-6\" 4057 148 :SUPER) (\"2-1\" 4617 1 :SUPER))"
+                         "SETTINGS \"0fd9:0094\" NIL"
+                         "SEVERAL USB/IP: the host shares several USB devices; name one of 1-6, 2-1."
+                         "ABSENT USB/IP: the host shares no USB device 1234:5678."
+                         "BUSY USB/IP: the host did not hand over 2-1: it is in use."
+                         "DJOS: USB: attached Test Camera (0fd9:0094) from 10.0.2.2"
+                         "DEVICES ((:HOST \"10.0.2.2\" :BUS-ID \"1-6\" :SPEED :SUPER :VENDOR 4057 :PRODUCT 148 :NAME \"Test Camera\" :INTERFACES ((14 1 0 0) (14 2 0 1)) :KIND :OTHER))"
+                         "STALL USB device Test Camera: control request 153 failed (-32)."
+                         "ISOCHRONOUS (#(0 1 1 2 2 2) 0 ((1 0) (2 0) (3 0)))"
+                         "ORDER #(1) #(2 2)" "OUT 300000" "SILENT NIL T NIL" "DETACHED 1 NIL"
+                         "BROKEN USB/IP: the host ended the connection." "GONE NIL TCP connection" "HELD (NIL NIL)"))))
+
 (test printer-identity-lifetime
   "Printer IDs survive moves without keeping transient objects alive or sharing circle labels."
   (let ((output

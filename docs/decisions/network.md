@@ -497,3 +497,31 @@ function establishes is gone if that function signals an error during a network 
 
 **Not yet.** Ctrl-C in code that holds the interface's lock opens the debugger there, and other threads' connections wait until
 the prompt is left.
+
+## D211. A USB device of the host, over the network (DRIVERS.md 8; D66, D106)
+
+**Problem.** The launchers were to give DJOS the PC's Elgato Facecam. Hyper-V passes a guest no USB device: Discrete Device
+Assignment takes whole PCIe functions and is not supported on client Windows. QEMU's `usb-host` found the camera, but could not
+set its configuration while Windows' own driver had it, and giving that driver up takes the camera from Windows.
+
+**Decision.** USB/IP: the host shares the device with usbipd-win, and DJOS is the client (`clc-runtime/usbip.lisp`), over the
+network it already has on both.
+- **A transfer's number** carries its direction in its low bit. The answer repeats the number but not the direction, on which its
+  size depends, so whoever reads the next answer needs no table of transfers shared with the threads that start them.
+- **A message cut short** (an error, Ctrl-C) drops the device: what followed would be read from the middle.
+- **Errors** are signalled outside the device's locks (D210).
+- **Nothing attaches by itself.** A guest that took whatever its host shares would take it from another guest, or from a test.
+  QEMU's launcher names the device in the setting `opt/djos/usb` (`-fw_cfg`), which the listener reads once the network is up.
+  Its ports (#x510) are touched only if the host bridge is QEMU's own, as they may be another device's elsewhere. Hyper-V has
+  nothing as simple, so its launcher types `(usbip-attach ...)` at the first prompt.
+- **The launchers** call `share-usb.ps1`. It narrows the firewall rule of usbipd-win's installer, which lets the whole local
+  network in, to the VM's switch. The rule holds the adapter's ID, so this is checked at every start.
+- **Giving it back.** `(quit)` detaches. QEMU's end closes its connection. A Hyper-V VM that is turned off does not, so the
+  launcher tells usbipd, once the VM is off.
+
+**Alternatives.**
+- *QEMU's `usb-host` with WinUSB.* No client to write, but no Hyper-V, and Windows loses the camera until its driver is put back.
+- *Sending frames from a Windows program.* A picture sooner, but not the device.
+
+**Not yet.** A camera driver (USB video class): the device is attached and its transfers work, but there is no picture. A device
+that disappears is noticed at the next transfer only.
