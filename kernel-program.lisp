@@ -43,10 +43,44 @@ thread 0's stack and guard and the per-CPU page. Report any reduction."
     (mov :r15 :rdx)
     (:label :dma-pool-done)))
 
+(defun heap-extent ()
+  "LAP for MAP-LISP-HEAP: with a high region's start in RAX and its entry at RSI, sets RCX to the end of the
+memory it is counted as.  That is its own end, unless the staged image starts there: then the image's
+end, or that of the region after the image.  A checkpoint above 4 GiB so counts as free, and the heap is as
+large as the one that was saved, whose limits the image keeps to (D206).  Clobbers RDX and R9."
+  `((push :r10)
+    (push :r11)
+    (mov :rcx (@ (+ :rsi ,djos-constants:+region-end+)))
+    (mov :r9 (@ ,(+ *boot-info* 56)))
+    (mov :rdx :r9)
+    (sub :rdx :rcx)
+    (jb :heap-extent-known)              ; no image, or one below this region's end
+    (cmp :rdx ,+large-page-bytes+)       ; regions are whole large pages
+    (jae :heap-extent-known)
+    (mov :rcx :r9)
+    (add :rcx (@ ,(+ *boot-info* 64)))
+    (add :rcx ,+large-page-mask+)
+    (and :rcx ,(- +large-page-bytes+))
+    (mov :r10 ,(interrupt-address :high-regions))
+    (mov :r11 ,(interrupt-field :high-count))
+    (:label :heap-extent-next)
+    (cmp :rcx (@ :r10))
+    (je :heap-extent-joined)
+    (add :r10 ,djos-constants:+region-entry-bytes+)
+    (dec :r11)
+    (jne :heap-extent-next)
+    (jmp :heap-extent-known)
+    (:label :heap-extent-joined)
+    (mov :rcx (@ (+ :r10 ,djos-constants:+region-end+)))
+    (:label :heap-extent-known)
+    (pop :r11)
+    (pop :r10)))
+
 (defun map-lisp-heap (low-start)
   "Reserve the largest usable arena before any frame allocation. R14 is the
 low extent's end, R8 the kernel root. Keep at least a quarter of the selected
-high extent, less metadata, for frames and stacks. Small guests use low RAM.
+high extent, less metadata, for frames and stacks; with a checkpoint staged at its end, which counts as
+part of it (HEAP-EXTENT), at least an eighth of what is free. Small guests use low RAM.
 Return the virtual arena in R13:R14 and the biased card base in R12."
   `((mov :r13 ,low-start)
     (and :r14 ,(- +large-page-bytes+))
@@ -62,10 +96,20 @@ Return the virtual arena in R13:R14 and the biased card base in R12."
     (mov :rcx #x100000000)
     (cmp :rax :rcx)
     (jb :heap-next-region)
-    (mov :rdx (@ (+ :rsi ,djos-constants:+region-end+)))
+    ,@(heap-extent)
+    (mov :rdx :rcx)
     (sub :rdx :rax)
     (shr :rdx 2)
     (lea :rdx (@ (+ :rdx (* :rdx 2))))
+    (mov :rcx (@ (+ :rsi ,djos-constants:+region-end+)))
+    (sub :rcx :rax)
+    (mov :r9 :rcx)
+    (shr :r9 3)
+    (sub :rcx :r9)
+    (cmp :rdx :rcx)
+    (jbe :heap-share)
+    (mov :rdx :rcx)
+    (:label :heap-share)
     (and :rdx ,(- (* 32 +large-page-bytes+)))
     (mov :rcx ,djos-constants:+dynamic-space-size+)
     (cmp :rdx :rcx)
@@ -288,6 +332,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       (uart-message :banner)
       (mov :r14 (@ (+ :r15 #x60)))       ; EFI_BOOT_SERVICES
       (:alias bs-allocate-pages (@ (+ :r14 #x28)))
+      (:alias bs-free-pages (@ (+ :r14 #x30)))
       (:alias bs-get-memory-map (@ (+ :r14 #x38)))
       (:alias bs-free-pool (@ (+ :r14 #x48)))
       (:alias bs-handle-protocol (@ (+ :r14 #x98)))

@@ -1035,3 +1035,25 @@ What the listener itself holds is not covered: checkpoint outside locks. A
 mutex caught between its word and its owner, a few instructions apart, has
 no owner to find dead and stays locked. A checkpoint runs the runtime saved
 in it, so this helps only those saved by a runtime that has it.
+
+## D206. The heap a checkpoint returns to
+
+The heap is three quarters of the largest high extent (D143), and an image
+is refused by both SAVE and restore when a half of generation 3 would pass
+its trigger, 2.5U (D169). Since D204 a large checkpoint and its packed
+stream lie in that extent, so the restored heap, and with it U, was smaller
+than the saved one: a checkpoint near the limit was written, then refused
+at boot with `generation 3 has no room for the image` (1,136,957,443 bytes,
+16 GiB).
+
+- EFI's stage frees the packed stream's pages once the image is unpacked.
+- HEAP-EXTENT counts the image, and the free region right after it, as part
+  of the extent it ends. The heap has the size it had, from the quarter
+  kept for frames and stacks, of which at least an eighth of what is free
+  remains.
+
+A checkpoint starts its own kernel when the boot disk's differs (D68), and
+that kernel sizes the heap: it finds the image through the boot information
+and the memory map, not through what the first kernel knew. So this helps
+only checkpoints saved by a kernel that has it. An older one that is
+refused can be restored with more memory.

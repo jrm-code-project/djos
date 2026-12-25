@@ -1128,6 +1128,17 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (mov (@ (+ :rsp #xC0)) :rax)
     (mov :rax (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
     (mov (@ (+ :rsp #xB8)) :rax)
+    ;; Above 4 GiB, give the packed stream's pages back: MAP-LISP-HEAP then finds free memory on both
+    ;; sides of the image, in this kernel or in the image's own (D206).
+    (mov :rax #x100000000)
+    (cmp (@ (+ :rsp #x88)) :rax)
+    (jb :sls-free)
+    ,@(sls-packed-start)
+    (mov :rcx :rax)
+    (mov :rdx (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
+    (add :rdx ,+hw-page-mask+)
+    (shr :rdx ,+hw-page-shift+)
+    (call bs-free-pages)
     (jmp :sls-free)
     (:label :sls-none)
     ,@(boot-stamp :find-checkpoint)

@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The heap a checkpoint returns to (D206, 2026-12-24).
+  - CLC-QEMU `sls-listener-checkpoint` (82/82) also compares the heap's size on cold and restored boots of one machine: equal,
+    10,401,873,920 bytes with 16 GiB and 10,804,527,104 with 1.5 GiB of it below 4 GiB. `image-save-and-boot`,
+    `checkpoint-locks` and smoke passed, and the full suite with D204-D206 in it.
+  - The chatbot answered, was saved (687,559,187 bytes) and answered twice after the restore, its first HTTPS call after
+    one retry. No image near the limit has been restored by the new kernel yet.
 - Threads and TCP connections across an image (D205, 2026-12-24).
   - CLC-QEMU `checkpoint-locks` (8/8): a thread holds the network's lock and another mutex when the listener is saved.
     Before the change a new thread with its id made it look alive after the restore, and both stayed locked; now both

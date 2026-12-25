@@ -760,6 +760,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
          (disk (build-genesis-disk! directory :quicklisp t))
          (refresh (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "tools/refresh-format.lisp")))
          (size (ash 10 30))
+         (arenas '())
          (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
          (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
          (descriptor
@@ -793,6 +794,8 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                                                       (format nil "(format t \"DMA-FREE ~~D~~%\" (- (djos-system::iommu-console ~D) (djos-system::iommu-console ~D)))"
                                                               (djos-constants:console-offset :dma-limit)
                                                               (djos-constants:console-offset :dma-next))
+                                                      (format nil "(format t \"ARENA ~~D~~%\" (- (djos-system::%word (+ (djos-system::static-space-base) ~D)) ~D))"
+                                                              (djos-constants:static-offset :dynamic-end) djos-constants:+dynamic-space-start+)
                                                       (if restored (cons descriptor lines) lines))
                                                :port (djos-kernel::qemu-port port) :machine machine
                                                :timeout 600 :qemu-arguments
@@ -805,6 +808,12 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                           (ready (search (if restored "DJOS: checkpoint restored" "DJOS listener:") log)))
                       (is (and startup ready (< startup ready)) "~A" (subseq log (max 0 (- (length log) 1600)))))
                     (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
+                    ;; a large checkpoint above 4 GiB takes nothing from the heap (D206)
+                    (let ((arena (output-number (format nil "~%ARENA") log)))
+                      (format t "~&Arena on ~A: ~D bytes~%" machine arena)
+                      (is (integerp arena))
+                      (is (eql arena (cdr (or (assoc machine arenas :test #'string=)
+                                              (first (push (cons machine arena) arenas)))))))
                     (when restored
                       (is (search (if (eq restored :small) ":FORMAT-UPDATED" ":FORMAT-CURRENT") log))
                       (let ((expanded (output-number (format nil "~%EXPANDED") log))
@@ -851,7 +860,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
            (revision! #\2)
            (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large
                     :machine "q35,max-ram-below-4g=1536M" :high t)
-           (session 45967 '("(quit)") "DJOS listener:"))
+           (session 45967 '("(quit)") "DJOS listener:" :machine "q35,max-ram-below-4g=1536M"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
 
