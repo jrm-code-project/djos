@@ -1,4 +1,6 @@
 # QEMU's graphical console and virtio network are enabled by default.
+# -SerialPort N puts COM1 on 127.0.0.1:N (TCP) instead of this terminal, for scripts.
+param([ValidateRange(0, 65535)][int]$SerialPort = 0)
 $ErrorActionPreference = 'Stop'
 $options = @{
     Name      = 'DJOS'
@@ -6,6 +8,7 @@ $options = @{
     DataDisk  = Join-Path $PSScriptRoot 'data\djos-data.vhdx'
     LinuxDisk = Join-Path $PSScriptRoot 'data\djos-linux.vhdx'
     StoreDisk = 'E:\djos-store.vhdx'
+    SerialPort = $SerialPort
 }
 
 foreach ($path in $options.LinuxDisk, $options.StoreDisk) {
