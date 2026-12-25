@@ -22,6 +22,9 @@
 #                               "/data/djos.core") left on the data disk
 #   .\run-qemu.ps1 -HttpPort 8080   forward the host's 127.0.0.1:8080 to the guest's port 80: after
 #                               (http-serve), browse http://localhost:8080/ (D102)
+#   .\run-qemu.ps1 -SerialPort 4555   put COM1 on the host's 127.0.0.1:4555 (TCP) instead of this
+#                               terminal, for scripts: QEMU's stdio on Windows drops each carriage return
+#                               it reads from a pipe, and any input the guest is not ready to take
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -46,6 +49,7 @@ param(
     [int]$MemoryMB = 16384,
     [int]$Cpus = 6,
     [int]$HttpPort = 0,
+    [ValidateRange(0, 65535)][int]$SerialPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
@@ -75,9 +79,13 @@ $arguments = @(
     '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$disk,format=raw",
-    '-chardev', 'stdio,id=console,signal=off', '-serial', 'chardev:console',
     '-accel', $Accel
 )
+# QEMU does not wait for a client: what COM1 prints before one connects is lost to it
+$console = if ($SerialPort -gt 0) { "socket,id=console,host=127.0.0.1,port=$SerialPort,server=on,wait=off,nodelay=on" }
+           else { 'stdio,id=console,signal=off' }
+$arguments += @('-chardev', $console, '-serial', 'chardev:console')
+if ($SerialPort -gt 0) { Write-Host "COM1 is on 127.0.0.1:$SerialPort (TCP)" }
 if ($Name) { $arguments += @('-name', $Name) }
 if (-not $NoDataDisk) {
     $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)

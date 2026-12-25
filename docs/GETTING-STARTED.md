@@ -230,6 +230,7 @@ Options of `run-qemu.ps1`:
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
 | `-MemoryMB N` | Guest memory in MiB (default 16384) |
 | `-Cpus N` | Virtual processors (default and minimum 6). The listener's threads use them all (section 4.3) |
+| `-SerialPort N` | COM1 on the host's 127.0.0.1:N (TCP) instead of this terminal, for scripts. On Windows QEMU's terminal input drops each carriage return it reads from a pipe and whatever the guest is not ready to take, for example during a long collection; over TCP it waits. Connect early: output printed before that is lost. A form is read as soon as its last `)` arrives |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |

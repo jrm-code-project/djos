@@ -10,7 +10,7 @@ Requires SBCL with Quicklisp and fiveam; QEMU + OVMF at `C:/Program Files/qemu/`
 
 ```powershell
 sbcl --non-interactive --load build.lisp     # build/genesis/djos-genesis{,-selfhost}.{img,vhdx} (CLC genesis disks)
-.\run-qemu.ps1 [-Headless] [-HttpPort N]   # boot the listener disk (D97): CLC runtime + compiler from the initrd, listener on the
+.\run-qemu.ps1 [-Headless] [-HttpPort N] [-SerialPort N]   # boot the listener disk (D97): CLC runtime + compiler from the initrd, listener on the
                                              # window and COM1 (this terminal); 2 GiB, NIC, data disk at /data/; ./run-qemu.sh on Linux/macOS;
                                              # ASDF, UIOP and the Quicklisp client are loaded
 .\run-hyperv.ps1 [-SelfHost] [-Network] [-Window]   # the same disk (or the self-host disk) in a Hyper-V gen 2
