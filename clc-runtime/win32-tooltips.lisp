@@ -10,6 +10,7 @@
 
 ;;; ---- tooltips (tooltips_class32)
 
+(declaim (inline w-tips-of))
 (defun w-tips-of (control)
   "CONTROL's W-TIPS."
   (w-control/extra control))

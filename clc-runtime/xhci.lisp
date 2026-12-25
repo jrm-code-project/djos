@@ -90,13 +90,6 @@ report identifies key transitions, which go to the keyboards' decoder as scan co
   (last (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
   (keys 0))             ; reports taken
 
-(defun xhci-dma (bytes)
-  "Allocate BYTES for controller DMA and return the address, signalling an error if the pool is
-exhausted."
-  (let ((address (%dma-allocate bytes)))
-    (when (zerop address) (error "The DMA pool is exhausted."))
-    address))
-
 (defun %xhci-ref64 (address)
   "The 64-bit word at ADDRESS, read as two 32-bit halves (system.lisp's %MEM-SET64 writes them so, the
 low half first, as xHCI's 64-bit registers take)."
@@ -106,7 +99,7 @@ low half first, as xHCI's 64-bit registers take)."
 
 (defun xring-new ()
   "A producer ring: +XHCI-RING-TRBS+ - 1 TRBs and a Link TRB back to the start that toggles the cycle."
-  (let* ((base (xhci-dma 4096))
+  (let* ((base (dma-allocate 4096))
          (link (+ base (* 16 (- +xhci-ring-trbs+ 1)))))
     (%mem-set64 link base)
     (%mem-set32 (+ link 12) (logior (ash +trb-link+ 10) 2))   ; Toggle Cycle; cycle 0: not yet the HC's
@@ -175,18 +168,17 @@ for their waiters, a keyboard's reports are decoded at once, port changes are dr
 (defun xhci-await (x what trb &key (timeout 2000))
   "Waits for the command completion (WHAT :COMMAND) or transfer event (:TRANSFER) of the TRB at
 address TRB; its entry, or NIL after TIMEOUT milliseconds."
-  (let ((deadline (+ (get-internal-real-time) timeout)))
-    (do () (nil)
-      (xhci-poll-events x)
-      (let* ((place (if (eq what :command) (xhci/completions x) (xhci/transfers x)))
-             (entry (find trb place :key #'first)))
-        (when entry
-          (if (eq what :command)
-              (setf (xhci/completions x) (remove entry (xhci/completions x)))
-              (setf (xhci/transfers x) (remove entry (xhci/transfers x))))
-          (return entry)))
-      (when (> (get-internal-real-time) deadline) (return nil))
-      (thread-yield))))
+  (call-until-true
+   (/ timeout 1000)
+   (lambda ()
+     (xhci-poll-events x)
+     (let* ((place (if (eq what :command) (xhci/completions x) (xhci/transfers x)))
+            (entry (find trb place :key #'first)))
+       (when entry
+         (if (eq what :command)
+             (setf (xhci/completions x) (remove entry (xhci/completions x)))
+             (setf (xhci/transfers x) (remove entry (xhci/transfers x)))))
+       entry))))
 
 (defun xhci-command (x parameter control)
   "Runs a command TRB; its completion code and slot ID (values), or an error when it does not complete."
@@ -303,10 +295,10 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
                       (usb-device/tt-port device) hub-port)
                 (setf (usb-device/tt-slot device) (usb-device/tt-slot parent)
                       (usb-device/tt-port device) (usb-device/tt-port parent)))))
-        (setf (usb-device/input device) (xhci-dma 4096)
-              (usb-device/output device) (xhci-dma 4096)
+        (setf (usb-device/input device) (dma-allocate 4096)
+              (usb-device/output device) (dma-allocate 4096)
               (usb-device/ep0 device) (xring-new)
-              (usb-device/buffer device) (xhci-dma 4096))
+              (usb-device/buffer device) (dma-allocate 4096))
         (%mem-set64 (+ (xhci/dcbaa x) (* 8 slot)) (usb-device/output device))
         (let ((input (xhci-input-context x device)))
           (%mem-set32 (+ input 4) 3)                     ; add the slot and EP0
@@ -364,7 +356,7 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
           (xhci-endpoint-context x input dci 7 max-packet ring :interval interval :average max-packet)
           (let ((code (xhci-command x input (logior (ash +trb-configure-endpoint+ 10) (ash (usb-device/slot device) 24)))))
             (unless (= code 1) (error "~A: Configure Endpoint failed (~D)." (xhci/name x) code)))
-          (let ((keyboard (make-usb-keyboard device dci ring (xhci-dma 4096))))
+          (let ((keyboard (make-usb-keyboard device dci ring (dma-allocate 4096))))
             (setf (usb-device/keyboard device) keyboard)
             ;; the ring kept full of 8-byte transfers
             (dotimes (k (- +xhci-ring-trbs+ 2)) (usb-keyboard-queue keyboard))
@@ -375,8 +367,7 @@ port status), a slot and an address and reads its descriptors; the USB-DEVICE."
 
 (defun usb-wait (milliseconds)
   "Yield to other threads during a USB settling delay of MILLISECONDS."
-  (let ((deadline (+ (get-internal-real-time) milliseconds)))
-    (do () ((> (get-internal-real-time) deadline)) (thread-yield))))
+  (call-until-true (/ milliseconds 1000) (constantly nil)))
 
 (defun usb-hub-port-status (x hub port)
   "PORT's wPortStatus, with wPortChange in bits 16-31."
@@ -502,10 +493,7 @@ SCANCODE-FEED (streams.lisp INPUT-PUMP); returns -1."
 
 (defun xhci-functions ()
   "The xHCI functions: class 0C, subclass 03, programming interface 30."
-  (remove-if-not (lambda (f) (destructuring-bind (bus device function id) f
-                               (declare (ignore id))
-                               (= (ash (pci-read32 bus device function 8) -8) #x0C0330)))
-                 (pci-functions)))
+  (pci-functions-of-class #x0C0330))
 
 (defun xhci-take-ownership (registers)
   "Takes the controller from the firmware (USB Legacy Support capability, xHCI 7.1): sets the OS
@@ -525,7 +513,7 @@ semaphore, waits up to a second for the BIOS one to clear, and turns its SMIs of
 (defun xhci-attach (bus device function)
   "Starts the xHCI controller: the XHCI, or a string saying why not."
   ;; memory decoding and bus mastering, INTx off
-  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400))
+  (pci-enable-bus-master bus device function)
   (let* ((registers (%map-mmio (pci-bar bus device function 0) #x10000))
          (caplength (%mem-ref8 registers))
          (params1 (%mem-ref32 (+ registers 4)))
@@ -542,21 +530,17 @@ semaphore, waits up to a second for the BIOS one to clear, and turns its SMIs of
     (xhci-take-ownership registers)
     ;; stop, then reset
     (%mem-set32 op (logand (%mem-ref32 op) (lognot 1)))
-    (let ((deadline (+ (get-internal-real-time) 1000)))
-      (do () ((or (logbitp 0 (%mem-ref32 (+ op 4))) (> (get-internal-real-time) deadline)))))
+    (call-until-true 1 (lambda () (logbitp 0 (%mem-ref32 (+ op 4)))))
     (%mem-set32 op (ash 1 1))
-    (let ((deadline (+ (get-internal-real-time) 1000)))
-      (do () ((or (and (not (logbitp 1 (%mem-ref32 op))) (not (logbitp 11 (%mem-ref32 (+ op 4)))))
-                  (> (get-internal-real-time) deadline)))))
-    (when (or (logbitp 1 (%mem-ref32 op)) (logbitp 11 (%mem-ref32 (+ op 4))))
+    (unless (call-until-true 1 (lambda () (and (not (logbitp 1 (%mem-ref32 op))) (not (logbitp 11 (%mem-ref32 (+ op 4)))))))
       (return-from xhci-attach "the reset did not finish"))
     (%mem-set32 (+ op #x38) slots)                       ; CONFIG: MaxSlotsEn
     ;; the device context array, with the scratchpad array in entry 0
-    (let ((dcbaa (xhci-dma 4096))
+    (let ((dcbaa (dma-allocate 4096))
           (scratchpads (logior (ash (ldb (byte 5 21) params2) 5) (ldb (byte 5 27) params2))))
       (when (plusp scratchpads)
-        (let ((array (xhci-dma 4096)))
-          (dotimes (i scratchpads) (%mem-set64 (+ array (* 8 i)) (xhci-dma 4096)))
+        (let ((array (dma-allocate 4096)))
+          (dotimes (i scratchpads) (%mem-set64 (+ array (* 8 i)) (dma-allocate 4096)))
           (%mem-set64 dcbaa array)))
       (setf (xhci/dcbaa x) dcbaa)
       (%mem-set64 (+ op #x30) dcbaa))
@@ -564,7 +548,7 @@ semaphore, waits up to a second for the BIOS one to clear, and turns its SMIs of
     (setf (xhci/command-ring x) (xring-new))
     (%mem-set64 (+ op #x18) (logior (xring/base (xhci/command-ring x)) 1))
     ;; the event ring: one segment; interrupter 0, interrupts off
-    (let ((events (xhci-dma 4096)) (erst (xhci-dma 4096)) (ir (+ (xhci/runtime x) #x20)))
+    (let ((events (dma-allocate 4096)) (erst (dma-allocate 4096)) (ir (+ (xhci/runtime x) #x20)))
       (%mem-set64 erst events)
       (%mem-set32 (+ erst 8) +xhci-event-trbs+)
       (setf (xhci/events x) events)

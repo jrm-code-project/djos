@@ -52,7 +52,7 @@ listener its queue of connected sockets and, when the network is to reach it, it
 
 (defun call-with-sockets (thunk)
   "Call THUNK holding the lock of what the programs' sockets share."
-  (if (holding-mutex? *w-socket-lock*) (funcall thunk) (call-with-mutex *w-socket-lock* thunk)))
+  (call-with-recursive-mutex *w-socket-lock* thunk))
 
 (defun w-socket-keep (socket)
   "Another handle has SOCKET, which is returned."

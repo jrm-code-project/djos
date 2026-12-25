@@ -579,6 +579,20 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
   "Defer async callbacks from acquisition through release, including any non-local exit."
   (without-interrupts (call-with-mutex mutex thunk)))
 
+(defun call-with-recursive-mutex (mutex thunk)
+  "Call THUNK holding MUTEX, which the running thread may hold already."
+  (if (holding-mutex? mutex) (funcall thunk) (call-with-mutex mutex thunk)))
+
+(defun call-until-true (seconds thunk)
+  "Call THUNK, letting other threads run in between, until it returns true, its value, or SECONDS (a rational) have passed,
+NIL.  It is called at least once.  For a device's state that nothing announces."
+  (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+    (let next ()
+      (or (funcall thunk)
+          (if (> (get-internal-real-time) deadline)
+              nil
+              (progn (thread-yield) (next)))))))
+
 (setq *link-lock* (make-mutex :name "FASL linker"))
 (setq *file-commit-lock* (make-mutex :name "File commits"))
 

@@ -474,6 +474,61 @@ by exiting the producer thread, avoiding conservative roots on its stack."
                       "WEAK-OLD T" "WEAK-DEAD ((NIL NIL) (NIL NIL)) 2 0"))
       (is (search marker output) "~A" (subseq output (max 0 (- (length output) 1800)))))))
 
+(defparameter *inline-files*
+  '(("/src/ia.lisp" . "(in-package \"COMMON-LISP-USER\")
+(eval-when (:compile-toplevel) (defmacro ia-scale (x) `(* 10 ,x)))
+(defvar *ia-bias* 1)
+(declaim (inline ia-scaled ia-literal ia-shape))
+(defun ia-scaled (x &optional (y (ia-scale x))) (when (minusp x) (return-from ia-scaled (list :below x))) (list x y *ia-bias*))
+(defun ia-literal () '(shared))
+(defun ia-plain (x) (list :plain x))
+(defun ia-shape (x) (list :shape x))
+")
+    ("/src/ib.lisp" . "(in-package \"COMMON-LISP-USER\")
+(defmacro ia-scale (x) (declare (ignore x)) :not-this-one)
+(defun ib-calls (n)
+  (let ((*ia-bias* 7)) (list (ia-scaled (incf n)) (ia-scaled -1) (ia-scaled n (incf n)) (eq (ia-literal) (ia-literal)) n)))
+(defun ib-out-of-line (x) (declare (notinline ia-scaled)) (ia-scaled x))
+(defun ib-asked (x) (declare (inline ia-plain)) (ia-plain x))
+(defun ib-shape (x) (ia-shape x))
+"))
+  "Two files for INLINE-ACROSS-FILES: functions declaimed INLINE, and calls of them.")
+
+(test inline-across-files
+  "A file compiled after another was loaded copies its INLINE functions (D202), with the meaning the first file gave their
+macros; a function redefined, undefined or advised since, or not declaimed, is called."
+  (let ((output (selfhost-boot
+                 "(cold-boot)
+(load-warm-modules)
+(defun build (name) (fasload (compile-file (format nil \"/src/~A.lisp\" name) :output-file (format nil \"/tmp/~A.fasl\" name))))
+(build \"ia\")
+(build \"ib\")
+(format t \"~&FILES-CALLS ~S~%\" (ib-calls 1))
+(defun ia-scaled (x &optional y) (list :new x y))
+(defun ia-plain (x) (list :new x))
+(format t \"~&FILES-KEPT ~S ~S ~S~%\" (first (ib-calls 1)) (ib-out-of-line 3) (ib-asked 4))
+(add-advice 'ia-shape :entry :probe (lambda (arguments) (format t \"~&FILES-ADVISED ~S~%\" arguments)))
+(ib-shape 5)
+(build \"ib\")
+(ib-shape 6)
+(remove-advice 'ia-shape :entry :probe)
+(setf (fdefinition 'ia-shape) (lambda (x) (list :set x)))
+(build \"ib\")
+(format t \"~&FILES-SET ~S ~S~%\" (ib-shape 7) (first (ib-calls 1)))
+(build \"ia\")
+(build \"ib\")
+(defun ia-shape (x) (list :late x))
+(format t \"~&FILES-AGAIN ~S~%\" (ib-shape 8))
+"
+                 :extra-files *inline-files*)))
+    (flet ((has (string) (is (search string output) "missing ~S in:~%~A" string (subseq output (max 0 (- (length output) 3000))))))
+      (has "FILES-CALLS ((2 20 7) (:BELOW -1) (2 3 7) T 3)")
+      (has "FILES-KEPT (2 20 7) (:NEW 3 NIL) (:NEW 4)")
+      (is (not (search "FILES-ADVISED (5)" output)))
+      (has "FILES-ADVISED (6)")
+      (has "FILES-SET (:SET 7) (:NEW 2 NIL)")
+      (has "FILES-AGAIN (:SHAPE 8)"))))
+
 (test native-compile-file
   "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.
 Check LAP encoding, restricted stack accounting, inline byte swapping and

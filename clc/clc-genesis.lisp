@@ -599,6 +599,21 @@ cmd itself, which has no handler for it, and the listener reads Lisp again."
     (check-shell-output output "hello Windows_NT" (format nil "abc~%abc") "^C" (format nil "hostname~%DJOS")
                         (format nil "(+ 1 2)~%3"))))
 
+(test console-held-at-start
+  "A program holds the console before its first thread runs (D91): with the terminal's input thread started
+three seconds late, cmd.exe is by then waiting for a line, and must not take that for the end of its input.
+A launch that fails gives the console back."
+  (let* ((prompt (format nil "~%C:\\>"))
+         (output (shell-session
+                  `((:after ,prompt "echo hello %OS%")
+                    (:after ,prompt "exit")
+                    "(let ((b (make-array 512 :element-type '(unsigned-byte 8)))) (setf (aref b 0) 77 (aref b 1) 90 (aref b 60) 64 (aref b 64) 80 (aref b 65) 69) (list :launch (typep (nth-value 1 (ignore-errors (run-program b :terminal t))) 'error) (djos-system::console-held?) (null djos-system::*console-tty*)))"
+                    "(+ 1 2)"
+                    "(quit)")
+                  :files (wine-console-files "WINDOWS/SYSTEM32/")
+                  :form "(let ((f #'djos-system::tty-start-input)) (setf (fdefinition 'djos-system::tty-start-input) (lambda (terminal) (sleep 3) (funcall f terminal))) (run-program \"/WINDOWS/SYSTEM32/cmd.exe\" :root \"/djos\"))")))
+    (check-shell-output output "hello Windows_NT" "(:LAUNCH T NIL NIL)" (format nil "(+ 1 2)~%3"))))
+
 (test job-control
   "Job control in busybox sh on the listener (D92): Ctrl-Z stops a foreground sleep, jobs lists
 it, fg continues it, still sleeping, and Ctrl-C ends it; cat started in the background stops

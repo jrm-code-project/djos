@@ -980,3 +980,27 @@ gets as `&environment`.
   the start to `:clc-step-landing`, which the unwinder also calls when it returns to or restarts a frame. Such a stepper is in the thread object, as the
   debugger's bindings are gone by then, and ends when the outermost function that records its source returns. The backtrace now shows the
   interrupted function; it used to read a saved register as that frame's return address.
+
+## D202. INLINE across compilation units (D75)
+
+**Problem.** An INLINE call copied the function's body only within the unit that defined it. The runtime is one unit per file and a
+program usually several, so most such declarations did nothing.
+
+**Decision.** A toplevel DEFUN of a name that is declaimed INLINE at that point also saves its body for later units (`saved-body`,
+clc-convert.lisp).
+- **What is saved** is the converted body, not the source as in SBCL: macros are expanded and names resolved once, where the function
+  is defined. A macro that exists only while the first file compiles, or means something else in the second, does no harm.
+- **Declined**, so that the call stays a call: what INLINE declines within a unit too (closures, TAGBODY and so every loop, more than
+  512 nodes), LOAD-TIME-VALUE, and literals with an identity (strings, conses, uninterned symbols), which a copy would not share.
+- **In a build**, the runtime's, the bodies are in a table that lives as long as the build (`*inline-bodies*`). Such units take no body
+  and no declaration from the running system, so the target's build stays equal to the host's, and save none for when they are loaded:
+  programs never copy the runtime's functions.
+- **Otherwise** the body goes into the unit's code. Loading it calls `note-inline-body`, which keeps the body with the function object.
+  A later unit copies it only while that object is the name's definition, so redefining, undefining or advising the function ends it.
+  Callers compiled before keep their copy, as the standard allows.
+- NOTINLINE keeps the call. A call declared INLINE of a function that was not declaimed INLINE when defined stays a call.
+
+**Consequence.** `arrays.lisp` and `floats.lisp` load before PROCLAIM exists, so they declaim at compile time only:
+`(eval-when (:compile-toplevel) (proclaim '(inline ...)))`.
+
+**Not yet.** COMPILE-FILE does not pass bodies on to a file compiled before the first is loaded.

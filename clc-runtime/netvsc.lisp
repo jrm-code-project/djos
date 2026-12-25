@@ -47,11 +47,6 @@ Incoming Ethernet frames and RNDIS control replies wait in separate queues."
   (next 0)                              ; the next send slot
   (request 1))                          ; the next RNDIS request ID
 
-(defun %memory-octets (address n)
-  "Copy N bytes from memory at ADDRESS into a fresh octet array."
-  (let ((v (make-array n :element-type '(unsigned-byte 8))))
-    (dotimes (i n v) (setf (aref v i) (%mem-ref8 (+ address i))))))
-
 (defun packet-transaction (packet)
   "Read the 64-bit transaction ID from the VMBus packet descriptor at PACKET."
   (+ (%mem-ref32 (+ packet 8)) (ash (%mem-ref32 (+ packet 12)) 32)))
@@ -85,14 +80,14 @@ completion's message, or NIL if the ring was full."
   "Takes the RNDIS message at M in the receive buffer: a frame is queued, a control completion kept."
   (let ((type (%mem-ref32 m)))
     (cond ((= type 1)                                       ; PACKET_MSG
-           (let ((cell (list (%memory-octets (+ m 8 (%mem-ref32 (+ m 8))) (%mem-ref32 (+ m 12))))))
+           (let ((cell (list (%memory-bytes (+ m 8 (%mem-ref32 (+ m 8))) (%mem-ref32 (+ m 12))))))
              (if (netvsc/frames nv)
                  (setf (cdr (netvsc/last nv)) cell)
                  (setf (netvsc/frames nv) cell))
              (setf (netvsc/last nv) cell)))
           ((member type '(#x80000002 #x80000004 #x80000005))  ; INITIALIZE, QUERY, SET completions
            (setf (netvsc/control nv)
-                 (cons (%memory-octets m (min 4096 (%mem-ref32 (+ m 4)))) (netvsc/control nv)))))))
+                 (cons (%memory-bytes m (min 4096 (%mem-ref32 (+ m 4)))) (netvsc/control nv)))))))
 
 (defun netvsc-ack (nv transaction)
   "Completes the host's transfer page packet TRANSACTION (NVSP 108, success), so the host reuses its
@@ -252,7 +247,7 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
         (%mem-set32 (+ p 4) 6)
         (%mem-set32 (+ p 8) (if (<= version #x40000) 1 30))
         (nvsp-tell ch))
-      (let* ((receive (hv-page (* 4096 +netvsc-receive-pages+)))
+      (let* ((receive (dma-allocate (* 4096 +netvsc-receive-pages+)))
              (handle (hv-gpadl relid receive +netvsc-receive-pages+)))
         (when (zerop handle)
           (return-from netvsc-open (format nil "the receive buffer's GPADL failed: ~A" *hv-gpadl-problem*)))

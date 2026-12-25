@@ -131,6 +131,9 @@ CL-USER> (cube 3)
 - **`fasl-binary-equal`** compares two files byte for byte. The self-host check uses
   it to see that the compiler reproduces itself.
 
+Functions declaimed `inline` are copied into the calls in their own file, and in files
+compiled after theirs is loaded; reload and recompile the callers after changing one.
+
 Forms typed at the listener are evaluated, not compiled; use `compile-file` and
 `fasload` for native code.
 

@@ -11,12 +11,15 @@
 
 (in-package "DJOS-SYSTEM")
 
+;; At compile time only: PROCLAIM (eval.lisp) does not exist yet when this file loads.
+(eval-when (:compile-toplevel) (proclaim '(inline double?)))
 (defun double? (x)
   "Test whether X has the boxed double-float representation."
   (widetag-is x #.(djos-constants:widetag :double-float)))
 (defun floatp (x)
   "Recognize both immediate single floats and boxed double floats."
   (or (single-float? x) (double? x)))
+(eval-when (:compile-toplevel) (proclaim '(inline complexp)))
 (defun complexp (x)
   "Test whether X is a complex object with real and imaginary components."
   (widetag-is x #.(djos-constants:widetag :complex)))
@@ -412,6 +415,7 @@
   "Return a unit float to select double precision for a double X and single precision otherwise."
   (if (double? x) 1d0 1.0))
 
+(eval-when (:compile-toplevel) (proclaim '(inline as-double)))
 (defun as-double (x)
   "Convert X to double precision for the transcendental kernels."
   (to-double x))

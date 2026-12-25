@@ -4,6 +4,27 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- A program holds the console before it runs (D91, 2026-12-24). RUN-PROGRAM
+  started the program's thread and only then made its group the terminal's
+  foreground; a program that read first got -EIO, which cmd.exe took for the
+  end of its input. `interactive-cmd` failed so now and then under load (in
+  the full suite, and once in 19 runs of the commit before). With the gap
+  widened to 3 s it failed at once; the new test `console-held-at-start`
+  keeps the launch that slow.
+- INLINE across units (D202, 2026-12-24). New CLC-QEMU tests:
+  `inline-across-units`, the 16 cases of `inline-evaluation` with functions
+  and calls in different units, against the host; `inline-across-files`, two
+  files compiled on the target: a macro only the first has, a literal's
+  identity, NOTINLINE, a function redefined, set and advised. Eight small
+  functions of the runtime are declaimed INLINE; across modules this makes it
+  4,909 bytes smaller (of 64 MB of objects). Speed was not measured.
+- Repeated patterns in the runtime became functions that take functions
+  (2026-12-24): `call-with-recursive-mutex`, `call-until-true` (a poll with a
+  deadline), `some-pci-capability`, `pci-functions-of-class`,
+  `attach-block-controllers`, `find-mount`, `float-quotient`; the drivers' and
+  the Win32 locks' own functions are written with them, and three DMA
+  allocators are `dma-allocate`. The resets of virtio, xHCI and e1000 now
+  yield while they wait.
 - Inline calls evaluate as calls do (2026-12-24). A DEFUN that is not at
   toplevel, inside a LET or a function, now forgets the body kept for later
   INLINE calls and a slot reader of that name; before, those calls ran the

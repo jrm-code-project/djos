@@ -25,6 +25,8 @@
 ;; *ARRAY-HEADER-SLOTS* in clc-prims.lisp)
 (%static-set #.(djos-constants:static-root :array-layout) (find-layout 'array-header))
 
+;; At compile time only: PROCLAIM (eval.lisp) does not exist yet when this file loads.
+(eval-when (:compile-toplevel) (proclaim '(inline simple-vector-p)))
 (defun simple-vector-p (x)
   "Test for a native simple vector of element type T."
   (widetag-is x #.(djos-constants:widetag :simple-vector)))

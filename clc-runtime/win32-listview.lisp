@@ -8,6 +8,7 @@
 
 ;;; ---- list views (SysListView32)
 
+(declaim (inline w-listview-of))
 (defun w-listview-of (control)
   "CONTROL's W-LISTVIEW."
   (w-control/extra control))

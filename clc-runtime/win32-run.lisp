@@ -478,13 +478,20 @@ and the signal when an exception or Ctrl-C ended it); without, the PROCESS (D122
                             (and *debugger-interactive* wait (null input)
                                  (not output-supplied?) (not error-output-supplied?)))
                         (console-tty)))
-         (process (w-start w name (if (typep program '(or string pathname)) nil program) output error-output
-                           (lambda (process)
-                             (when (stringp arguments)
-                               (setf (win32/command-line w) (concatenate 'string (w-quote-argument name) " " arguments)))
-                             (when input (setf (process/input process) (list input)))
-                             (setf (process/terminal process) terminal))))
-         (tty-thread (and terminal (tty-attach terminal process))))
+         (holder nil) (started nil)
+         (process (unwind-protect
+                       (prog1 (w-start w name (if (typep program '(or string pathname)) nil program) output error-output
+                                       (lambda (process)
+                                         (when (stringp arguments)
+                                           (setf (win32/command-line w)
+                                                 (concatenate 'string (w-quote-argument name) " " arguments)))
+                                         (when input (setf (process/input process) (list input)))
+                                         (when terminal
+                                           (setq holder process)
+                                           (tty-attach terminal process))))
+                         (setq started t))
+                    (when (and holder (not started)) (tty-detach terminal holder))))
+         (tty-thread (and terminal (tty-start-input terminal))))
     (cond (wait (process-wait process)
                 (when tty-thread (join-thread tty-thread))
                 (values (process/exit-code process) (process/signal process)))

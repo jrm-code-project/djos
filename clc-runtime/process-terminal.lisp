@@ -123,8 +123,9 @@ look whether that process ended, so it never takes a byte meant for the listener
 
 (defun tty-attach (terminal process)
   "Makes PROCESS hold the console's TERMINAL: the leader of its session, its group the foreground,
-the terminal's modes back to Linux's defaults and nothing typed pending; then starts its input
-thread, which it returns."
+the terminal's modes back to Linux's defaults and nothing typed pending.  To be called before PROCESS's
+first thread runs: a read from outside the foreground group fails, which a program takes for the end of
+its input.  TTY-START-INPUT follows once it runs, or TTY-DETACH if it never does."
   (call-with-mutex (tty/lock terminal)
                    (lambda ()
                      (let ((fresh (make-tty)))
@@ -138,7 +139,16 @@ thread, which it returns."
                            (tty/line terminal) '()
                            (tty/queue terminal) '()
                            (tty/leader terminal) process)))
-  (setf (process/terminal process) terminal)
+  (setf (process/terminal process) terminal))
+
+(defun tty-detach (terminal process)
+  "Takes the console's TERMINAL from PROCESS, which held it but was never started."
+  (call-with-mutex (tty/lock terminal)
+                   (lambda ()
+                     (when (eq (tty/leader terminal) process) (setf (tty/leader terminal) nil)))))
+
+(defun tty-start-input (terminal)
+  "Starts and returns the input thread of TERMINAL, which a running process holds."
   (make-thread (lambda () (tty-run-input terminal)) :name "terminal input"))
 
 (defun tty-available (terminal)

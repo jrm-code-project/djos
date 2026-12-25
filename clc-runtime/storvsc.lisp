@@ -24,11 +24,11 @@
 counter. StorVSC serializes its LUNs' use of the shared data buffer with the channel mutex."
   (relid nil :read-only t) (connection nil :read-only t)
   (rings nil :read-only t)                                 ; outbound ring header; the inbound one is 17 pages on
-  (packet (hv-page 8192) :read-only t)              ; the packet being built at 0, the last one read at 4096
-  (request (hv-page 4096) :read-only t)             ; the last reply's vstor packet at 0, scratch beyond
+  (packet (dma-allocate 8192) :read-only t)              ; the packet being built at 0, the last one read at 4096
+  (request (dma-allocate 4096) :read-only t)             ; the last reply's vstor packet at 0, scratch beyond
   (transaction 1)
   (max-bytes +block-buffer+)
-  (buffer (hv-page +block-buffer+) :read-only t)   ; data, shared by the channel's LUNs
+  (buffer (dma-allocate +block-buffer+) :read-only t)   ; data, shared by the channel's LUNs
   (mutex (make-mutex :name "StorVSC channel") :read-only t))
 
 (defun channel-in (ch)

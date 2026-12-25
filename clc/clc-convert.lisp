@@ -233,20 +233,121 @@ consulting global expansions, constants and dynamic values."
   "FORM may replace a function: later calls in this unit no longer get the body or the slot access it had."
   (let ((name (and *inline-definitions* (defined-name form))))
     (when name
-      (remhash name *inline-definitions*)
+      (setf (gethash name *inline-definitions*) nil)
+      (when *inline-bodies* (remhash name *inline-bodies*))
       ;; a function of an accessor's name replaces it
       (remhash name *structure-functions*))))
 
 (defun convert-toplevel (form env)
-  "Keep the converted closure of a top-level DEFUN for later calls in this unit.  Converting it forgets a previous
-definition first (FORGET-DEFINITION), so that recursive calls are calls."
+  "Keep the converted closure of a top-level DEFUN for later calls in this unit, and the body of one declaimed INLINE for
+later units.  Converting it forgets a previous definition first (FORGET-DEFINITION), so that recursive calls are calls."
   (let ((name (and *inline-definitions* (defined-name form))))
     (let ((node (convert form env)))
       (when (and name (gcall-node? node) (null (fourth form)))
         (let ((closure (second (gcall-node/args node))))
           (when (closure-node? closure)
-            (setf (gethash name *inline-definitions*) (closure-node/fn closure)))))
+            (setf (gethash name *inline-definitions*) (closure-node/fn closure)
+                  node (save-definition name (closure-node/fn closure) node)))))
       node)))
+
+(defun save-definition (name fn node)
+  "Keep the body of FN, NAME's new definition, for the units compiled later, if NAME is declaimed INLINE (D202).  NODE
+installs the definition; the node to use instead, which in a unit that is no part of a build saves the body when loaded."
+  (let ((body (and (eq (inline-policy name nil) 'inline) (saved-body fn))))
+    (cond ((null body) node)
+          (*inline-bodies* (setf (gethash name *inline-bodies*) body) node)
+          (t (make-gcall-node (sys "NOTE-INLINE-BODY") (list node (const name) (const body)))))))
+
+(defun inline-definition (name)
+  "The FN whose body an INLINE call of the global function NAME may copy, or NIL: this unit's definition, else the body
+saved by a unit before it in the build, or by a file that was loaded."
+  (multiple-value-bind (fn known?) (gethash name *inline-definitions*)
+    (if known?
+        fn
+        (let ((body (if *inline-bodies*
+                        (gethash name *inline-bodies*)
+                        #+sbcl nil #-sbcl (djos-system::loaded-inline-body name))))
+          (setf (gethash name *inline-definitions*) (and body (restored-fn body)))))))
+
+(defconstant +inline-budget+ 512 "The most IR nodes an INLINE call copies.")
+
+(defun saved-body (fn)
+  "FN, fresh from conversion, as a list RESTORED-FN makes an equal function of in another unit, or NIL.  The list is
+(name nreq nopt rest? variables body): macros are expanded and names resolved in it, so what they mean where the call is
+does not matter.  A node is a list of its kind and fields, a variable or a block a number.
+Declined are what INLINE-COPY declines, LOAD-TIME-VALUE, and literals with an identity, which a copy in another file
+would not share."
+  (let ((variables '()) (blocks '()) (budget +inline-budget+))
+    (labels ((decline () (return-from saved-body nil))
+             (portable-symbol (symbol) (if (or (null symbol) (symbol-package symbol)) symbol (decline)))
+             (variable (var)
+               (or (position var variables)
+                   (progn (setf variables (append variables (list var))) (1- (length variables)))))
+             (exit (blk)
+               (or (position blk blocks)
+                   (progn (setf blocks (append blocks (list blk))) (1- (length blocks)))))
+             (field (type value)
+               (case type
+                 ((:node) (save value))
+                 ((:nodes) (mapcar #'save value))
+                 ((:var) (variable value))
+                 ((:vars) (mapcar #'variable value))
+                 ((:blk) (exit value))
+                 ((:symbol) (if (symbolp value) (portable-symbol value) (decline)))
+                 ((:datum) (cond ((symbolp value) (portable-symbol value))
+                                 ((or (numberp value) (characterp value)) value)
+                                 (t (decline))))
+                 (t (decline))))
+             (save (node)
+               (when (minusp (decf budget)) (decline))
+               ;; the keywords a &KEY list accepts: a literal, but no program sees it
+               (when (and (gcall-node? node) (eq (gcall-node/name node) (sys "CHECK-KEYS")))
+                 (destructuring-bind (keys accepted others) (gcall-node/args node)
+                   (return-from save
+                     (list :gcall (gcall-node/name node)
+                           (list (save keys) (list :const (const-node/value accepted)) (save others))))))
+               (cons (node/kind node)
+                     (mapcan (lambda (description)
+                               (unless (fourth description)
+                                 (list (field (second description) (funcall (third description) node)))))
+                             (node-fields node)))))
+      (let ((body (save (fn/body fn))))
+        (list (and (symbolp (fn/name fn)) (portable-symbol (fn/name fn))) (fn/nreq fn) (fn/nopt fn) (and (fn/rest? fn) t)
+              (mapcar (lambda (var)
+                        (let ((name (var/name var)) (special (and (var/special var) t)))
+                          (list (if special (portable-symbol name) (and (symbol-package name) name))
+                                special (portable-symbol (var/check var)) (portable-symbol (var/elements var)))))
+                      variables)
+              body)))))
+
+(defun restored-fn (saved)
+  "The function that SAVED, a SAVED-BODY, describes, to be copied by INLINE-COPY."
+  (destructuring-bind (name nreq nopt rest? variables body) saved
+    (let* ((fn (make-fn :name name :nreq nreq :nopt nopt :rest? rest?))
+           (vars (map 'vector (lambda (variable)
+                                (destructuring-bind (name special check elements) variable
+                                  (make-var name special fn check elements)))
+                      variables))
+           (blocks '()))
+      (labels ((exit (number)
+                 (cdr (or (assoc number blocks)
+                          (first (push (cons number (make-blk :name nil :owner fn)) blocks)))))
+               (field (type value)
+                 (case type
+                   ((:node) (restore value))
+                   ((:nodes) (mapcar #'restore value))
+                   ((:var) (svref vars value))
+                   ((:vars) (mapcar (lambda (number) (svref vars number)) value))
+                   ((:blk) (exit value))
+                   (t value)))
+               (restore (saved)
+                 (destructuring-bind (kind &rest values) saved
+                   (apply (gethash kind *node-constructors*)
+                          (mapcar (lambda (description value) (field (second description) value))
+                                  (remove-if #'fourth (gethash kind *node-kinds*))
+                                  values)))))
+        (setf (fn/body fn) (restore body))
+        fn))))
 
 (defun inline-copy (fn nargs)
   "Copy a small converted function for the existing immediate-lambda inliner.
@@ -255,7 +356,7 @@ and jump scopes rather than sharing mutable analysis state. Never expand macros 
   (when (and fn *optimize* (inlinable? fn nargs))
     (let ((copy (make-fn :name (fn/name fn) :parent *current-fn* :lambda-list (fn/lambda-list fn)
                          :nreq (fn/nreq fn) :nopt (fn/nopt fn) :rest? (fn/rest? fn)))
-          (bindings nil) (budget 512))
+          (bindings nil) (budget +inline-budget+))
       (labels ((fresh (var)
                  (let ((v (make-var (var/name var) (var/special var) copy (var/check var) (var/elements var))))
                    (push (cons var v) bindings)
@@ -469,7 +570,7 @@ NIL. AREF itself takes more than one as a list. CHAR reads like AREF (D182)."
                     (expanded (cond ((list-search-form form env)) ((property-search-form form)) (expander (funcall expander form env)) (t form))))
                (if (eq expanded form)
                    (let ((copy (and (eq policy 'inline) *inline-definitions*
-                                    (inline-copy (gethash op *inline-definitions*) (length args))))
+                                    (inline-copy (inline-definition op) (length args))))
                          (nodes (convert-arguments args env)))
                      (if copy (make-call-node copy nodes) (make-gcall-node op nodes)))
                    (convert expanded env)))))))

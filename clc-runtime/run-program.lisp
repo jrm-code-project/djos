@@ -131,6 +131,7 @@ NIL when PROGRAM is its octets."
              (let ((task (make-task process thread (process/pid process))))
                (setf (process/tasks process) (list task))
                (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
+               (when (process/terminal process) (tty-attach (process/terminal process) process))
                (let ((block (%user-thread-create space start rsp thread)))
                  (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
                  (setf (thread/block thread) block
@@ -138,9 +139,10 @@ NIL when PROGRAM is its octets."
                        (process-task/block task) block
                        started t))))
         (when (and started (process/terminal process))
-          (setq tty-thread (tty-attach (process/terminal process) process)))
+          (setq tty-thread (tty-start-input (process/terminal process))))
         (unless started
           (when process
+            (when (process/terminal process) (tty-detach (process/terminal process) process))
             (call-with-mutex *process-lock*
                              (lambda () (setq *processes* (remove thread *processes* :key #'car)))))
           (%address-space-free space)))

@@ -50,14 +50,12 @@ supplies a request function for another transport."
 
 (defun virtio-isr (bus device function)
   "The mapped ISR status byte of a modern virtio function (capability type 3), or NIL."
-  (let ((cap (if (logbitp 20 (pci-read32 bus device function 4))
-                 (logand (pci-read8 bus device function #x34) #xFC)
-                 0)))
-    (do () ((not (plusp cap)) nil)
-      (when (and (= (pci-read8 bus device function cap) 9) (= (pci-read8 bus device function (+ cap 3)) 3))
-        (let ((base (pci-bar bus device function (pci-read8 bus device function (+ cap 4)))))
-          (return (and (plusp base) (%map-mmio (+ base (pci-read32 bus device function (+ cap 8))) 4096)))))
-      (setq cap (logand (pci-read8 bus device function (+ cap 1)) #xFC)))))
+  (some-pci-capability
+   bus device function
+   (lambda (cap)
+     (when (and (= (pci-read8 bus device function cap) 9) (= (pci-read8 bus device function (+ cap 3)) 3))
+       (let ((base (pci-bar bus device function (pci-read8 bus device function (+ cap 4)))))
+         (and (plusp base) (%map-mmio (+ base (pci-read32 bus device function (+ cap 8))) 4096)))))))
 
 (defun block-queue-setup (common notify multiplier msix &optional (interrupts (/= msix #xFFFF)))
   "Sets up queue 0 for requests of three descriptors, interrupting through MSI-X entry MSIX
@@ -65,7 +63,7 @@ supplies a request function for another transport."
   (%mem-set16 (+ common 22) 0)
   (let ((size (min 64 (%mem-ref16 (+ common 24)))))
     (when (< size 3) (error "virtio-blk: queue 0 has ~D entries" size))
-    (let ((page (net-dma 4096)))
+    (let ((page (dma-allocate 4096)))
       (%mem-set16 (+ common 24) size)
       (%mem-set16 (+ common 26) msix)
       (%mem-set64 (+ common 32) page)
@@ -78,7 +76,7 @@ supplies a request function for another transport."
 (defun virtio-blk-attach (bus device function)
   "Starts the virtio-blk function: the BLOCK-DEVICE, or a string saying why not."
   ;; memory decoding, bus mastering, INTx off
-  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400))
+  (pci-enable-bus-master bus device function)
   (let ((regions (virtio-regions bus device function))
         (vector (allocate-vector)))
     (unless regions (return-from virtio-blk-attach "virtio capabilities missing"))
@@ -86,8 +84,7 @@ supplies a request function for another transport."
       (flet ((status (s) (%mem-set8 (+ common 20) s))
              (features (select) (%mem-set32 common select) (%mem-ref32 (+ common 4))))
         (status 0)                                              ; reset
-        (let ((deadline (+ (get-internal-real-time) 1000)))
-          (do () ((or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline)))))
+        (call-until-true 1 (lambda () (zerop (%mem-ref8 (+ common 20)))))
         (status 1)                                              ; ACKNOWLEDGE
         (status 3)                                              ; DRIVER
         (let ((low (features 0)) (high (features 1)))
@@ -116,11 +113,29 @@ supplies a request function for another transport."
                 (setq vector 0))
               (let ((d (make-block-device (format nil "virtio-blk at ~D:~D.~D" bus device function)
                                            queue sectors (logbitp 5 low) vector
-                                           (net-dma 64) (net-dma +block-buffer+))))
+                                           (dma-allocate 64) (dma-allocate +block-buffer+))))
                 (when (and (plusp vector) (not msix)) (setf (block-device/isr d) isr))
                 d))))))))
 
 (defvar *block-devices* :unknown "The block devices once BLOCK-DEVICES has looked for them.")
+
+(defun attach-block-controllers (functions kind interrupt attach)
+  "Call ATTACH with the bus, device and function of each of the PCI FUNCTIONS, controllers of the KIND named; the
+BLOCK-DEVICEs of all.  ATTACH returns a list of them, or a string saying why there are none, as an error it signals
+does.  Each is reported, with INTERRUPT, the name of what announces its completions."
+  (mapcan (lambda (f)
+            (destructuring-bind (bus device function &rest id) f
+              (declare (ignore id))
+              (let ((devices (handler-case (funcall attach bus device function)
+                               (error (e) (format nil "~A" e)))))
+                (cond ((stringp devices)
+                       (format t "~&DJOS: block: ~A at ~D:~D.~D: ~A~%" kind bus device function devices)
+                       '())
+                      (t (dolist (d devices (copy-list devices))
+                           (format t "~&DJOS: block: ~A, ~D sectors (~D MiB), ~:[polled~;~A vector ~D~]~%"
+                                   (block-device/name d) (block-device/sectors d) (floor (block-device/sectors d) 2048)
+                                   (plusp (block-device/vector d)) interrupt (block-device/vector d))))))))
+          functions))
 
 (defun block-devices ()
   "The block devices (virtio-blk, then NVMe namespaces, nvme.lisp, then SATA disks, ahci.lisp,

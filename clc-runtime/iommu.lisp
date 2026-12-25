@@ -42,10 +42,7 @@ first."
 
 (defun iommu-wait (description test)
   "Yield until TEST succeeds, signalling an error naming DESCRIPTION after two seconds."
-  (let ((deadline (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
-    (do () ((funcall test))
-      (when (> (get-internal-real-time) deadline) (error "IOMMU: ~A does not complete." description))
-      (thread-yield))))
+  (or (call-until-true 2 test) (error "IOMMU: ~A does not complete." description)))
 
 (defun iommu-command (u bit)
   "Sets global command BIT and waits for the same bit of the global status.  GCMD's other bits are

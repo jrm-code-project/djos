@@ -131,7 +131,13 @@ lexical variable bindings take precedence.")
 (defvar *specials* (make-hash-table :test #'eq)
   "Set of globally special names known to CLC, including proclamations from earlier compilation units.")
 (defvar *inline-policies* nil "Function declarations in source order in the current compilation unit.")
-(defvar *inline-definitions* nil "Converted definitions available to subsequent calls in this unit.")
+(defvar *inline-definitions* nil
+  "The converted definitions this unit's INLINE calls may copy: function name -> FN, or NIL for one it may not.  A name
+that is absent has no definition in this unit so far (INLINE-DEFINITION).")
+(defvar *inline-bodies* nil
+  "While units are compiled as one build, the runtime's: the saved bodies (SAVED-BODY) of the functions declaimed INLINE
+in the units before, by name.  Such a build must not depend on the system that runs it, so it takes no body and no
+declaration from there, and its units save none for when they are loaded.")
 (defvar *structure-functions* nil
   "The slot readers, writers and predicates of the structures this unit has defined so far (D177): name
 -> (primitive layout-cell index).")
@@ -176,7 +182,9 @@ What a macro makes is not in it, so that code counts as the macro call's.")
     (let next ((entries env))
       (if (endp entries)
           (or (and *inline-policies* (gethash key *inline-policies*))
-              #-sbcl (get key 'djos-system::inline-policy))
+              (if *inline-bodies*
+                  (and (gethash key *inline-bodies*) 'inline)
+                  #+sbcl nil #-sbcl (get key 'djos-system::inline-policy)))
           (let ((entry (first entries)))
             (case (first entry)
               (:declarations

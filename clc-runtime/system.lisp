@@ -410,12 +410,11 @@ the interface class GUID as its 16 bytes.")
   "Copy N bytes from FROM to TO in increasing address order, without compensating for overlap."
   (dotimes (i n) (%mem-set8 (+ to i) (%mem-ref8 (+ from i)))))
 
-(defun hv-page (bytes)
-  "Reserve BYTES of DMA memory for Hyper-V and return its address, signalling an error on
-exhaustion."
-  (let ((a (%dma-allocate bytes)))
-    (when (zerop a) (error "The DMA pool is exhausted."))
-    a))
+(defun dma-allocate (bytes)
+  "The address of BYTES of zeroed memory from the DMA pool; an error when it is exhausted."
+  (let ((address (%dma-allocate bytes)))
+    (when (zerop address) (error "The DMA pool is exhausted."))
+    address))
 
 (defun hv-code-page ()
   "A page of code memory (D108: read-only and executable), for the hypercall page the hypervisor fills
@@ -437,11 +436,11 @@ with its own code: DMA pages are no-execute."
   "The guest OS ID, the hypercall page and the SynIC (SINT2 unmasked, polled); true if the hypercall
 page is enabled."
   (setq *hv-hypercall* (hv-code-page)
-        *hv-input* (hv-page #.djos-constants:+hw-page-bytes+)
-        *hv-simp* (hv-page #.djos-constants:+hw-page-bytes+)
-        *hv-message* (hv-page #.djos-constants:+hw-page-bytes+)
-        *hv-monitor* (hv-page #.(* 2 djos-constants:+hw-page-bytes+)))
-  (let ((siefp (hv-page #.djos-constants:+hw-page-bytes+)))
+        *hv-input* (dma-allocate #.djos-constants:+hw-page-bytes+)
+        *hv-simp* (dma-allocate #.djos-constants:+hw-page-bytes+)
+        *hv-message* (dma-allocate #.djos-constants:+hw-page-bytes+)
+        *hv-monitor* (dma-allocate #.(* 2 djos-constants:+hw-page-bytes+)))
+  (let ((siefp (dma-allocate #.djos-constants:+hw-page-bytes+)))
     (setq *hv-siefp* siefp)
     (%wrmsr (hv-msr 1) 0 0)
     (%wrmsr (hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
@@ -569,7 +568,7 @@ stops at the first message the host does not take: a GPADL missing a body never 
 
 (defun hv-open (relid)
   "Opens channel RELID with rings of 1 + 16 pages each way: the address of the rings, or NIL."
-  (let* ((rings (hv-page (* #.(* 2 djos-constants:+vkbd-ring-pages+) #.djos-constants:+hw-page-bytes+)))
+  (let* ((rings (dma-allocate (* #.(* 2 djos-constants:+vkbd-ring-pages+) #.djos-constants:+hw-page-bytes+)))
          (handle (hv-gpadl relid rings #.(* 2 djos-constants:+vkbd-ring-pages+))))
     (unless (zerop handle)
       (let ((p (hv-message-start 5)))

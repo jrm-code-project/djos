@@ -361,7 +361,7 @@
 
 (defun standard-method? (x)
   "Test whether X belongs to STANDARD-METHOD or one of its subclasses."
-  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'standard-method *classes*))))
+  (instance-of-class-named? x 'standard-method))
 
 (defun print-standard-object (x stream)
   "Delegate printing X on STREAM to the PRINT-OBJECT generic function."

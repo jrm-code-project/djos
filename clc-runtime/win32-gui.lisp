@@ -340,6 +340,7 @@ else the move is a WM_MOUSEMOVE."
           (unless (eq (logtest (car b) old) (logtest (car b) buttons))
             (win32-mouse x y :button (cdr b) :down (logtest (car b) buttons)))))))
 
+(declaim (inline w-color))
 (defun w-color (red green blue)
   "Pack RED, GREEN and BLUE into a canvas pixel for GUI drawing."
   (rgb red green blue))

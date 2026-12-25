@@ -34,10 +34,7 @@ queue pairs and shared DMA buffer; MAX-BYTES limits each transfer to what both c
 
 (defun nvme-functions ()
   "The NVMe functions: PCI class 01 (mass storage), subclass 08 (NVM), interface 02 (NVMe)."
-  (remove-if-not (lambda (f) (destructuring-bind (bus device function id) f
-                               (declare (ignore id))
-                               (= (ash (pci-read32 bus device function 8) -8) #x010802)))
-                 (pci-functions)))
+  (pci-functions-of-class #x010802))
 
 (defun %nvme-ref64 (a)
   "Read a little-endian 64-bit register at A as two 32-bit words, low word first."
@@ -50,15 +47,13 @@ head by writing VALUE to its doorbell."
 
 (defun nvme-wait-ready (c ready seconds)
   "Waits until CSTS.RDY is READY (1 or 0), at most SECONDS; signals an error otherwise or on CSTS.CFS."
-  (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-    (do () ((let ((csts (%mem-ref32 (+ (nvme/registers c) #x1C))))
-              (when (= csts #xFFFFFFFF) (error "~A: the controller does not answer" (nvme/name c)))
-              (when (logbitp 1 csts) (error "~A: controller fatal status" (nvme/name c)))
-              (= (logand csts 1) ready))
-            t)
-      (when (> (get-internal-real-time) deadline)
-        (error "~A: CSTS.RDY did not become ~D" (nvme/name c) ready))
-      (thread-yield))))
+  (or (call-until-true seconds
+                       (lambda ()
+                         (let ((csts (%mem-ref32 (+ (nvme/registers c) #x1C))))
+                           (when (= csts #xFFFFFFFF) (error "~A: the controller does not answer" (nvme/name c)))
+                           (when (logbitp 1 csts) (error "~A: controller fatal status" (nvme/name c)))
+                           (= (logand csts 1) ready))))
+      (error "~A: CSTS.RDY did not become ~D" (nvme/name c) ready)))
 
 (defun nvme-command (c admin-p opcode &key (nsid 0) (prp1 0) (prp2 0) (cdw10 0) (cdw11 0) (cdw12 0))
   "Submits one command to the admin or the I/O queue and waits for its completion; returns its
@@ -111,7 +106,7 @@ DW0, or signals an error with the status."
 (defun nvme-attach (bus device function)
   "Starts the NVMe controller: a list of its namespaces' BLOCK-DEVICEs, or a string saying why not."
   ;; memory decoding, bus mastering, INTx off
-  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400))
+  (pci-enable-bus-master bus device function)
   (let* ((registers (%map-mmio (pci-bar bus device function 0) #x2000))
          (cap (%nvme-ref64 registers))
          (vector (allocate-vector))
@@ -125,10 +120,10 @@ DW0, or signals an error with the status."
     ;; reset: CC.EN clear, then wait for CSTS.RDY to clear
     (%mem-set32 (+ registers #x14) 0)
     (nvme-wait-ready c 0 timeout)
-    (setf (nvme/asq c) (net-dma 4096) (nvme/acq c) (net-dma 4096)
-          (nvme/iosq c) (net-dma 4096) (nvme/iocq c) (net-dma 4096)
-          (nvme/identify c) (net-dma 4096) (nvme/prp-list c) (net-dma 4096)
-          (nvme/buffer c) (net-dma +block-buffer+))
+    (setf (nvme/asq c) (dma-allocate 4096) (nvme/acq c) (dma-allocate 4096)
+          (nvme/iosq c) (dma-allocate 4096) (nvme/iocq c) (dma-allocate 4096)
+          (nvme/identify c) (dma-allocate 4096) (nvme/prp-list c) (dma-allocate 4096)
+          (nvme/buffer c) (dma-allocate +block-buffer+))
     (dotimes (i 15) (%mem-set64 (+ (nvme/prp-list c) (* 8 i)) (+ (nvme/buffer c) (* 4096 (1+ i)))))
     (%mem-set32 (+ registers #x24) (logior (1- +nvme-entries+) (ash (1- +nvme-entries+) 16)))  ; AQA
     (%mem-set64 (+ registers #x28) (nvme/asq c))
@@ -199,17 +194,4 @@ namespace NSID of D's controller (D's QUEUE slot)."
 
 (defun nvme-devices ()
   "Starts every NVMe controller; their namespaces as BLOCK-DEVICEs (BLOCK-DEVICES calls this)."
-  (let ((devices '()))
-    (dolist (f (nvme-functions) devices)
-      (destructuring-bind (bus device function &rest more) f   ; more: the PCI ID
-        (declare (ignore more))
-        (let ((ds (handler-case (nvme-attach bus device function)
-                    (error (e) (format nil "~A" e)))))
-          (if (stringp ds)
-              (format t "~&DJOS: block: NVMe at ~D:~D.~D: ~A~%" bus device function ds)
-              (progn
-                (dolist (d ds)
-                  (format t "~&DJOS: block: ~A, ~D sectors (~D MiB), ~:[polled~;MSI-X vector ~:*~D~]~%"
-                          (block-device/name d) (block-device/sectors d) (floor (block-device/sectors d) 2048)
-                          (and (plusp (block-device/vector d)) (block-device/vector d))))
-                (setq devices (append devices ds)))))))))
+  (attach-block-controllers (nvme-functions) "NVMe" "MSI-X" #'nvme-attach))

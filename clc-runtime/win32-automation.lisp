@@ -63,10 +63,6 @@ made)."
 (defparameter +w-safe-array-features+ '((8 . #x100) (13 . #x200) (9 . #x400) (12 . #x800))
   "The fFeatures of a SAFEARRAY of BSTRs, IUnknowns, IDispatches and VARIANTs.")
 
-(defun w-i32 (value)
-  "VALUE's low 32 bits as a signed number."
-  (let ((low (ldb (byte 32 0) value))) (if (logbitp 31 low) (- low (expt 2 32)) low)))
-
 (defun w-safe-array-element-bytes (vt)
   "The bytes of one element of a SAFEARRAY of VT, or NIL for a type DJOS does not make arrays of."
   (or (w-variant-element-bytes vt) (and (= vt 1) 0)))
@@ -83,7 +79,7 @@ made)."
     (let collect ((k 0) (bounds '()))
       (if (= k dimensions)
           bounds
-          (collect (+ k 1) (cons (cons (w-u32 (+ array 24 (* 8 k))) (w-i32 (w-u32 (+ array 28 (* 8 k))))) bounds))))))
+          (collect (+ k 1) (cons (cons (w-u32 (+ array 24 (* 8 k))) (w-s32 (w-u32 (+ array 28 (* 8 k))))) bounds))))))
 
 (defun w-safe-array-put-bounds (array bounds)
   "Write BOUNDS, in SafeArrayCreate's order, into the descriptor ARRAY (reversed, as Windows keeps them)."
@@ -171,7 +167,7 @@ SafeArrayCreate took, which varies fastest), or NIL when one is out of its bound
       (if (null bounds)
           (+ (w-u64 (+ array 16)) (* offset size))
           (destructuring-bind (count . lower) (first bounds)
-            (let ((index (- (w-i32 (w-u32 (+ indices (* 4 k)))) lower)))
+            (let ((index (- (w-s32 (w-u32 (+ indices (* 4 k)))) lower)))
               (and (< -1 index count)
                    (next (+ k 1) (rest bounds) (+ offset (* index stride)) (* stride count)))))))))
 
@@ -181,11 +177,11 @@ SafeArrayCreate took, which varies fastest), or NIL when one is out of its bound
                     (let collect ((k 0) (items '()))
                       (if (= k dimensions)
                           (nreverse items)
-                          (collect (+ k 1) (cons (cons (w-u32 (+ bounds (* 8 k))) (w-i32 (w-u32 (+ bounds 4 (* 8 k))))) items))))))
+                          (collect (+ k 1) (cons (cons (w-u32 (+ bounds (* 8 k))) (w-s32 (w-u32 (+ bounds 4 (* 8 k))))) items))))))
 
 (define-win32 w-safe-array-create-vector ("oleaut32.dll" "SafeArrayCreateVector") ((vt :uint) lower (count :uint))
   "A new one-dimensional SAFEARRAY of VT with COUNT elements from LOWER: its address, or NULL."
-  (w-safe-array-new (logand vt #xFFFF) (list (cons count (w-i32 lower)))))
+  (w-safe-array-new (logand vt #xFFFF) (list (cons count (w-s32 lower)))))
 
 (define-win32 w-safe-array-alloc-descriptor ("oleaut32.dll" "SafeArrayAllocDescriptor") ((dimensions :uint) out)
   "A new SAFEARRAY descriptor of DIMENSIONS, no data, at OUT: S_OK, E_INVALIDARG for none."

@@ -20,9 +20,7 @@ the reason writes are disabled, or NIL if permitted."
 
 (defun ntfs-mounted? (d first)
   "Return the NTFS mount beginning at sector FIRST on device D, or NIL."
-  (find-if (lambda (m) (let ((p (ntfs-mount/partition m)))
-                         (and (eq (partition/device p) d) (= (partition/first p) first))))
-           *ntfs-mounts*))
+  (find-mount *ntfs-mounts* d first #'ntfs-mount/partition))
 
 (defun ntfs-handler (m)
   "Return a pathname handler that locks M, enforces its read-only status and translates NTFS errors

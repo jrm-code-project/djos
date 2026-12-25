@@ -27,9 +27,7 @@
 
 (defun lfs-mounted? (d first)
   "Return the LFS mount beginning at sector FIRST on device D, or NIL."
-  (find-if (lambda (m) (let ((p (lfs-mount/partition m)))
-                         (and (eq (partition/device p) d) (= (partition/first p) first))))
-           *lfs-mounts*))
+  (find-mount *lfs-mounts* d first #'lfs-mount/partition))
 
 (defun format-lfs (device &key partition (label "lfs"))
   "Writes an empty LFS volume (docs/LFS.md) on PARTITION (an index into DISK-PARTITIONS, or a

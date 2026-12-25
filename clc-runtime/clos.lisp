@@ -332,12 +332,15 @@
   "Return F itself if it is a generic function, including when advised or traced."
   (and (gf-object? f) f))
 
+(defun instance-of-class-named? (x name)
+  "Whether X is a standard instance of the class NAME or a subclass."
+  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash name *classes*))))
 (defun method? (x)
   "Test whether X is a standard instance belonging to the METHOD hierarchy."
-  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'method *classes*))))
+  (instance-of-class-named? x 'method))
 (defun eql-specializer? (x)
   "Recognize an instance of EQL-SPECIALIZER or a subclass."
-  (and (std-instance? x) (subclass? (%object-ref x 0) (gethash 'eql-specializer *classes*))))
+  (instance-of-class-named? x 'eql-specializer))
 
 ;;; ---- the class table
 

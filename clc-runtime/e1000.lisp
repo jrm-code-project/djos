@@ -74,10 +74,9 @@ the next frame to collect and TX-NEXT the next descriptor to fill."
   (multiple-value-bind (start done shift)
       (if (e1000/eerd-82574 e) (values 1 2 2) (values 1 16 8))
     (%e1000-set e +e1000-eerd+ (logior start (ash address shift)))
-    (let ((deadline (+ (get-internal-real-time) 100)))
-      (do () ((> (get-internal-real-time) deadline) nil)
-        (let ((v (%e1000-ref e +e1000-eerd+)))
-          (when (logtest v done) (return (ldb (byte 16 16) v))))))))
+    (call-until-true 1/10 (lambda ()
+                            (let ((v (%e1000-ref e +e1000-eerd+)))
+                              (and (logtest v done) (ldb (byte 16 16) v)))))))
 
 (defun e1000-mac (e)
   "Read the MAC from receive address 0 if valid and nonzero. Otherwise load it from EEPROM
@@ -105,15 +104,13 @@ and program receive address 0, returning NIL if any EEPROM read fails."
     ;; memory decoding and bus mastering; INTx only when the line is what interrupts
     (pci-write32 bus device function 4
                   (logior (logand (pci-read32 bus device function 4) #xFBFF) 6 (if (plusp intx) 0 #x400)))
-    (let ((e (make-e1000 registers (net-dma (* 16 +e1000-rx-count+)) (net-dma (* +e1000-rx-count+ +e1000-buffer+))
-                          (net-dma (* 16 +e1000-tx-count+)) (net-dma (* +e1000-tx-count+ +e1000-buffer+))
+    (let ((e (make-e1000 registers (dma-allocate (* 16 +e1000-rx-count+)) (dma-allocate (* +e1000-rx-count+ +e1000-buffer+))
+                          (dma-allocate (* 16 +e1000-tx-count+)) (dma-allocate (* +e1000-tx-count+ +e1000-buffer+))
                           vector (= id #x10D3))))
       ;; interrupts off, then a reset
       (%e1000-set e +e1000-imc+ #xFFFFFFFF)
       (%e1000-set e +e1000-ctrl+ (logior (%e1000-ref e +e1000-ctrl+) (ash 1 26)))
-      (let ((deadline (+ (get-internal-real-time) 100)))
-        (do () ((or (not (logbitp 26 (%e1000-ref e +e1000-ctrl+))) (> (get-internal-real-time) deadline)))))
-      (when (logbitp 26 (%e1000-ref e +e1000-ctrl+))
+      (unless (call-until-true 1/10 (lambda () (not (logbitp 26 (%e1000-ref e +e1000-ctrl+)))))
         (return-from e1000-attach "the reset did not finish"))
       (%e1000-set e +e1000-imc+ #xFFFFFFFF)
       (%e1000-ref e +e1000-icr+)

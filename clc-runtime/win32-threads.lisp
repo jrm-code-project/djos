@@ -207,7 +207,7 @@ queued functions too, 4 counts messages already looked at."
 (defvar *w-names-lock* (make-mutex :name "win32 names") "Over *W-NAMES*.")
 (defun call-with-w-names (thunk)
   "Call THUNK holding the lock of the names."
-  (if (holding-mutex? *w-names-lock*) (funcall thunk) (call-with-mutex *w-names-lock* thunk)))
+  (call-with-recursive-mutex *w-names-lock* thunk))
 (defun w-keep-name (object)
   "Another handle has OBJECT, which may have a name."
   (when *w-names* (call-with-w-names (lambda () (let ((entry (find object *w-names* :key #'second))) (when entry (incf (third entry))))))))

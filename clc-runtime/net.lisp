@@ -52,6 +52,33 @@ doubleword boundary and setting the enable bit."
                   (unless (= (logand id #xFFFF) #xFFFF)
                     (push (list bus device function id) found)))))))))))
 
+(defun pci-functions-of-class (class)
+  "Those of PCI-FUNCTIONS whose class, subclass and programming interface are the three octets of CLASS."
+  (remove-if-not (lambda (f)
+                   (destructuring-bind (bus device function id) f
+                     (declare (ignore id))
+                     (= (ash (pci-read32 bus device function 8) -8) class)))
+                 (pci-functions)))
+
+(defun pci-enable-bus-master (bus device function)
+  "Let the function decode memory and master the bus, with INTx off."
+  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400)))
+
+(defun some-pci-capability (bus device function receiver)
+  "The first true value RECEIVER returns for the configuration-space offset of one of the function's capabilities, or NIL."
+  (let next ((offset (if (logbitp 20 (pci-read32 bus device function 4))       ; capability list present
+                         (logand (pci-read8 bus device function #x34) #xFC)
+                         0)))
+    (if (plusp offset)
+        (or (funcall receiver offset)
+            (next (logand (pci-read8 bus device function (+ offset 1)) #xFC)))
+        nil)))
+
+(defun pci-capability (bus device function id)
+  "The offset of the function's first capability ID, or NIL."
+  (some-pci-capability bus device function
+                       (lambda (offset) (and (= (pci-read8 bus device function offset) id) offset))))
+
 (defun pci-bar (bus device function bar)
   "The base address in BAR (a 64-bit memory BAR spans two registers)."
   (let ((low (pci-read32 bus device function (+ 16 (* 4 bar)))))
@@ -64,22 +91,21 @@ doubleword boundary and setting the enable bit."
 (defun virtio-regions (bus device function)
   "The common configuration, notify base, notify multiplier and device configuration of a modern
 virtio function, each mapped; NIL if a capability is missing."
-  (let ((common nil) (notify nil) (multiplier 0) (config nil)
-        (cap (if (logbitp 20 (pci-read32 bus device function 4))   ; capability list present
-                 (logand (pci-read8 bus device function #x34) #xFC)
-                 0)))
-    (do () ((not (plusp cap)))
-      (when (= (pci-read8 bus device function cap) 9)               ; vendor-specific
-        (let* ((bar (pci-read8 bus device function (+ cap 4)))
-               (base (pci-bar bus device function bar))
-               (offset (pci-read32 bus device function (+ cap 8)))
-               (length (pci-read32 bus device function (+ cap 12)))
-               (address (and (plusp base) (%map-mmio (+ base offset) length))))
-          (case (pci-read8 bus device function (+ cap 3))
-            (1 (setq common address))
-            (2 (setq notify address multiplier (pci-read32 bus device function (+ cap 16))))
-            (4 (setq config address)))))
-      (setq cap (logand (pci-read8 bus device function (+ cap 1)) #xFC)))
+  (let ((common nil) (notify nil) (multiplier 0) (config nil))
+    (some-pci-capability
+     bus device function
+     (lambda (cap)
+       (when (= (pci-read8 bus device function cap) 9)               ; vendor-specific
+         (let* ((bar (pci-read8 bus device function (+ cap 4)))
+                (base (pci-bar bus device function bar))
+                (offset (pci-read32 bus device function (+ cap 8)))
+                (length (pci-read32 bus device function (+ cap 12)))
+                (address (and (plusp base) (%map-mmio (+ base offset) length))))
+           (case (pci-read8 bus device function (+ cap 3))
+             (1 (setq common address))
+             (2 (setq notify address multiplier (pci-read32 bus device function (+ cap 16))))
+             (4 (setq config address)))))
+       nil))                                                         ; go on to the next
     (and common notify config (list common notify multiplier config))))
 
 ;;; A virtqueue in one DMA page: SIZE descriptors at 0 (16 bytes each), the available ring at 1024,
@@ -100,12 +126,8 @@ the driver's progress publishing buffers and consuming completions, respectively
 (defun pci-msix-enable (bus device function vector)
   "Points entry 0 of the function's MSI-X table at the boot CPU with VECTOR (fixed, edge; HAL.md 6.6)
 and enables MSI-X with every other entry masked; true, or NIL without an MSI-X capability."
-  (let ((cap (if (logbitp 20 (pci-read32 bus device function 4))
-                 (logand (pci-read8 bus device function #x34) #xFC)
-                 0)))
-    (do () ((or (not (plusp cap)) (= (pci-read8 bus device function cap) #x11)))
-      (setq cap (logand (pci-read8 bus device function (+ cap 1)) #xFC)))
-    (when (plusp cap)
+  (let ((cap (pci-capability bus device function #x11)))
+    (when cap
       (let* ((header (pci-read32 bus device function cap))
              (entries (1+ (logand (ash header -16) #x7FF)))
              (place (pci-read32 bus device function (+ cap 4)))
@@ -126,12 +148,8 @@ and enables MSI-X with every other entry masked; true, or NIL without an MSI-X c
   "Points the function's MSI (capability 5; one message, 32- or 64-bit address, per-vector mask
 cleared) at the boot CPU with VECTOR (fixed, edge; HAL.md 6.6) and enables it; true, or NIL
 without an MSI capability."
-  (let ((cap (if (logbitp 20 (pci-read32 bus device function 4))
-                 (logand (pci-read8 bus device function #x34) #xFC)
-                 0)))
-    (do () ((or (not (plusp cap)) (= (pci-read8 bus device function cap) 5)))
-      (setq cap (logand (pci-read8 bus device function (+ cap 1)) #xFC)))
-    (when (plusp cap)
+  (let ((cap (pci-capability bus device function 5)))
+    (when cap
       (let* ((header (pci-read32 bus device function cap))
              (control (ash header -16))
              (wide (logbitp 7 control))         ; 64-bit message address
@@ -155,7 +173,7 @@ without an MSI capability."
   (%mem-set16 (+ common 22) index)
   (let ((size (min size-limit (%mem-ref16 (+ common 24)))))
     (when (zerop size) (error "virtio: queue ~D does not exist" index))
-    (let ((page (net-dma 4096)) (buffers (net-dma (* size +net-buffer+))))
+    (let ((page (dma-allocate 4096)) (buffers (dma-allocate (* size +net-buffer+))))
       (%mem-set16 (+ common 24) size)
       (%mem-set16 (+ common 26) msix)
       (%mem-set64 (+ common 32) page)
@@ -169,13 +187,6 @@ without an MSI capability."
       (%mem-set16 (+ common 28) 1)                            ; enable
       (make-virtqueue index size page buffers
                        (+ notify (* multiplier (%mem-ref16 (+ common 30))))))))
-
-(defun net-dma (bytes)
-  "Reserve BYTES from the DMA pool for the network driver and return the address, signalling an
-error if exhausted."
-  (let ((address (%dma-allocate bytes)))
-    (when (zerop address) (error "The DMA pool is exhausted."))
-    address))
 
 (defun %virtqueue-publish (q descriptor)
   "Makes DESCRIPTOR available to the device (it is notified separately)."
@@ -217,7 +228,7 @@ WAIT-WORD is the address to watch for incoming frames, or zero for polling."
 (defun virtio-net-attach (bus device function)
   "Starts the virtio-net function: the NIC, or a string saying why not."
   ;; memory decoding, bus mastering, INTx off
-  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400))
+  (pci-enable-bus-master bus device function)
   (let ((regions (virtio-regions bus device function))
         (vector (allocate-vector)))
     (unless regions (return-from virtio-net-attach "virtio capabilities missing"))
@@ -225,8 +236,7 @@ WAIT-WORD is the address to watch for incoming frames, or zero for polling."
       (flet ((status (s) (%mem-set8 (+ common 20) s))
              (features (select) (%mem-set32 common select) (%mem-ref32 (+ common 4))))
         (status 0)                                              ; reset
-        (let ((deadline (+ (get-internal-real-time) 1000)))
-          (do () ((or (zerop (%mem-ref8 (+ common 20))) (> (get-internal-real-time) deadline)))))
+        (call-until-true 1 (lambda () (zerop (%mem-ref8 (+ common 20)))))
         (status 1)                                              ; ACKNOWLEDGE
         (status 3)                                              ; DRIVER
         (let ((low (features 0)) (high (features 1)))
@@ -468,10 +478,7 @@ outgoing frame and transmit it to DESTINATION."
 
 (defun call-with-net (interface function)
   "Call FUNCTION under the reentrant interface lock. Never acquire it holding a TCB lock."
-  (let ((lock (network-interface/lock interface)))
-    (if (holding-mutex? lock)
-        (funcall function)
-        (call-with-mutex lock function))))
+  (call-with-recursive-mutex (network-interface/lock interface) function))
 
 (defun net-wait (predicate timeout-ms &optional (interface (current-interface)))
   "Handles the network until PREDICATE returns true (its value) or TIMEOUT-MS milliseconds pass

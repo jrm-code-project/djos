@@ -205,7 +205,7 @@ above the return address and the shadow space. On the Lisp thread use the saved 
 
 (defun call-with-w-lock (w thunk)
   "Call THUNK holding the lock of the program W's calls, which the thread may hold already (D151)."
-  (if (holding-mutex? (win32/lock w)) (funcall thunk) (call-with-mutex (win32/lock w) thunk)))
+  (call-with-recursive-mutex (win32/lock w) thunk))
 
 (defvar *w-keep-lock* nil "True where W-UNLOCKED is not to let the lock go: what is done there does not wait (D152).")
 

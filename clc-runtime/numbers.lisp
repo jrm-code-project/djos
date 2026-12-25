@@ -502,18 +502,22 @@
   "Return the remainder from TRUNCATE division, with the sign of NUMBER when nonzero."
   (nth-value 1 (truncate number divisor)))
 
+(defun float-quotient (number divisor divide)
+  "DIVIDE's two values for NUMBER and DIVISOR, the quotient as a float, of NUMBER's format if that is one."
+  (multiple-value-bind (quotient remainder) (funcall divide number divisor)
+    (values (float quotient (if (floatp number) number 1.0)) remainder)))
 (defun ffloor (number &optional (divisor 1))
   "Return the FLOOR quotient as a float and its remainder unchanged."
-  (multiple-value-bind (q r) (floor number divisor) (values (float q (if (floatp number) number 1.0)) r)))
+  (float-quotient number divisor #'floor))
 (defun fceiling (number &optional (divisor 1))
   "Return the CEILING quotient as a float and its remainder unchanged."
-  (multiple-value-bind (q r) (ceiling number divisor) (values (float q (if (floatp number) number 1.0)) r)))
+  (float-quotient number divisor #'ceiling))
 (defun ftruncate (number &optional (divisor 1))
   "Return the quotient rounded toward zero as a float and the TRUNCATE remainder."
-  (multiple-value-bind (q r) (truncate number divisor) (values (float q (if (floatp number) number 1.0)) r)))
+  (float-quotient number divisor #'truncate))
 (defun fround (number &optional (divisor 1))
   "Return the nearest ties-to-even quotient as a float and the ROUND remainder."
-  (multiple-value-bind (q r) (round number divisor) (values (float q (if (floatp number) number 1.0)) r)))
+  (float-quotient number divisor #'round))
 
 (defun gcd (&rest integers)
   "Return the nonnegative greatest common divisor of INTEGERS, or zero for no arguments."

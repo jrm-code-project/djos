@@ -11,6 +11,7 @@
 (defconstant +w-tvi-first+ (- #xFFFF) "TVI_FIRST.")
 (defconstant +w-tvi-sort+ (- #xFFFD) "TVI_SORT.")
 
+(declaim (inline w-tree-of))
 (defun w-tree-of (control)
   "CONTROL's W-TREE."
   (w-control/extra control))

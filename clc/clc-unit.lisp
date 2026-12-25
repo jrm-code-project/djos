@@ -885,6 +885,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
          (*toplevel-mode* :normal) (*dump-macros* *dump-macros*)
          (*inline-policies* (make-hash-table :test #'eq))
          (*inline-definitions* (make-hash-table :test #'eq))
+         ;; the runtime in one unit is a build by itself: what saves a loaded body is not there while it loads
+         (*inline-bodies* (or *inline-bodies* (and runtime (make-hash-table :test #'eq))))
          (*structure-functions* (make-hash-table :test #'eq))
          (*unit-name* name) (*label-counter* 0)
          (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)

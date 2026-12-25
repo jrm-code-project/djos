@@ -28,25 +28,15 @@ The port shares its controller's MSI vector, or polls for completion when the ve
 
 (defun ahci-functions ()
   "The AHCI functions: PCI class 01 (mass storage), subclass 06 (SATA), interface 01 (AHCI 1.0)."
-  (remove-if-not (lambda (f) (destructuring-bind (bus device function id) f
-                               (declare (ignore id))
-                               (= (ash (pci-read32 bus device function 8) -8) #x010601)))
-                 (pci-functions)))
-
-(defun ahci-wait (seconds test)
-  "Calls TEST until it returns true, at most SECONDS; its value, or NIL."
-  (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-    (do ((value (funcall test) (funcall test))) (value value)
-      (when (> (get-internal-real-time) deadline) (return nil))
-      (thread-yield))))
+  (pci-functions-of-class #x010601))
 
 (defun ahci-port-stop (registers)
   "Stops a port's command list and FIS receive engines (PxCMD.ST, then FRE); true once they stopped."
   (let ((command (+ registers #x18)))
     (%mem-set32 command (logand (%mem-ref32 command) (lognot 1)))
-    (and (ahci-wait 1 (lambda () (not (logbitp 15 (%mem-ref32 command)))))      ; CR
+    (and (call-until-true 1 (lambda () (not (logbitp 15 (%mem-ref32 command)))))      ; CR
          (progn (%mem-set32 command (logand (%mem-ref32 command) (lognot #x10)))
-                (ahci-wait 1 (lambda () (not (logbitp 14 (%mem-ref32 command))))))))) ; FR
+                (call-until-true 1 (lambda () (not (logbitp 14 (%mem-ref32 command))))))))) ; FR
 
 (defun ahci-port-start (registers)
   "Clear the stopped port's error and interrupt status and enable FIS reception. Wait up to one
@@ -55,7 +45,7 @@ second for PxTFD BSY and DRQ to clear, then start the command list even if the w
     (%mem-set32 (+ registers #x30) #xFFFFFFFF)                   ; PxSERR
     (%mem-set32 (+ registers #x10) #xFFFFFFFF)                   ; PxIS
     (%mem-set32 command (logior (%mem-ref32 command) #x10))      ; FRE
-    (ahci-wait 1 (lambda () (zerop (logand (%mem-ref32 (+ registers #x20)) #x88))))
+    (call-until-true 1 (lambda () (zerop (logand (%mem-ref32 (+ registers #x20)) #x88))))
     (%mem-set32 command (logior (%mem-ref32 command) 1))))       ; ST
 
 (defun ahci-command (p command &key (lba 0) (count 0) (bytes 0) write)
@@ -85,7 +75,7 @@ to the device), and waits for it; signals an error if the device reports one or 
     (%mem-set64 (+ table #x80) (ahci-port/buffer p))            ; PRD 0: the buffer
     (%mem-set32 (+ table #x88) 0)
     (%mem-set32 (+ table #x8C) (logand (1- (max bytes 2)) #x3FFFFF))
-    (unless (ahci-wait 5 (lambda () (zerop (logand (%mem-ref32 (+ registers #x20)) #x88))))
+    (unless (call-until-true 5 (lambda () (zerop (logand (%mem-ref32 (+ registers #x20)) #x88))))
       (error "~A: the device stays busy (PxTFD ~8,'0X)" (ahci-port/name p) (%mem-ref32 (+ registers #x20))))
     ;; interrupt status cleared, port's then the controller's, before the command: MSI is edge
     (%mem-set32 (+ registers #x10) #xFFFFFFFF)
@@ -131,7 +121,7 @@ or a string saying why not."
          (sstatus (%mem-ref32 (+ registers #x28))))
     (unless (= (logand sstatus 15) 3) (return-from ahci-port-attach nil))    ; DET: device, PHY up
     (unless (ahci-port-stop registers) (return-from ahci-port-attach "the port does not stop"))
-    (let* ((page (net-dma 4096))
+    (let* ((page (dma-allocate 4096))
            (p (make-ahci-port (format nil "~A port ~D" name number) registers abar number vector
                                page nil)))
       (when (and (>= (+ page 4096) (ash 1 32)) (not (logbitp 31 (%mem-ref32 abar))))
@@ -145,7 +135,7 @@ or a string saying why not."
       (%mem-set32 (+ registers #x14) (if (plusp vector) #x7900002F 0))  ; PxIE: D2H PIO DMA SDB DP, errors
       (ahci-port-start registers)
       ;; QEMU sets the signature when FIS receive starts, hardware at the first D2H FIS
-      (let ((signature (ahci-wait 2 (lambda () (let ((s (%mem-ref32 (+ registers #x24))))
+      (let ((signature (call-until-true 2 (lambda () (let ((s (%mem-ref32 (+ registers #x24))))
                                                   (and (/= s #xFFFFFFFF) s))))))
         (unless (eql signature #x00000101)
           (ahci-port-stop registers)
@@ -154,7 +144,7 @@ or a string saying why not."
                   (signature (format nil "port ~D: not an ATA disk (signature ~8,'0X)" number signature))
                   (t (format nil "port ~D: no signature" number))))))
       ;; an ATA disk: its data buffer, then IDENTIFY DEVICE
-      (setf (ahci-port/buffer p) (net-dma +block-buffer+))
+      (setf (ahci-port/buffer p) (dma-allocate +block-buffer+))
       (when (and (>= (+ (ahci-port/buffer p) +block-buffer+) (ash 1 32)) (not (logbitp 31 (%mem-ref32 abar))))
         (ahci-port-stop registers)
         (return-from ahci-port-attach "DMA memory above 4 GiB without 64-bit addressing (CAP.S64A)"))
@@ -176,7 +166,7 @@ or a string saying why not."
 (defun ahci-attach (bus device function)
   "Starts the AHCI controller: a list of its disks' BLOCK-DEVICEs, or a string saying why not."
   ;; memory decoding, bus mastering, INTx off
-  (pci-write32 bus device function 4 (logior (logand (pci-read32 bus device function 4) #xFFFF) 6 #x400))
+  (pci-enable-bus-master bus device function)
   (let* ((name (format nil "AHCI at ~D:~D.~D" bus device function))
          (abar (%map-mmio (pci-bar bus device function 5) #x1100))
          (ghc (+ abar 4)))
@@ -184,7 +174,7 @@ or a string saying why not."
     ;; reset (GHC.HR clears itself), then AHCI mode
     (%mem-set32 ghc (logior (%mem-ref32 ghc) (ash 1 31)))
     (%mem-set32 ghc (logior (%mem-ref32 ghc) 1))
-    (unless (ahci-wait 1 (lambda () (not (logbitp 0 (%mem-ref32 ghc)))))
+    (unless (call-until-true 1 (lambda () (not (logbitp 0 (%mem-ref32 ghc)))))
       (return-from ahci-attach "the controller does not reset"))
     (%mem-set32 ghc (ash 1 31))
     (let* ((vector (allocate-vector))
@@ -197,7 +187,7 @@ or a string saying why not."
             (let ((command (+ abar #x100 (* #x80 i) #x18)))
               (%mem-set32 command (logior (%mem-ref32 command) 6))))))   ; SUD, POD
       ;; a link comes up within 10 ms of the reset
-      (ahci-wait 1 (lambda () (dotimes (i 32 t)
+      (call-until-true 1 (lambda () (dotimes (i 32 t)
                                  (when (and (logbitp i implemented)
                                             (= (logand (%mem-ref32 (+ abar #x100 (* #x80 i) #x28)) 15) 1))
                                    (return nil)))))
@@ -222,17 +212,4 @@ port (D's QUEUE slot)."
 
 (defun ahci-devices ()
   "Starts every AHCI controller; their disks as BLOCK-DEVICEs (BLOCK-DEVICES calls this)."
-  (let ((devices '()))
-    (dolist (f (ahci-functions) devices)
-      (destructuring-bind (bus device function &rest more) f   ; more: the PCI ID
-        (declare (ignore more))
-        (let ((ds (handler-case (ahci-attach bus device function)
-                    (error (e) (format nil "~A" e)))))
-          (if (stringp ds)
-              (format t "~&DJOS: block: AHCI at ~D:~D.~D: ~A~%" bus device function ds)
-              (progn
-                (dolist (d ds)
-                  (format t "~&DJOS: block: ~A, ~D sectors (~D MiB), ~:[polled~;MSI vector ~:*~D~]~%"
-                          (block-device/name d) (block-device/sectors d) (floor (block-device/sectors d) 2048)
-                          (and (plusp (block-device/vector d)) (block-device/vector d))))
-                (setq devices (append devices ds)))))))))
+  (attach-block-controllers (ahci-functions) "AHCI" "MSI" #'ahci-attach))

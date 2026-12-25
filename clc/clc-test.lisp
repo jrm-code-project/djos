@@ -896,37 +896,74 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
     (redefined (defun f1 (x) (list :old x)) (cl:let ((n 0)) (defun f1 (x) (list :new x (incf n)))) (list (f1 (tr 1)) (f1 (tr 2)))))
   "(name definition... call): what F1 and G1 are, and a form that calls them; TR notes its argument and returns it.")
 
-(defun inline-evaluation-forms ()
-  "The cases, each with calls declaimed INLINE, NOTINLINE and neither, printing a line: the value and what TR noted."
+(defun inline-evaluation-parts (policies)
+  "The cases with the functions declaimed as each of POLICIES says (NIL: not at all): a list of (definitions calls).  The
+calls print a line, the value and what TR noted."
   (labels ((renamed (form suffix)
              (cond ((member form '(f1 g1)) (intern (format nil "~A-~A" form suffix) (symbol-package 'f1)))
                    ((consp form) (cons (renamed (car form) suffix) (renamed (cdr form) suffix)))
                    (t form))))
-    `((defvar *noted* '())
-      (defun tr (x) (push x *noted*) x)
-      ,@(loop for (name . forms) in *inline-evaluation-cases*
-              append (loop for policy in '(nil inline notinline)
-                           for suffix = (format nil "~A-~A" name policy)
-                           for f = (renamed 'f1 suffix)
-                           append `(,@(when policy `((declaim (,policy ,f (setf ,f)))))
-                                    ,@(renamed (butlast forms) suffix)
-                                    (defun ,(renamed 'g1 (format nil "RUN-~A" suffix)) () ,@(renamed (last forms) suffix))
-                                    (setq *noted* '())
-                                    (format t "~&EVALUATED ~A ~S ~S~%" ,suffix (,(renamed 'g1 (format nil "RUN-~A" suffix)))
-                                            (reverse *noted*))))))))
+    (loop for (name . forms) in *inline-evaluation-cases*
+          append (loop for policy in policies
+                       for suffix = (format nil "~A-~A" name policy)
+                       for f = (renamed 'f1 suffix)
+                       for run = (renamed 'g1 (format nil "RUN-~A" suffix))
+                       collect `((,@(when policy `((declaim (,policy ,f (setf ,f)))))
+                                  ,@(renamed (butlast forms) suffix))
+                                 ((defun ,run () ,@(renamed (last forms) suffix))
+                                  (setq *noted* '())
+                                  (format t "~&EVALUATED ~A ~S ~S~%" ,suffix (,run) (reverse *noted*))))))))
+
+(defparameter *inline-evaluation-start* '((defvar *noted* '()) (defun tr (x) (push x *noted*) x))
+  "What the cases' calls use.")
+
+(defun evaluated-lines (text)
+  "The lines the cases printed in TEXT."
+  (with-input-from-string (in (remove #\Return text))
+    (loop for line = (read-line in nil) while line when (eql (search "EVALUATED " line) 0) collect line)))
+
+(defun host-evaluated-lines (forms)
+  "The lines the cases FORMS print on the host."
+  (evaluated-lines (with-output-to-string (*standard-output*)
+                     (let ((*print-pretty* nil) (*error-output* (make-broadcast-stream)))
+                       (handler-bind ((warning #'muffle-warning)) (mapc #'eval forms))))))
 
 (test inline-evaluation
   "A call evaluates its arguments once, in order and in the caller's scope whatever is declared INLINE: the host's results."
-  (flet ((evaluated (text)
-           (with-input-from-string (in (remove #\Return text))
-             (loop for line = (read-line in nil) while line when (eql (search "EVALUATED " line) 0) collect line))))
-    (let* ((forms (inline-evaluation-forms)) (djos-clc::*verify-ir* t)
-           (host (evaluated (with-output-to-string (*standard-output*)
-                              (let ((*print-pretty* nil) (*error-output* (make-broadcast-stream)))
-                                (handler-bind ((warning #'muffle-warning)) (mapc #'eval forms))))))
-           (guest (evaluated (boot-split (cons '(in-package "DJOS-CLC-TEST") forms)))))
-      (is (= (* 3 (length *inline-evaluation-cases*)) (length host) (length guest)))
-      (loop for line in host for other in guest do (is (string= line other))))))
+  (let* ((forms (append *inline-evaluation-start*
+                        (loop for (definitions calls) in (inline-evaluation-parts '(nil inline notinline))
+                              append definitions append calls)))
+         (djos-clc::*verify-ir* t)
+         (host (host-evaluated-lines forms))
+         (guest (evaluated-lines (boot-split (cons '(in-package "DJOS-CLC-TEST") forms)))))
+    (is (= (* 3 (length *inline-evaluation-cases*)) (length host) (length guest)))
+    (loop for line in host for other in guest do (is (string= line other)))))
+
+(test inline-across-units
+  "The cases of INLINE-EVALUATION with the functions in one unit of a build and the calls in the next: the host's results,
+from bodies that were saved and copied (D202)."
+  (split-runtime)
+  (let* ((djos-clc::*verify-ir* t)
+         (parts (inline-evaluation-parts '(inline)))
+         (definitions (append *inline-evaluation-start* (mapcan (lambda (part) (copy-list (first part))) parts)))
+         (calls (mapcan (lambda (part) (copy-list (second part))) parts))
+         (host (host-evaluated-lines (append definitions calls))))
+    (flet ((unit (name forms)
+             (djos-clc::unit-object-bytes (list* '(djos-system::compile-mode :normal :dump-macros t)
+                                                 '(in-package "DJOS-CLC-TEST") forms)
+                                          :name name)))
+      (let* ((out-of-line (unit "CALLS" calls))
+             (djos-clc::*inline-bodies* (make-hash-table :test #'eq))
+             (first-unit (unit "DEFINITIONS" definitions))
+             (saved (hash-table-count djos-clc::*inline-bodies*))
+             (second-unit (unit "CALLS" calls)))
+        ;; a function for each case but REDEFINED, whose last DEFUN is not at toplevel, and SETTER's second one
+        (is (= (length *inline-evaluation-cases*) saved))
+        (is (not (equalp out-of-line second-unit)))
+        (let ((guest (evaluated-lines (boot-split '() :extra-files (list (cons "/boot/ya.fasl" (fasl-bundle (list first-unit)))
+                                                                          (cons "/boot/yb.fasl" (fasl-bundle (list second-unit))))))))
+          (is (= (length *inline-evaluation-cases*) (length host) (length guest)))
+          (loop for line in host for other in guest do (is (string= line other))))))))
 
 (test compiler-let
   "Compile under nested, parallel dynamic bindings without emitting them."
@@ -5481,7 +5518,7 @@ an intervening major invalidates the lease instead of exposing recycled pages."
           (boot-split
            '((in-package "DJOS-CL-USER")
              (defvar *payload* (make-array 8388608 :element-type '(unsigned-byte 8) :initial-element 37))
-             (defvar *chunk* (djos-system::net-dma 65536))
+             (defvar *chunk* (djos-system::dma-allocate 65536))
              (let* ((s (djos-system::%image-snapshot))
                     (base (djos-system::%memory-word (+ s 16)))
                     (size (djos-system::%memory-word (+ s 24))))

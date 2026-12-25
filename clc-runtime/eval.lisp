@@ -708,6 +708,19 @@ can introduce a RETURN-FROM without mentioning NAME at the call site."
      (dolist (name (rest spec)) (setf (get (function-name-symbol name) 'inline-policy) (first spec)))))
   nil)
 
+;;; The bodies of functions declaimed INLINE (D202), for the files compiled after theirs is loaded.  The compiler makes
+;;; and reads them (clc-convert.lisp SAVED-BODY).
+
+(defun note-inline-body (function name body)
+  "Keep BODY, the compiler's record of FUNCTION, which was just installed as NAME's definition.  Return FUNCTION."
+  (setf (get name 'inline-body) (cons function body))
+  function)
+
+(defun loaded-inline-body (name)
+  "The body kept for NAME if the function it belongs to is still NAME's: not redefined, undefined or advised.  Else NIL."
+  (let ((saved (get name 'inline-body)))
+    (and saved (eq (car saved) (%symbol-ref name 1)) (cdr saved))))
+
 ;;; ---- COMPILE
 
 (defun compile (name &optional definition)
