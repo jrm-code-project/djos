@@ -49,7 +49,7 @@ there is lost."
 errors."
   (let ((fs (lfs-mount/fs m)))
     (lambda (operation rest &rest arguments)
-      (call-with-mutex (lfs-mount/mutex m)
+      (call-with-io-mutex (lfs-mount/mutex m)
         (lambda ()
           (handler-case
               (ecase operation
@@ -93,7 +93,7 @@ Nothing is written: every commit is complete."
     (dolist (m (if mount-point
                    (remove-if-not (lambda (m) (string-equal (lfs-mount/point m) mount-point)) *lfs-mounts*)
                    *lfs-mounts*))
-      (call-with-mutex (lfs-mount/mutex m) (lambda () nil))   ; any change in progress ends first
+      (call-with-io-mutex (lfs-mount/mutex m) (lambda () nil))   ; any change in progress ends first
       (setq *lfs-mounts* (remove m *lfs-mounts*)
             *mounts* (remove (lfs-mount/point m) *mounts* :key #'car :test #'string=)
             found t)
@@ -105,7 +105,7 @@ Nothing is written: every commit is complete."
 (:files N :directories N :live-blocks N ...), or an error naming the damage."
   (let ((m (or (find (namestring (pathname mount-point)) *lfs-mounts* :key #'lfs-mount/point :test #'string-equal)
                (error "No LFS volume is mounted at ~A" mount-point))))
-    (call-with-mutex (lfs-mount/mutex m)
+    (call-with-io-mutex (lfs-mount/mutex m)
       (lambda ()
         (multiple-value-bind (files directories live) (lfs-verify (lfs-mount/fs m))
           (list* :files files :directories directories :live-blocks live (lfs-statistics (lfs-mount/fs m))))))))

@@ -86,24 +86,44 @@ next return to ring 3 (D86, D87)."
         (signal-process parent +sigchld+)
         (wake-process parent)))))
 
+(defun call-with-task-block (task function)
+  "Call FUNCTION with the address of TASK's thread block, holding the kernel lock, or return NIL if TASK has
+no thread yet or its thread is gone.  A dead thread's block goes to the next thread made, perhaps another
+program's, and only under the kernel lock: a write outside it could reach that thread (D209)."
+  (%with-kernel-lock
+    (let ((block (process-task/block task)))
+      (unless (or (eql block 0) (thread-gone? (process-task/thread task)))
+        (funcall function block)))))
+
+(defun start-task (task make-block)
+  "Call MAKE-BLOCK, which makes TASK's ring-3 thread and returns its block or 0, and record the thread before
+the block can be reused.  Return the block or 0."
+  (let ((thread (process-task/thread task)))
+    (%with-kernel-lock
+      (let ((block (funcall make-block)))
+        (unless (eql block 0)
+          (setf (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
+                (thread/block thread) block
+                (process-task/block task) block))
+        block))))
+
 (defun kill-task (task)
   "Mark TASK's thread for termination on return to user mode and wake it if it has a block."
-  (let ((block (process-task/block task)))
-    (unless (eql block 0)
+  (call-with-task-block task
+    (lambda (block)
       (%mem-set32 (+ block #.(djos-constants:thread-offset :kill)) 1)
-      (wake-task task))))
+      (%wake-block block))))
 
 ;;; Waiting (D87): a task blocks on its thread block's :WAKE word, which every waker changes
 
-(defvar *wake-lock* (make-mutex :name "wake words")
-  "Mutex serializing increments of the wake words in program thread blocks.")
+(defun %wake-block (block)
+  "Change the :WAKE word of the thread block BLOCK.  Under the kernel lock, which serializes the changes."
+  (let ((word (+ block #.(djos-constants:thread-offset :wake))))
+    (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))
 
 (defun wake-task (task)
   "Changes TASK's :WAKE word, so that a wait of it looks again."
-  (let ((block (process-task/block task)))
-    (unless (eql block 0)
-      (call-with-mutex *wake-lock*
-                       (lambda () (%mem-set32 (+ block #.(djos-constants:thread-offset :wake)) (logand (1+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :wake)))) #xFFFFFFFF)))))))
+  (call-with-task-block task #'%wake-block))
 
 (defun task-wait (block deadline test)
   "Blocks the running task, whose thread block is BLOCK, until TEST returns true (:DONE), a signal to
@@ -202,19 +222,19 @@ resources.  Return zero or -EFAULT."
     (call-with-mutex *process-lock* (lambda () (push (cons thread child) *processes*)))
     (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process)
                                                              (cons child (process/tasks process)))))
-    (let ((new (%user-thread-clone space stack
-                                   (if (logtest flags +clone-settls+)
-                                       tls
-                                       (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
-                                   thread)))
+    (let ((new (start-task child
+                           (lambda ()
+                             (%user-thread-clone
+                              space stack
+                              (if (logtest flags +clone-settls+)
+                                  tls
+                                  (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
+                              thread)))))
       (cond ((eql new 0)
              (call-with-mutex *process-lock* (lambda () (setq *processes* (remove thread *processes* :key #'car))))
              (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process) (remove child (process/tasks process)))))
              (- +eagain+))
-            (t (setf (thread/block thread) new
-                     (thread/id thread) (%mem-ref32 (+ new #xE8))
-                     (process-task/block child) new)
-               (when (or (process/exit-code process) (process/signal process)) (kill-task child))
+            (t (when (or (process/exit-code process) (process/signal process)) (kill-task child))
                tid)))))
 
 (defun task-exit (task code)
@@ -329,12 +349,12 @@ absolute deadlines; bit masks do not filter waiters."
 (defun %signal-update-locked (task)
   "Under the process lock, set TASK's :SIGNAL word and wake it for a pending unblocked signal or a
 stopped process.  Otherwise clear the word."
-  (let ((block (process-task/block task)))
-    (unless (eql block 0)
-      (let ((ready (or (/= 0 (logandc2 (process-task/pending task) (process-task/mask task)))
-                       (process/stopped (process-task/process task)))))
+  (let ((ready (or (/= 0 (logandc2 (process-task/pending task) (process-task/mask task)))
+                   (process/stopped (process-task/process task)))))
+    (call-with-task-block task
+      (lambda (block)
         (%mem-set32 (+ block #.(djos-constants:thread-offset :signal)) (if ready 1 0))
-        (when ready (wake-task task))))))
+        (when ready (%wake-block block))))))
 
 (defun signal-update (task)
   "Refresh TASK's signal notification under the process lock and wake it if attention is needed."

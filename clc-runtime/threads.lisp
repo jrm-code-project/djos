@@ -539,10 +539,22 @@ DEFAULT when one is given, else signals an error."
             (%wait-word word seen (wait-ticks deadline))))
         (thread-yield))))
 
+(define-condition mutex-self-deadlock (error)
+  ((mutex :initarg :mutex :reader mutex-self-deadlock-mutex))
+  (:report (lambda (condition stream)
+             (format stream "This thread already holds the mutex ~S: waiting for it would never end."
+                     (mutex/name (mutex-self-deadlock-mutex condition)))))
+  (:documentation "Signaled instead of waiting for a mutex the running thread holds itself (D209)."))
+
+(defun check-self-deadlock (lock)
+  "Signal an error if LOCK, which the running thread is about to wait for, is a mutex it holds itself."
+  (when (and (mutex? lock) (holding-mutex? lock))
+    (error 'mutex-self-deadlock :mutex lock)))
+
 (defun grab-mutex (mutex &key (waitp t) deadline)
   "Takes MUTEX, parking while another thread holds it; with WAITP false, returns NIL
 instead of waiting.  A mutex whose owner's thread has ended is taken over (MUTEX/ABANDONED counts
-those)."
+those).  Waiting for a mutex the thread holds already is an error."
   (do ((attempt 0 (1+ attempt))) (nil)
     (%interrupt-mask-up)
     (let ((taken (eql (%swap-car-fixnum (mutex/word mutex) 1) 0)))
@@ -554,6 +566,7 @@ those)."
                  (without-interrupts (%take-abandoned-mutex mutex owner)))
         (return t)))
     (when (or (not waitp) (and deadline (>= (get-internal-real-time) deadline))) (return nil))
+    (check-self-deadlock mutex)
     (if (< attempt 2) (thread-yield) (park-on-mutex mutex deadline))))
 
 (defun release-mutex (mutex)
@@ -571,7 +584,8 @@ those)."
 
 (defun call-with-lock-attempts (lock try-acquire release deadline thunk)
   "Try without blocking under the mask; wait outside it. Only reopen delivery after
-the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
+the release cleanup is installed. DEADLINE is absolute internal time, or NIL.
+Waiting for a mutex the thread holds already is an error."
   (let retry ((attempt 0))
     (%interrupt-mask-up)
     (if (funcall try-acquire lock)
@@ -588,6 +602,7 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
         (progn
           (%interrupt-mask-down)
           (unless (and deadline (>= (get-internal-real-time) deadline))
+            (check-self-deadlock lock)
             (if (< attempt 2) (thread-yield) (park-on-mutex lock deadline))
             (retry (1+ attempt)))))))
 
@@ -599,6 +614,14 @@ the release cleanup is installed. DEADLINE is absolute internal time, or NIL."
 (defun call-with-masked-mutex (mutex thunk)
   "Defer async callbacks from acquisition through release, including any non-local exit."
   (without-interrupts (call-with-mutex mutex thunk)))
+
+(defun call-with-io-mutex (mutex thunk)
+  "Call THUNK holding MUTEX, a device's or a volume's, such that no debugger ever runs while it is held:
+interrupts (Ctrl-C) wait until it is released, and a serious condition is signalled again outside it, as
+%CALL-WITH-KERNEL-LOCK does.  Else file I/O at the debugger's prompt would wait for the thread's own mutex,
+and every other thread's for the user (D209)."
+  (handler-case (call-with-masked-mutex mutex thunk)
+    (serious-condition (condition) (error condition))))
 
 (defun call-with-recursive-mutex (mutex thunk)
   "Call THUNK holding MUTEX, which the running thread may hold already."
@@ -750,6 +773,6 @@ itself, including nested dependencies when all workers are busy."
           amb with-amb amb-exhausted
           future delay make-future future? future-ready? touch
           interrupt-thread destroy-thread check-interrupts without-interrupts with-interrupts
-          mutex make-mutex grab-mutex release-mutex holding-mutex? call-with-mutex mutex/abandoned
+          mutex make-mutex mutex-self-deadlock grab-mutex release-mutex holding-mutex? call-with-mutex mutex/abandoned
           waitqueue make-waitqueue condition-wait condition-notify condition-broadcast)
         "COMMON-LISP-USER")

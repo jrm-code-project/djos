@@ -93,10 +93,14 @@
     (setf (w-port/packets port) (nthcdr count packets))
     (subseq packets 0 (min count (length packets)))))
 
-(defun w-wait-packets (port limit)
-  "Wait for PORT's packets, LIMIT milliseconds at most: :DONE, :TIMEOUT, :APC, :CLOSED or :INTERRUPTED."
-  (let ((how (w-wait-until (lambda () (or (w-port/packets port) (w-port/closed port))) (w-milliseconds limit) port)))
-    (if (and (eq how :done) (null (w-port/packets port))) :closed how)))
+(defun w-wait-packets (port count limit)
+  "Wait for PORT's packets, LIMIT milliseconds at most, and take up to COUNT: :DONE, :TIMEOUT, :APC, :CLOSED or
+:INTERRUPTED, and the packets.  The wait's test takes them itself: W-WAIT-UNTIL lets the program's lock go
+between its test and its return, and another thread could take what the test only saw (D209)."
+  (let* ((packets '())
+         (how (w-wait-until (lambda () (or (setq packets (w-take-packets port count)) (w-port/closed port)))
+                            (w-milliseconds limit) port)))
+    (values (if (and (eq how :done) (null packets)) :closed how) packets)))
 
 (defun w-port-wait-error (how)
   "The error of a wait for packets that gave none."
@@ -107,9 +111,9 @@
 zero when none came."
   (let ((port (w-handle-object handle)))
     (cond ((not (w-port? port)) (w-fail 6))
-          (t (let ((how (w-wait-packets port limit)))
+          (t (multiple-value-bind (how packets) (w-wait-packets port 1 limit)
                (cond ((not (eq how :done)) (w-put-u64 overlapped 0) (w-fail (w-port-wait-error how)))
-                     (t (destructuring-bind (k ov status n) (first (w-take-packets port 1))
+                     (t (destructuring-bind (k ov status n) (first packets)
                           (w-put-u64 key k) (w-put-u64 overlapped ov) (w-put-u32 bytes n)
                           (if (logbitp 31 status) (w-fail (w-status-error status)) 1)))))))))
 
@@ -120,18 +124,17 @@ zero when none came."
         (w-fail 6)
         (w-alertably (/= alertable 0)
                      (lambda ()
-                       (let ((how (w-wait-packets port limit)))
+                       (multiple-value-bind (how packets) (w-wait-packets port (max 1 count) limit)
                          (cond ((not (eq how :done)) (w-put-u32 removed 0) (w-fail (w-port-wait-error how)))
-                               (t (let ((packets (w-take-packets port (max 1 count))))
-                                    (for-each-from entries 32 packets
-                                      (lambda (at entry)
-                                        (destructuring-bind (k ov status n) entry
-                                          (w-put-u64 at k)
-                                          (w-put-u64 (+ at 8) ov)
-                                          (w-put-u64 (+ at 16) status)
-                                          (w-put-u64 (+ at 24) n))))
-                                    (w-put-u32 removed (length packets))
-                                    1)))))))))
+                               (t (for-each-from entries 32 packets
+                                    (lambda (at entry)
+                                      (destructuring-bind (k ov status n) entry
+                                        (w-put-u64 at k)
+                                        (w-put-u64 (+ at 8) ov)
+                                        (w-put-u64 (+ at 16) status)
+                                        (w-put-u64 (+ at 24) n))))
+                                  (w-put-u32 removed (length packets))
+                                  1))))))))
 
 (define-win32 w-post-status ("kernel32.dll" "PostQueuedCompletionStatus") (handle (bytes :uint) key overlapped) "Queue a packet."
   (let ((port (w-handle-object handle)))

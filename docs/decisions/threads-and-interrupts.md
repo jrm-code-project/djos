@@ -4313,3 +4313,36 @@ is a dialog too.
 
 **Not yet.** Windows of threads that do not share their input: a switch between them sends nothing. SetActiveWindow of a disabled
 window, which Windows allows. A disabled window keeping GetActiveWindow. WM_MOUSEACTIVATE and WM_NCLBUTTONDOWN.
+
+## D209. Four ways a thread waited for ever (D78, D79, D87, D152, D189)
+
+**Problem.** Reading the runtime for hangs found four.
+1. `kill-task`, `wake-task` and `signal-update` wrote to the block address a task had recorded. A dead thread's block goes to
+   the next thread made, so a program that ended could kill a thread of another program. The kernel ends such a thread without
+   `task-exit`, so its process never ends, and whoever waits for that waits for ever.
+2. A thread in GetQueuedCompletionStatus lets the program's lock go between seeing a packet and taking it. When another worker
+   took it first, the first was told that the port had closed (735), and a program's worker loop ends on that.
+3. A thread that waited for a mutex it held waited for ever. Ctrl-C led there: volumes' and block devices' mutexes were held
+   with interrupts on, so the debugger could run inside one, and its first file operation wanted the same mutex.
+4. `get-completion` took and released the port's lock by hand. An error (no memory for a wake word) or an interrupt between the
+   two left it locked, and a worker thrown out of its wait lost the packet it had been handed and kept its slot.
+
+**Decision.**
+- **Task blocks** are written only through `call-with-task-block`: under the kernel lock, where blocks are reused, and only if
+  the task's thread is not `thread-gone?`. `start-task` makes a task's thread and records its block and id in one section of
+  that lock, so the check never sees half of it. The wake words' own mutex is gone. An exited flag would not do as the check:
+  `execve` and TerminateThread set it first and kill then.
+- **Win32 ports**: the wait's test takes the packets, under the program's lock. `:closed` means closed.
+- **Mutexes**: waiting for a mutex the thread holds signals `mutex-self-deadlock`. A try (`:waitp nil`, or a deadline that has
+  passed) still returns NIL, and `call-with-recursive-mutex` still nests.
+- **Devices and volumes** use `call-with-io-mutex`, as file commits do: interrupts wait for the release, and a serious
+  condition is signalled again outside, as `%call-with-kernel-lock` does, so no debugger runs with the mutex held.
+- **Completion ports**: every section is a `call-with-masked-mutex`. A wake word is made before anything is locked or queued. A
+  worker thrown out of its wait puts its packet back at the head of the queue and gives up its slot.
+
+**Consequences.** Ctrl-C during disk I/O takes effect when the operation ends, at worst after the device's timeout (30 s; 60 s on
+VMBus). The debugger's backtrace of an I/O error starts where it left the mutex, not in the driver.
+
+**Not yet.** An interrupt that throws just as `get-completion` returns still loses the packet; a worker that must not lose one
+calls it under `without-interrupts`. The network's mutex is still held with interrupts on: at the debugger's prompt its owner
+now gets the error, but other threads wait until the prompt is left.

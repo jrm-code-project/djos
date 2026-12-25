@@ -226,7 +226,7 @@ an octet vector."
          (out (make-array (* count +block-sector-bytes+) :element-type '(unsigned-byte 8)))
          (buffer (block-device/buffer d)))
     (check-sectors d first count)
-    (call-with-mutex (block-device/mutex d)
+    (call-with-io-mutex (block-device/mutex d)
       (lambda ()
         (do ((done 0)) ((>= done count))
           (let* ((n (min (- count done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
@@ -246,7 +246,7 @@ an octet vector."
   "Lease DEVICE's pinned request buffer to PRODUCER. CONSUME must submit each
 filled buffer synchronously without reentering the block layer on this controller."
   (when (block-device/read-only device) (error "~A is read-only" (block-device/name device)))
-  (call-with-mutex (block-device/mutex device)
+  (call-with-io-mutex (block-device/mutex device)
     (lambda ()
       (funcall producer (block-device/buffer device) (block-device/max-bytes device) consume))))
 
@@ -276,7 +276,7 @@ in increasing order: fragmented writes slide the next run down to the DMA base."
       (error "~D bytes are not a whole number of sectors" length))
     (when (block-device/read-only d) (error "~A is read-only" (block-device/name d)))
     (check-sectors d first count)
-    (call-with-mutex (block-device/mutex d)
+    (call-with-io-mutex (block-device/mutex d)
       (lambda ()
         (do ((done 0)) ((>= done count))
           (let* ((n (min (- count done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
@@ -295,7 +295,7 @@ in increasing order: fragmented writes slide the next run down to the DMA base."
   "Request a cache flush on DEVICE and return T after the driver completes it. The command is
 virtio-blk FLUSH, NVMe Flush, ATA FLUSH CACHE EXT or SCSI SYNCHRONIZE CACHE."
   (let ((d (resolve-block-device device)))
-    (call-with-mutex (block-device/mutex d) (lambda () (block-request d 4 0 0)))
+    (call-with-io-mutex (block-device/mutex d) (lambda () (block-request d 4 0 0)))
     t))
 
 (import '(block-devices block-device block-device? block-device/name block-device/sectors

@@ -530,12 +530,9 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
                        (w-thread/task w-thread) task
                        (win32/threads w) (list w-thread))
                  (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
-                 (let ((block (%thread-create-any nil thread space start rsp +w-teb+ nil)))
-                   (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                   (setf (thread/block thread) block
-                         (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
-                         (process-task/block task) block
-                         started t)))))
+                 (when (eql 0 (start-task task (lambda () (%thread-create-any nil thread space start rsp +w-teb+ nil))))
+                   (error "Cannot make the program's thread: no room left for its stack."))
+                 (setq started t))))
         (unless started
           (w-release-handles w)
           (let ((parent (process/parent process)))

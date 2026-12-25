@@ -6610,6 +6610,142 @@ packets against workers with 1 ms timeouts arrive once each."
       (has "STRESS 2000 1999000 0 0")
       (has "DJOS: compiled code returned"))))
 
+(defparameter *hang-forms*
+  '((in-package "DJOS-CL-USER")
+    ;; 1. a task whose thread is over, and another thread that got its block
+    (let* ((over (djos-system::make-thread (lambda () t)))
+           (process (djos-system::make-process 0 "/over" over nil nil))
+           (task (djos-system::make-task process over 77))
+           (go-on t))
+      (djos-system::join-thread over)
+      (setf (djos-system::process-task/block task) (djos-system::thread/block over)
+            (djos-system::process-task/pending task) 512)
+      (let* ((others (let more ((n 0) (threads '()))
+                       (if (or (= n 40)
+                               (and threads (eql (djos-system::thread/block (first threads)) (djos-system::thread/block over))))
+                           threads
+                           (more (1+ n) (cons (djos-system::make-thread
+                                               (lambda () (let wait () (when go-on (sleep 1/100) (wait)))))
+                                              threads)))))
+             (block (djos-system::thread/block over))
+             (word (lambda (offset) (djos-system::%mem-ref32 (+ block offset)))))
+        (format t "~&REUSED-BLOCK ~S~%" (eql (djos-system::thread/block (first others)) block))
+        (let ((wake (funcall word #.(djos-constants:thread-offset :wake))))
+          (djos-system::signal-update task)
+          (djos-system::kill-task task)
+          (format t "~&STALE-TASK ~D ~D ~D~%" (funcall word #.(djos-constants:thread-offset :kill))
+                  (funcall word #.(djos-constants:thread-offset :signal))
+                  (- (funcall word #.(djos-constants:thread-offset :wake)) wake)))
+        ;; a task whose thread lives hears of both
+        (let ((live (djos-system::make-task process (first others) 78)))
+          (setf (djos-system::process-task/block live) block (djos-system::process-task/pending live) 512)
+          (djos-system::signal-update live)
+          (djos-system::kill-task live)
+          (format t "~&LIVE-TASK ~D ~D~%" (funcall word #.(djos-constants:thread-offset :kill))
+                  (funcall word #.(djos-constants:thread-offset :signal)))
+          (djos-system::%mem-set32 (+ block #.(djos-constants:thread-offset :kill)) 0)
+          (djos-system::%mem-set32 (+ block #.(djos-constants:thread-offset :signal)) 0))
+        (setq go-on nil)
+        (mapc #'djos-system::join-thread others)))
+    ;; 2. another worker empties a Win32 port as soon as this one's wait has ended
+    (let ((port (djos-system::make-w-port)) (wait #'djos-system::w-wait-until))
+      (unwind-protect
+           (progn
+             (setf (symbol-function 'djos-system::w-wait-until)
+                   (lambda (test milliseconds &rest keys)
+                     (declare (ignore milliseconds keys))
+                     (prog1 (if (funcall test) :done :timeout) (djos-system::w-take-packets port 10))))
+             (djos-system::w-post-packet port 1 2 0 3)
+             (format t "~&RIVAL ~S~%" (multiple-value-list (djos-system::w-wait-packets port 1 1000)))
+             (format t "~&NONE ~S~%" (multiple-value-list (djos-system::w-wait-packets port 1 1000)))
+             (setf (djos-system::w-port/closed port) t)
+             (format t "~&SHUT ~S~%" (multiple-value-list (djos-system::w-wait-packets port 1 1000))))
+        (setf (symbol-function 'djos-system::w-wait-until) wait)))
+    ;; 4. a worker is handed a packet, then thrown out of its wait: the packet stays first in the queue
+    (let* ((port (djos-system::make-completion-port :name "thrown")) (go-on t)
+           (worker (djos-system::make-thread
+                    (lambda ()
+                      (catch :out (djos-system::get-completion port))
+                      (let wait () (when go-on (sleep 1/100) (wait)))))))
+      (let wait () (unless (= 1 (djos-system::completion-port-waiting-count port)) (djos-system::thread-yield) (wait)))
+      (djos-system::interrupt-thread worker
+                                     (lambda ()
+                                       (djos-system::post-completion port :first)
+                                       (djos-system::post-completion port :second)
+                                       (throw :out nil)))
+      (sleep 1/5)
+      (flet ((next () (let ((p (djos-system::get-completion port :timeout 1))) (and p (djos-system::completion/key p)))))
+        (format t "~&THROWN ~S ~S ~D ~D~%" (next) (next) (djos-system::completion-port-queued-count port)
+                (djos-system::completion-port-running-count port))
+        ;; the queue's tail is right after the packet went back
+        (djos-system::post-completion port :third)
+        (format t "~&TAIL ~S~%" (next)))
+      (setq go-on nil)
+      (djos-system::join-thread worker))
+    ;; no memory for a wake word: the port and its I/O queue stay usable
+    (let ((port (djos-system::make-completion-port :name "poor")) (take #'djos-system::take-wake-word))
+      (setf (symbol-function 'djos-system::take-wake-word) (lambda () (error "no DMA memory")))
+      (unwind-protect
+           (format t "~&POOR ~S ~S ~D~%"
+                   (handler-case (djos-system::get-completion port :timeout 1) (error () :refused))
+                   (handler-case (djos-system::issue-io port :lost (lambda () 1)) (error () :refused))
+                   (length (djos-system::completion-port/io-requests port)))
+        (setf (symbol-function 'djos-system::take-wake-word) take))
+      (format t "~&LOCKS ~S ~S~%" (djos-system::mutex/owner (djos-system::completion-port/lock port))
+              (djos-system::mutex/owner (djos-system::completion-port/io-lock port)))
+      (when (djos-system::mutex/owner (djos-system::completion-port/lock port))
+        (djos-system::release-mutex (djos-system::completion-port/lock port)))
+      (djos-system::post-completion port :after)
+      (format t "~&AFTER ~S~%" (djos-system::completion/key (djos-system::get-completion port :timeout 1))))
+    ;; 3. a device's mutex: an interrupt waits for its release, and handlers of an error run without it
+    (let* ((mutex (djos-system::make-mutex :name "device")) (holding nil) (seen '())
+           (worker (djos-system::make-thread
+                    (lambda ()
+                      (djos-system::call-with-io-mutex mutex
+                        (lambda ()
+                          (setq holding t)
+                          (let wait ((end (+ (get-internal-real-time) (floor internal-time-units-per-second 5))))
+                            (when (< (get-internal-real-time) end) (djos-system::thread-yield) (wait end)))
+                          (push :released seen)))))))
+      (let wait () (unless holding (djos-system::thread-yield) (wait)))
+      (djos-system::interrupt-thread worker
+                                     (lambda () (push (if (djos-system::holding-mutex? mutex) :held :free) seen)))
+      (djos-system::join-thread worker)
+      (format t "~&INTERRUPTED ~S~%" (reverse seen))
+      (format t "~&HANDLER ~S~%"
+              (block nil
+                (handler-bind ((error (lambda (e) (return (list (princ-to-string e) (djos-system::mutex/owner mutex))))))
+                  (djos-system::call-with-io-mutex mutex (lambda () (error "device gone")))))))
+    ;; a mutex the thread holds already: refused at once, however it is taken
+    (let ((mutex (djos-system::make-mutex :name "mine")))
+      (flet ((outcome (thunk) (handler-case (funcall thunk) (djos-system::mutex-self-deadlock (e) (princ-to-string e)))))
+        (djos-system::grab-mutex mutex)
+        (format t "~&AGAIN ~S~%" (outcome (lambda () (djos-system::grab-mutex mutex))))
+        (format t "~&NESTED ~S~%" (outcome (lambda () (djos-system::call-with-mutex mutex (lambda () :ran)))))
+        (format t "~&TRY ~S ~S ~S~%" (djos-system::grab-mutex mutex :waitp nil)
+                (djos-system::call-with-recursive-mutex mutex (lambda () :recursive))
+                (djos-system::holding-mutex? mutex))
+        (djos-system::release-mutex mutex)
+        (format t "~&FREE ~S~%" (djos-system::call-with-mutex mutex (lambda () :ran))))))
+  "Guest forms for HANGS: each brings about on purpose an interleaving that left a thread waiting for ever.")
+
+(test hangs
+  "D209: a signal or a kill for a program's thread that is over does not reach the thread that got its block; a
+Win32 completion port's waiter keeps the packet its wait saw, and hears of a closed port only when it is closed; a
+worker thrown out of GET-COMPLETION leaves its packet to another; a wake word that cannot be made leaves no lock
+held; an interrupt or an error's handler never runs with a device's mutex held; waiting for one's own mutex is an
+error."
+  (let ((output (boot-split *hang-forms* :qemu-arguments '("-smp" "2"))))
+    (dolist (line '("REUSED-BLOCK T" "STALE-TASK 0 0 0" "LIVE-TASK 1 1"
+                    "RIVAL (:DONE ((1 2 0 3)))" "NONE (:TIMEOUT NIL)" "SHUT (:CLOSED NIL)"
+                    "THROWN :FIRST :SECOND 0 1" "TAIL :THIRD"
+                    "POOR :REFUSED :REFUSED 0" "LOCKS NIL NIL" "AFTER :AFTER"
+                    "INTERRUPTED (:RELEASED :FREE)" "HANDLER (\"device gone\" NIL)"
+                    "AGAIN \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
+                    "NESTED \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
+                    "TRY NIL :RECURSIVE T" "FREE :RAN"))
+      (is (search line output) "missing ~S in:~%~A" line (subseq output (max 0 (- (length output) 4000)))))))
+
 (defparameter *driver-failure-forms*
   '((in-package "DJOS-CL-USER")
     (defun df-general-protection () (djos-system::%mem-ref8 #x800000000000))   ; not canonical: #GP

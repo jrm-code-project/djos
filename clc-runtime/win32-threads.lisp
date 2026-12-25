@@ -454,18 +454,18 @@ the last thread is the process's."
       (call-with-mutex *process-lock* (lambda () (push (cons lisp-object task) *processes*)))
       (call-with-mutex (process/lock process) (lambda () (push task (process/tasks process))))
       ;; its first call waits for the program's lock, which is held here until the block is known
-      (let ((block (%thread-create-any nil lisp-object (process/space process)
-                                       (+ +w-system-base+ (cdr (assoc :start-next +w-ring3-entries+))) rsp (w-thread/teb thread) nil
-                                       (lambda (frame) (%frame-set frame #.(djos-constants:frame-offset :rbx) table)))))
+      (let ((block (start-task
+                    task
+                    (lambda ()
+                      (%thread-create-any nil lisp-object (process/space process)
+                                          (+ +w-system-base+ (cdr (assoc :start-next +w-ring3-entries+))) rsp (w-thread/teb thread) nil
+                                          (lambda (frame) (%frame-set frame #.(djos-constants:frame-offset :rbx) table)))))))
         (cond ((eql block 0)
                (setf (process-task/exited task) t (w-thread/task thread) nil)
                (call-with-mutex *process-lock* (lambda () (setq *processes* (remove lisp-object *processes* :key #'car))))
                (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process) (remove task (process/tasks process)))))
                nil)
-              (t (setf (thread/block lisp-object) block
-                       (thread/id lisp-object) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
-                       (process-task/block task) block)
-                 (when (or (process/exit-code process) (process/signal process)) (kill-task task))
+              (t (when (or (process/exit-code process) (process/signal process)) (kill-task task))
                  t))))))
 
 (defun w-new-thread (function value &key (calls '()) (stack 0) suspended?)

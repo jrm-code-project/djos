@@ -132,12 +132,9 @@ NIL when PROGRAM is its octets."
                (setf (process/tasks process) (list task))
                (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
                (when (process/terminal process) (tty-attach (process/terminal process) process))
-               (let ((block (%user-thread-create space start rsp thread)))
-                 (when (eql block 0) (error "Cannot make the program's thread: no room left for its stack."))
-                 (setf (thread/block thread) block
-                       (thread/id thread) (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id)))
-                       (process-task/block task) block
-                       started t))))
+               (when (eql 0 (start-task task (lambda () (%user-thread-create space start rsp thread))))
+                 (error "Cannot make the program's thread: no room left for its stack."))
+               (setq started t)))
         (when (and started (process/terminal process))
           (setq tty-thread (tty-start-input (process/terminal process))))
         (unless started

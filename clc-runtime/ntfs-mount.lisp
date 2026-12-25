@@ -27,7 +27,7 @@ the reason writes are disabled, or NIL if permitted."
 into file errors."
   (let ((fs (ntfs-mount/fs m)))
     (lambda (operation rest &rest arguments)
-      (call-with-mutex (ntfs-mount/mutex m)
+      (call-with-io-mutex (ntfs-mount/mutex m)
         (lambda ()
           (handler-case
               (ecase operation
@@ -81,7 +81,7 @@ or when it cannot be changed; the mount point."
                    (remove-if-not (lambda (m) (string-equal (ntfs-mount/point m) mount-point)) *ntfs-mounts*)
                    *ntfs-mounts*))
       ;; any operation in progress ends first; then the session's last writes, the dirty flag cleared
-      (call-with-mutex (ntfs-mount/mutex m)
+      (call-with-io-mutex (ntfs-mount/mutex m)
         (lambda () (handler-case (ntfs-close (ntfs-mount/fs m))
                      (error (e) (format t "~&DJOS: ~A was not closed cleanly: ~A~%" (ntfs-mount/point m) e)))))
       (setq *ntfs-mounts* (remove m *ntfs-mounts*)

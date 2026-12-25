@@ -497,10 +497,11 @@ replaced, deleted or renamed (D93: the page cache forgets its pages).")
 (defvar *file-revision* 0 "Skip snapshot comparisons when no file has changed since OPEN.")
 
 (defun call-with-file-commit (thunk)
-  "Serialize snapshot validation and publication, including nested range and rename operations."
+  "Serialize snapshot validation and publication, including nested range and rename operations.
+An error is signalled again once the lock is free (CALL-WITH-IO-MUTEX)."
   (if (or (null *file-commit-lock*) (holding-mutex? *file-commit-lock*))
       (funcall thunk)
-      (call-with-masked-mutex *file-commit-lock* thunk)))
+      (call-with-io-mutex *file-commit-lock* thunk)))
 
 (defun file-changing (key)
   "Notify each registered pre-change hook with the full file key."

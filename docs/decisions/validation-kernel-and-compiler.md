@@ -5,6 +5,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- Four ways a thread waited for ever (D209, 2026-12-25), found by reading; no hang had been reproduced before.
+  - CLC-QEMU `hangs` (17/17) brings each interleaving about on purpose. The runtime before the change, with the same test:
+    a finished task's kill, signal and wake reached the thread that had got its block (1 1 2, now 0 0 0); a waiter whose
+    packet a rival took heard `:closed` from an open port; a packet handed to a worker thrown out of its wait was lost and
+    its slot kept; a wake word that could not be made left the port's lock held. The checks of `call-with-io-mutex` and
+    `mutex-self-deadlock` did not run there, as neither existed.
+  - 53 affected CLC-QEMU tests passed under WHPX: threads, interrupts, futures and completion ports; processes, signals and
+    Win32 programs (`win32-async` with two CPUs); FAT32, LFS, NTFS, NVMe, AHCI and virtio-blk; images and checkpoints; the
+    listener's Ctrl-C; TCP and HTTP. So did smoke, `ir-verifies-runtime` and `runtime-build-fixed-point` (137/137). The
+    full suite was not run, nor anything on Hyper-V, whose StorVSC mutex is now held with interrupts off too.
 - The kernel lock's changes on Hyper-V (D189-D192, 2026-12-24): the user ran the Hyper-V tests and reports
   that they pass; the scripts proposed were `test-hyperv-genesis.ps1` and
   `test-hyperv-pcid.ps1` (4 CPUs, four busybox processes at once). The stress tests have run only in QEMU.

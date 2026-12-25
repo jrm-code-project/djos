@@ -918,7 +918,7 @@ size, flush, then the clusters past SIZE freed, flush.  NIL when there is no suc
   "Return a mount handler that serializes pathname operations, including range I/O, under V's
 mutex."
   (lambda (operation rest &rest arguments)
-    (call-with-mutex (fat-volume/mutex v)
+    (call-with-io-mutex (fat-volume/mutex v)
       (lambda ()
         (ecase operation
           (:entry (vol-entry v rest))
@@ -1047,7 +1047,7 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
                  (list (or (find (namestring (pathname mount-point)) *volumes* :key #'fat-volume/mount-point :test #'string-equal)
                            (error "Nothing is mounted at ~A" mount-point)))
                  *volumes*))
-    (call-with-mutex (fat-volume/mutex v)
+    (call-with-io-mutex (fat-volume/mutex v)
       (lambda () (unless (fat-volume/read-only v) (set-dirty v nil))))
     (setq *volumes* (remove v *volumes*)
           *mounts* (remove (fat-volume/mount-point v) *mounts* :key #'car :test #'string=))

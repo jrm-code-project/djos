@@ -63,8 +63,10 @@ negative errno."
           (call-with-mutex *process-lock* (lambda () (push (cons thread child-task) *processes*)))
           (call-with-mutex (process/lock parent) (lambda () (setf (process/children parent)
                                                                   (cons child (process/children parent)))))
-          (let ((new (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32))
-                                         thread)))
+          (let ((new (start-task child-task
+                                 (lambda ()
+                                   (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32))
+                                                       thread)))))
             (cond ((eql new 0)
                    (call-with-mutex *process-lock* (lambda () (setq *processes* (remove thread *processes* :key #'car))))
                    (call-with-mutex (process/lock parent)
@@ -72,10 +74,7 @@ negative errno."
                    (process-close-all child)
                    (%address-space-free space)
                    (- +eagain+))
-                  (t (setf (thread/block thread) new
-                           (thread/id thread) (%mem-ref32 (+ new #xE8))
-                           (process-task/block child-task) new)
-                     pid)))))))
+                  (t pid)))))))
 
 (defun user-strings (space address)
   "The strings of the NULL-terminated array of string pointers at ADDRESS (argv, envp), or :FAULT."

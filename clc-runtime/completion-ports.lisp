@@ -48,7 +48,7 @@
 
 (defun take-wake-word ()
   "Borrow a wake word address, allocating a page of words if the free list is empty."
-  (call-with-mutex *wake-words-lock*
+  (call-with-masked-mutex *wake-words-lock*
     (lambda ()
       (unless *wake-words*
         (let ((page (%dma-allocate 4096)))
@@ -58,7 +58,7 @@
 
 (defun give-wake-word (word)
   "Return the wake word at WORD to the free list for another waiter."
-  (call-with-mutex *wake-words-lock* (lambda () (push word *wake-words*))))
+  (call-with-masked-mutex *wake-words-lock* (lambda () (push word *wake-words*))))
 
 ;;; Ports, packets and waiters
 
@@ -144,7 +144,7 @@
   "Queues a completion packet on PORT, or hands it at once to the worker that waited last if the
 port's running count allows.  Returns the packet."
   (let ((packet (make-completion key bytes context status)))
-    (call-with-mutex (completion-port/lock port)
+    (call-with-masked-mutex (completion-port/lock port)
       (lambda ()
         (%port-enqueue port packet)
         (%port-dispatch port)))
@@ -167,52 +167,71 @@ thread failure periodically."
                          10)))
           (%wait-word word seen ticks))))))
 
+(defun %port-stop-running (port thread)
+  "Under PORT's lock, count THREAD no longer as running."
+  (setf (completion-port/running port) (delete thread (completion-port/running port))))
+
+(defun %port-take (port)
+  "Under PORT's lock, end the running thread's work on its last packet and take the oldest one queued, if the
+concurrency limit allows.  Return it or NIL."
+  (let ((me (current-thread)))
+    (%port-stop-running port me)
+    (when (>= (length (completion-port/running port)) (completion-port/concurrency port))
+      (%port-forget-dead port))
+    (prog1 (when (and (completion-port/head port)
+                      (< (length (completion-port/running port)) (completion-port/concurrency port)))
+             (push me (completion-port/running port))
+             (pop (completion-port/head port)))
+      ;; the slot this thread gave up may let a waiter take one
+      (%port-dispatch port))))
+
+(defun %port-forget-waiter (port waiter finished?)
+  "Under PORT's lock, end WAITER's wait.  Unless FINISHED?, its thread was thrown out of the wait: a packet a
+poster handed it meanwhile goes back to the head of the queue, and its slot to another worker."
+  (setf (completion-port/waiters port) (delete waiter (completion-port/waiters port)))
+  (let ((packet (waiter/packet waiter)))
+    (when (and packet (not finished?))
+      (%port-stop-running port (waiter/thread waiter))
+      (unless (completion-port/head port) (setf (completion-port/tail port) nil))
+      (push packet (completion-port/head port))
+      (unless (completion-port/tail port) (setf (completion-port/tail port) (completion-port/head port)))
+      (%port-dispatch port))))
+
+(defun %port-await (port deadline)
+  "Wait on PORT until a packet comes, returning it, or DEADLINE passes, returning NIL."
+  ;; the wake word first: making one can fail, and nothing is held here
+  (let ((waiter (make-waiter (current-thread) (take-wake-word)))
+        (lock (completion-port/lock port))
+        (finished? nil))
+    (unwind-protect
+         (progn
+           ;; a packet posted since %PORT-TAKE looked is this thread's at once
+           (call-with-masked-mutex lock
+             (lambda ()
+               (push waiter (completion-port/waiters port))
+               (%port-dispatch port)))
+           (wait-for-packet port waiter deadline)
+           (setq finished? t))
+      ;; a poster may have handed over a packet between a timeout and here: it still counts
+      (call-with-masked-mutex lock (lambda () (%port-forget-waiter port waiter finished?)))
+      (give-wake-word (waiter/word waiter)))
+    (waiter/packet waiter)))
+
 (defun get-completion (port &key timeout)
   "Takes the oldest completion packet from PORT.  If none is queued, or the port already counts as
 many running workers as its concurrency allows, the thread waits, blocked.  TIMEOUT is in seconds
 (NIL: wait as long as it takes; 0: do not wait).  Returns the packet, or NIL on timeout.  From the
-packet until its next call, the thread counts as one of the port's running workers."
-  (let ((me (current-thread))
-        (deadline (when timeout
-                    (+ (get-internal-real-time) (ceiling (* timeout internal-time-units-per-second)))))
-        (waiter nil)
-        (lock (completion-port/lock port)))
+packet until its next call, the thread counts as one of the port's running workers.  A thread thrown
+out of the wait takes nothing: a packet it had been given goes to another worker (D209)."
+  (let ((deadline (when timeout
+                    (+ (get-internal-real-time) (ceiling (* timeout internal-time-units-per-second))))))
     (check-io-thread port)
-    (grab-mutex lock)
-    ;; this thread stops running for the port: free its slot
-    (setf (completion-port/running port) (delete me (completion-port/running port)))
-    (when (>= (length (completion-port/running port)) (completion-port/concurrency port))
-      (%port-forget-dead port))
-    (when (and (completion-port/head port)
-               (< (length (completion-port/running port)) (completion-port/concurrency port)))
-      (let ((packet (first (completion-port/head port))))
-        (setf (completion-port/head port) (rest (completion-port/head port)))
-        (setf (completion-port/running port) (cons me (completion-port/running port)))
-        ;; the slot this thread gave up may also let a waiter take one
-        (%port-dispatch port)
-        (release-mutex lock)
-        (return-from get-completion packet)))
-    ;; the free slot may belong to a waiter now, since this thread takes nothing
-    (%port-dispatch port)
-    (when (and timeout (<= timeout 0))
-      (release-mutex lock)
-      (return-from get-completion nil))
-    (setf waiter (make-waiter me (take-wake-word)))
-    (setf (completion-port/waiters port) (cons waiter (completion-port/waiters port)))
-    (release-mutex lock)
-    (unwind-protect (wait-for-packet port waiter deadline)
-      ;; a timeout, or an unwind out of the wait: a poster may have handed this waiter a packet in
-      ;; between, so look under the lock; if none came, leave the stack
-      (grab-mutex lock)
-      (unless (waiter/packet waiter)
-        (setf (completion-port/waiters port) (delete waiter (completion-port/waiters port))))
-      (release-mutex lock)
-      (give-wake-word (waiter/word waiter)))
-    (waiter/packet waiter)))
+    (or (call-with-masked-mutex (completion-port/lock port) (lambda () (%port-take port)))
+        (if (and timeout (<= timeout 0)) nil (%port-await port deadline)))))
 
 (defun leave-completion-port (port)
   "The running thread stops counting as one of PORT's workers; its slot may go to a waiting one."
-  (call-with-mutex (completion-port/lock port)
+  (call-with-masked-mutex (completion-port/lock port)
     (lambda ()
       (setf (completion-port/running port) (delete (current-thread) (completion-port/running port)))
       (%port-dispatch port)))
@@ -261,7 +280,7 @@ packet until its next call, the thread counts as one of the port's running worke
         (lock (completion-port/io-lock port)))
     (do () (nil)
       (let* ((seen (%mem-ref32 word))
-             (request (call-with-mutex lock
+             (request (call-with-masked-mutex lock
                         (lambda ()
                           (let ((requests (completion-port/io-requests port)))
                             (unless (rest requests) (setf (completion-port/io-tail port) nil))
@@ -270,7 +289,7 @@ packet until its next call, the thread counts as one of the port's running worke
         (cond
           ((null request) (%wait-word word seen 10))
           ((eq request :stop)
-           (call-with-mutex lock (lambda () (setf (completion-port/io-current port) nil)))
+           (call-with-masked-mutex lock (lambda () (setf (completion-port/io-current port) nil)))
            (return nil))
           (t
             (destructuring-bind (key operation context status) request
@@ -280,7 +299,7 @@ packet until its next call, the thread counts as one of the port's running worke
                     (complete-io port key status :bytes bytes :context context :values results))
                 (serious-condition (condition)
                   (complete-io port key status :context context :values (list condition) :state :error))))
-            (call-with-mutex lock (lambda () (setf (completion-port/io-current port) nil)))))))))
+            (call-with-masked-mutex lock (lambda () (setf (completion-port/io-current port) nil)))))))))
 
 (defun start-io-thread (port)
   "Start and record PORT's request thread.  The caller holds the I/O lock."
@@ -296,7 +315,7 @@ packet until its next call, the thread counts as one of the port's running worke
   (let ((thread (completion-port/io-thread port)))
     (when (and thread (thread-done? thread))
       (let ((failed nil))
-        (call-with-mutex (completion-port/io-lock port)
+        (call-with-masked-mutex (completion-port/io-lock port)
           (lambda ()
             (when (eq (completion-port/io-thread port) thread)
               (setf failed (completion-port/io-current port)
@@ -310,7 +329,7 @@ packet until its next call, the thread counts as one of the port's running worke
               (complete-io port key status :context context :state :error
                            :values (list (make-condition 'driver-failure :port port :key key
                                                          :reason (or (thread/failure thread) "its thread ended")))))))
-        (call-with-mutex (completion-port/io-lock port)
+        (call-with-masked-mutex (completion-port/io-lock port)
           (lambda ()
             (when (and (null (completion-port/io-thread port)) (completion-port/io-requests port))
               (start-io-thread port))))))))
@@ -319,15 +338,16 @@ packet until its next call, the thread counts as one of the port's running worke
   "Queue REQUEST on PORT and wake its I/O thread, creating the thread and wake word as needed."
   ;; appends REQUEST to the I/O thread's requests, making the thread first if needed
   (check-io-thread port)
-  (call-with-mutex (completion-port/io-lock port)
+  (call-with-masked-mutex (completion-port/io-lock port)
     (lambda ()
+      ;; the wake word first: making one can fail, and then nothing is queued
+      (when (eql (completion-port/io-word port) 0)
+        (setf (completion-port/io-word port) (take-wake-word)))
       (let ((cell (list request)))
         (if (completion-port/io-tail port)
             (setf (cdr (completion-port/io-tail port)) cell)
             (setf (completion-port/io-requests port) cell))
         (setf (completion-port/io-tail port) cell))
-      (when (eql (completion-port/io-word port) 0)
-        (setf (completion-port/io-word port) (take-wake-word)))
       (unless (completion-port/io-thread port) (start-io-thread port))
       (let ((word (completion-port/io-word port)))
         (%mem-set32 word (logand (1+ (%mem-ref32 word)) #xFFFFFFFF))))))
@@ -339,7 +359,7 @@ still queued stay queued."
     (when thread
       (io-request port :stop)
       (join-thread thread :default nil)
-      (call-with-mutex (completion-port/io-lock port)
+      (call-with-masked-mutex (completion-port/io-lock port)
         (lambda () (setf (completion-port/io-thread port) nil)))))
   nil)
 
