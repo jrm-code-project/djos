@@ -905,6 +905,8 @@ variables here.")
 (defun %image-start (toplevel)
   "The startup of an image (static root slot 13, called by genesis): forgets the machine of the boot
 that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
+  (when (fboundp 'begin-boot-threads) (funcall 'begin-boot-threads))
+  (when (fboundp 'forget-network) (funcall 'forget-network))
   (dolist (entry *boot-state*)
     (when (boundp (car entry)) (set (car entry) (cdr entry))))
   (format t "~&DJOS: image started~%")

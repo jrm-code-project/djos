@@ -855,6 +855,59 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
 
+(defun peer-listener (port)
+  "A host TCP socket listening on 127.0.0.1:PORT, whose backlog completes a guest's connections to 10.0.2.2."
+  (require :sb-bsd-sockets)
+  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
+    (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-BIND" socket (vector 127 0 0 1) port)
+    (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-LISTEN" socket 5)
+    socket))
+
+(test checkpoint-locks
+  "Mutexes and TCP connections across a checkpoint (D205).  A thread holds the network's lock and another mutex when
+the listener is saved; after the restore, where a new thread has its id, both can be taken, the old connection
+fails at once and closes, and a new one opens."
+  (require :sb-bsd-sockets)
+  (let* ((directory (merge-pathnames "djos-sls-locks/" (uiop:temporary-directory)))
+         (disk (build-genesis-disk! directory))
+         (size (ash 10 30))
+         (file (merge-pathnames "arena.vhdx" directory))
+         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+         (peer-port (djos-kernel::qemu-port 45975))
+         (peer (peer-listener peer-port)))
+    (replace block (djos-constants:sls-initial-header size))
+    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+    (unwind-protect
+         (flet ((session (port lines)
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 100
+                                    :qemu-arguments
+                                    (append (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
+                                                  "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")
+                                            *qemu-network-arguments*))))
+           (let ((log (session 45977
+                               `("(in-package \"DJOS-SYSTEM\")"
+                                 ,(format nil "(progn (defvar *old* (tcp-connect \"10.0.2.2\" ~D)) (defvar *held* (make-mutex)))" peer-port)
+                                 "(defvar *holder* (make-thread (lambda () (call-with-net *interface* (lambda () (call-with-mutex *held* (lambda () (sleep 1000))))))))"
+                                 "(sleep 1)"
+                                 "(format t \"~&HELD ~A~%~A~%\" (eq (mutex/owner (network-interface/lock *interface*)) *holder*) (if (checkpoint!) :resumed :saved))"
+                                 "(cl-user::quit)"))))
+             (is (search (format nil "HELD T~%SAVED") log) "~A" (subseq log (max 0 (- (length log) 1600)))))
+           (let ((log (session 45979
+                               `("(defvar *others* (let next ((n 12) (threads '())) (if (= n 0) threads (next (1- n) (cons (make-thread (lambda () (sleep 1000))) threads)))))"
+                                 "(format t \"~&SAME ID ~A~%\" (and (find (thread/id *holder*) *others* :key #'thread/id) t))"
+                                 "(format t \"~&HOLDER ~A~%\" (thread-alive? *holder*))"
+                                 "(format t \"~&MUTEX ~A~%\" (grab-mutex *held* :deadline (+ (get-internal-real-time) 3000)))"
+                                 "(format t \"~&READ ~A~%\" (nth-value 1 (ignore-errors (tcp-read *old* (make-array 1 :element-type '(unsigned-byte 8)) :timeout 3))))"
+                                 "(format t \"~&CLOSE ~A~%\" (tcp-close *old*))"
+                                 ,(format nil "(format t \"~~&NEW ~~A~~%\" (tcp-connection-state (tcp-connect \"10.0.2.2\" ~D)))" peer-port)
+                                 "(cl-user::quit)"))))
+             (dolist (line '("RESUMED" "SAME ID T" "HOLDER NIL" "MUTEX T" "is lost." "CLOSE T" "NEW ESTABLISHED"))
+               (is (search (format nil "~A~%" line) log) "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
+      (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-CLOSE" peer)
+      #+win32 (sleep 0.4)               ; Windows can hold the VHDX briefly after QEMU exits
+      (ignore-errors (delete-file file)))))
+
 (test sb-thread
   "Compile client code against the public package, then exercise it on two CPUs."
   (let* ((source (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "clc-tests/sb-thread.lisp")))

@@ -5,6 +5,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Threads and TCP connections across an image (D205, 2026-12-24).
+  - CLC-QEMU `checkpoint-locks` (8/8): a thread holds the network's lock and another mutex when the listener is saved.
+    Before the change a new thread with its id made it look alive after the restore, and both stayed locked; now both
+    can be taken, the old connection fails at once and closes, and a new one opens.
+  - Smoke and the thread, image, checkpoint and network tests passed; the full suite was not run.
 - Large checkpoints above 4 GiB (D204, 2026-12-24).
   - CLC-QEMU `sls-listener-checkpoint` (70/70) resumes its 778 MB checkpoint also with 1.5 GiB of RAM below 4 GiB. Before
     the change that boot halted with `insufficient contiguous RAM for DMA pool and Lisp arena`, as a listener with

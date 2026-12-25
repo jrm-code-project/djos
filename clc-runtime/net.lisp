@@ -385,6 +385,7 @@ NIC, ARP cache, pending replies, UDP queues, TCP registry and listeners, not TCP
   (timer nil)                           ; one worker while connections are registered
   (listeners '())                       ; the listening TCP ports (TCP-LISTENER-STATE)
   (frames-in 0) (frames-out 0)
+  (lost nil)                            ; true once an image started without it: its NIC must not be touched
   (lock (make-mutex :name "network") :read-only t))
 
 (defvar *interface* nil "The network interface once NETWORK-START has found one, else NIL.")
@@ -460,6 +461,7 @@ outgoing frame and transmit it to DESTINATION."
 
 (defun net-poll (&optional (interface (current-interface)) limit)
   "Dispatch received frames and return their count. LIMIT bounds a background poll."
+  (when (network-interface/lost interface) (return-from net-poll 0))
   (call-with-net interface (lambda ()
     (let ((count 0))
       (do ((frame (nic-receive (network-interface/nic interface)) (nic-receive (network-interface/nic interface))))
@@ -488,7 +490,7 @@ the interface's lock, and lets the lock go while it blocks (even when the caller
 other threads' connections go on meanwhile); it returns with the lock as the caller had it.  The
 runlight shows I."
   (let* ((deadline (+ (get-internal-real-time) timeout-ms))
-         (word (nic/wait-word (network-interface/nic interface)))
+         (word (if (network-interface/lost interface) 0 (nic/wait-word (network-interface/nic interface))))
          (lock (network-interface/lock interface))
          (held (holding-mutex? lock))
          (have held))
@@ -990,7 +992,7 @@ It tracks sequence numbers, windows, unread bytes and segments awaiting acknowle
   (unacked '())         ; segments not yet acknowledged, oldest first: (seq flags data options sent tries)
   (rto 1000)            ; the retransmission timeout, milliseconds
   (fin-sent nil) (fin-received nil)
-  (error nil))          ; NIL, or why the connection ended: :refused :reset :timed-out
+  (error nil))          ; NIL, or why the connection ended: :refused :reset :timed-out :lost
 
 (defun tcp-window (tcb)
   "Return the remaining receive buffer capacity in bytes for TCB, bounded below by zero."
@@ -1295,7 +1297,22 @@ TCB once both sides have finished."
     (when error
       (error "TCP connection to ~A:~D ~A." (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)
              (case error (:refused "refused") (:reset "reset by the peer") (:timed-out "timed out")
+               (:lost "was open when the system was saved, and is lost")
                (t (string-downcase (string error))))))))
+
+(defun forget-network ()
+  "Called when an image starts, before *INTERFACE* is forgotten: the connections and listeners of the boot that
+saved it are over (D205).  Whoever still holds one gets an error at once, or the end of a TCP-CLOSE, and
+the NIC, whose memory is no longer its own, is left alone.  No other thread runs yet."
+  (let ((interface *interface*))
+    (when interface
+      (dolist (tcb (network-interface/tcp interface))
+        (setf (tcb/state tcb) :closed (tcb/error tcb) :lost
+              (tcb/unacked tcb) '() (tcb/outgoing tcb) '()))
+      (dolist (listener (network-interface/listeners interface))
+        (setf (tcp-listener-state/open listener) nil (tcp-listener-state/queue listener) '()))
+      (setf (network-interface/tcp interface) '() (network-interface/listeners interface) '()
+            (network-interface/timer interface) nil (network-interface/lost interface) t))))
 
 (defun tcp-connect-start (host port)
   "Begins TCP-CONNECT: the connection, whose state is :SYN-SENT until the peer answers."

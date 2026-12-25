@@ -121,6 +121,8 @@ This is a [Lisp image](SAVE-RESTORE.md) plus one listener stack, not a
 snapshot of RAM. Use it at a quiet point in ordinary Lisp code, outside
 locks, cleanup handlers and foreign calls. Do not depend on open devices,
 other threads, raw stack pointers or nonlocal exits captured by closures.
+Other threads end with the boot: a mutex one of them held can be taken again,
+and a TCP connection from before reports that it was lost (D205).
 Side effects after the checkpoint can run again. Page commits and listener
 image publication are separate: the recovered pages can be newer than the
 saved computation. A power failure does not capture intervening work.

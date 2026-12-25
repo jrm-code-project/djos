@@ -1011,3 +1011,27 @@ asking for the highest pages is not enough: EDK2 looks in its default
 memory bins, below 4 GiB, first. A guest whose RAM is all below 4 GiB still
 needs room for both. The disk format is unchanged:
 a checkpoint that could not be resumed can be, by a newer boot disk.
+
+## D205. Threads and connections across an image
+
+An image or checkpoint keeps mutexes, but no thread except the listener. A
+mutex held by another thread when it was saved had a dead owner after the
+restore. GRAB-MUTEX takes such a mutex over (D79), but knew a dead owner by
+its thread id and block, and both start again with each boot: a new thread
+in the same place made the old one look alive, and the mutex stayed locked
+for good. The TCP timer thread takes the network's lock 50 times a second
+while a connection is open, so a chatbot with a pooled HTTPS connection
+hung after a restore.
+
+- A THREAD keeps the `*boot-token*` of its boot. BEGIN-BOOT-THREADS makes a
+  new one first thing when an image starts, so every older thread is over.
+- FORGET-NETWORK then ends the old interface's connections with the error
+  `:lost` and closes its listeners. Reading or writing fails at once,
+  TCP-CLOSE returns, and nothing polls the old NIC, whose DMA memory belongs
+  to others by now. A client that reconnects, as Dexador does when a pooled
+  connection fails, goes on.
+
+What the listener itself holds is not covered: checkpoint outside locks. A
+mutex caught between its word and its owner, a few instructions apart, has
+no owner to find dead and stays locked. A checkpoint runs the runtime saved
+in it, so this helps only those saved by a runtime that has it.

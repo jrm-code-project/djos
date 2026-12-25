@@ -6,6 +6,10 @@
 
 (in-package "DJOS-SYSTEM")
 
+(defvar *boot-token* (list nil)
+  "An object made anew by every boot, an image's too (BEGIN-BOOT-THREADS).  Thread ids and blocks start again
+with each boot, so only this tells a thread of the boot that saved an image from one of this boot (D205).")
+
 (defstruct (thread (:conc-name thread/)
                    (:predicate thread?) (:constructor build-thread (name function)) (:copier nil))
   "Lisp execution state, including the entry function and completion information used by JOIN-THREAD."
@@ -17,14 +21,24 @@
   (failure nil)                         ; the error that ended it, if one did
   (stepper nil)                         ; the STEPPER the debugger's :STEP started in it (D196)
   (block 0)                             ; the kernel's thread block (a fixnum address)
-  (id -1))                              ; its thread id there
+  (id -1)                               ; its thread id there
+  (boot *boot-token*))                  ; the boot it runs in: it did not survive into another
 
 (defun thread-gone? (thread)
-  "Test whether THREAD's kernel block is dead or has been reused, regardless of how THREAD ended."
+  "Test whether THREAD's kernel block is dead or has been reused, regardless of how THREAD ended, or
+THREAD ran in the boot that saved this image."
   (let ((block (thread/block thread)))
-    (and (/= block 0)
-         (or (/= (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))) (thread/id thread))
-             (= (%mem-ref32 (+ block #.(djos-constants:thread-offset :state))) 5)))))
+    (or (not (eq (thread/boot thread) *boot-token*))
+        (and (/= block 0)
+             (or (/= (%mem-ref32 (+ block #.(djos-constants:thread-offset :thread-id))) (thread/id thread))
+                 (= (%mem-ref32 (+ block #.(djos-constants:thread-offset :state))) 5))))))
+
+(defun begin-boot-threads ()
+  "Called first when an image starts: every thread the image holds is over, and its mutexes can be taken over
+(GRAB-MUTEX), except the running one's, if it has a THREAD already."
+  (setq *boot-token* (list nil))
+  (let ((running (current-thread-object)))
+    (when (thread? running) (setf (thread/boot running) *boot-token*))))
 
 (defun thread-done? (thread)
   "Test whether THREAD finished, recording a failure if the kernel ended it unexpectedly."
@@ -33,7 +47,9 @@
   (or (thread/finished thread)
       (when (thread-gone? thread)
         (unless (thread/finished thread)
-          (setf (thread/failure thread) "the kernel ended it (a trap)"
+          (setf (thread/failure thread) (if (eq (thread/boot thread) *boot-token*)
+                                            "the kernel ended it (a trap)"
+                                            "it ran before the image was saved")
                 (thread/finished thread) t))
         t)))
 
