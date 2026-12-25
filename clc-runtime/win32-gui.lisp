@@ -143,6 +143,8 @@ color, background color and mode (D158), COLORREFs and 1 TRANSPARENT or 2 OPAQUE
   (text nil :read-only t) (id nil :read-only t) (flags nil :read-only t) (items nil :read-only t)
   (checked nil))
 
+(defvar *w-desktop* nil
+  "The console's text (a CONSOLE-PICTURE), which the desktop shows under the windows (D199), or NIL: a plain color.")
 (defvar *w-screen* nil "The screen's canvas, composed of the windows' surfaces (W-COMPOSE), made when the first window is.")
 (defvar *w-windows* '() "The windows of every program, topmost first.")
 (defvar *w-dragging* nil
@@ -288,19 +290,32 @@ call made now; without, NIL at once, the call queued even for the running thread
 
 (defun w-screen ()
   "Get or create the desktop canvas, starting display and mouse handling when available. Use a 640
-by 480 canvas without a framebuffer."
+by 480 canvas without a framebuffer.  From then on the console's text is the desktop, under the windows (D199)."
   (or *w-screen*
       (let* ((fb (framebuffer))
              (canvas (if fb (make-canvas) (make-canvas :framebuffer nil :width 640 :height 480))))
         (setq *w-screen* canvas)
-        (when fb (start-canvas-flusher canvas :interval 1/30))
+        (when fb
+          (let ((picture (make-console-picture (canvas/width canvas) (canvas/height canvas))))
+            (when picture
+              (redirect-console t)
+              (update-console-picture picture)
+              (setq *w-desktop* picture))))
         (w-compose (w-canvas-rect canvas))
+        (when fb
+          (start-canvas-flusher canvas :interval 1/30 :before #'w-update-desktop
+                                                      :after (lambda () (redirect-console nil))))
         ;; The PS/2 or Hyper-V mouse moves the pointer and clicks (D124, D127).
         (when (and fb (mouse-start :width (canvas/width canvas) :height (canvas/height canvas)))
           (add-mouse-hook #'w-mouse-hook)
           (multiple-value-bind (x y) (mouse-position) (set-canvas-cursor canvas x y)))
         (when fb (setq *keyboard-hook* #'w-keyboard-hook))               ; D198
         canvas)))
+
+(defun w-update-desktop ()
+  "Show what the console wrote since the last time, where no window covers it.  The flusher's thread calls it."
+  (let ((changed (and *w-desktop* (update-console-picture *w-desktop*))))
+    (when changed (w-compose changed))))
 
 (defvar *w-mouse-buttons* 0 "The mouse's buttons at its last packet.")
 
@@ -322,7 +337,7 @@ else the move is a WM_MOUSEMOVE."
   (rgb red green blue))
 
 (defun w-desktop-color ()
-  "Return the teal pixel used to fill the desktop behind the windows."
+  "Return the teal pixel used to fill the desktop behind the windows where the console has no text grid."
   (w-color 0 128 128))
 
 (defun w-has-caption? (style)
@@ -606,7 +621,7 @@ and else left alone."
         (setf (w-window/surface window) new)))))
 
 (defun w-compose (rect)
-  "Make the screen in RECT again out of the windows' surfaces, the topmost first, and the desktop where there is none; not
+  "Make the screen in RECT again out of the windows' surfaces, the topmost first, and the desktop, the console's text (D199), where there is none; not
 under what is drawn over the windows (*W-OVERLAYS*).  Combo boxes' lists come before the windows (*W-POPUPS*)."
   (let ((screen *w-screen*))
     (when screen
@@ -624,7 +639,9 @@ under what is drawn over the windows (*W-OVERLAYS*).  Combo boxes' lists come be
                   (dolist (piece (w-region-intersect left own)) (w-copy-pixels surface screen piece)))
                 (setq left (w-region-subtract left own)))))
           (dolist (piece left)
-            (destructuring-bind (x1 y1 x2 y2) piece (fill-pixels screen x1 y1 x2 y2 (w-desktop-color)))))))))
+            (if *w-desktop*
+                (w-copy-pixels (console-picture/canvas *w-desktop*) screen piece)
+                (destructuring-bind (x1 y1 x2 y2) piece (fill-pixels screen x1 y1 x2 y2 (w-desktop-color))))))))))
 
 (defun w-present (window)
   "Show what was drawn on WINDOW's surface."

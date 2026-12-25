@@ -514,13 +514,20 @@ image), redrawing it where it is (D161)."
         (when (and fb x) (draw-cursor canvas fb x y)))))
   canvas)
 
-(defun start-canvas-flusher (canvas &key (interval 1/60))
+(defun start-canvas-flusher (canvas &key (interval 1/60) before after)
   "Start a thread to flush CANVAS every INTERVAL seconds until STOP-CANVAS-FLUSHER, unless
-one is already running. Return CANVAS."
+one is already running. BEFORE is called before each flush, AFTER once when the thread ends, however it
+does.  Return CANVAS."
   (unless (canvas/flusher canvas)
     (let ((run (list t)))
       (setf (canvas/flusher canvas)
-            (cons run (make-thread (lambda () (do () ((not (car run))) (flush-canvas canvas) (sleep interval)))
+            (cons run (make-thread (lambda ()
+                                     (unwind-protect
+                                          (do () ((not (car run)))
+                                            (when before (funcall before))
+                                            (flush-canvas canvas)
+                                            (sleep interval))
+                                       (when after (funcall after))))
                                    :name "canvas flusher")))))
   canvas)
 
@@ -535,6 +542,83 @@ one is already running. Return CANVAS."
   canvas)
 
 ;;; The terminal
+
+;;; The console's text on a canvas (D199).  While something else has the screen, the console keeps its
+;;; shadow grid but draws nothing; whoever has the screen draws the cells that changed on a canvas.
+
+(defstruct (console-picture (:conc-name console-picture/) (:predicate console-picture?)
+                            (:constructor build-console-picture (canvas columns rows cells line)) (:copier nil))
+  "The console's text drawn on CANVAS.  CELLS are the ones last drawn, row after row, a cursor's with
++PICTURE-CURSOR+ added; LINE is room for the row being looked at."
+  (canvas nil :read-only t) (columns nil :read-only t) (rows nil :read-only t)
+  (cells nil :read-only t) (line nil :read-only t))
+
+(defconstant +picture-cursor+ #x800000 "Added to the cell of a CONSOLE-PICTURE that shows the cursor.")
+
+(defun make-console-picture (width height)
+  "A CONSOLE-PICTURE of WIDTH x HEIGHT pixels, nothing drawn yet, or NIL for a console without a text grid."
+  (when (logtest (console-flags) 2)
+    (let ((columns (min (floor width 8) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :cols)))))
+          (rows (min (floor height 16) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :rows)))))
+          (canvas (make-canvas :framebuffer nil :width width :height height)))
+      (clear-canvas canvas (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :background))))
+      (build-console-picture canvas columns rows (make-array (* columns rows) :initial-element -1) (make-array columns)))))
+
+(defun redirect-console (redirect?)
+  "With REDIRECT? the console draws nothing itself from now on, and UPDATE-CONSOLE-PICTURE finds what it would have
+drawn; without, it draws on the framebuffer again."
+  (%with-kernel-lock (setq *console-redirected* (and redirect? t) *console-changed* t))
+  nil)
+
+(defun draw-console-cell (canvas column row cell ink paper)
+  "Draw CELL, one of the console's (environment.lisp), at COLUMN and ROW of CANVAS.  Marks nothing dirty."
+  (let* ((data (canvas/data canvas)) (pitch (* 4 (canvas/width canvas)))
+         (at (+ (* row 16 pitch) (* column 32))) (code (logand cell +cell-code+)))
+    (dotimes (y 16) (%octets-fill32 data (+ at (* y pitch)) 8 paper))
+    (unless (= code 32)
+      (multiple-value-bind (font glyph) (console-glyph code (logtest cell +cell-right+))
+        (dotimes (y 16)
+          (let ((bits (if font (%octet-ref font (+ glyph y)) (%mem-ref8 (+ glyph y)))))
+            (unless (zerop bits)
+              (dotimes (x 8)
+                (when (logbitp (- 7 x) bits) (%octets-fill32 data (+ at (* y pitch) (* 4 x)) 1 ink))))))))))
+
+(defun console-picture-row (picture row)
+  "Take the cells that ROW of the screen shows, the scrollback's while it is shown, into PICTURE's line."
+  (let ((line (console-picture/line picture)) (block (console-block)))
+    (%with-kernel-lock                  ; a row at a time: others wait for the lock (D189)
+      (let ((view *console-view*)
+            (shadow (%word (+ block #.(djos-constants:console-offset :shadow))))
+            (columns (%mem-ref32 (+ block #.(djos-constants:console-offset :cols))))
+            (cursor (%mem-ref32 (+ block #.(djos-constants:console-offset :col)))))
+        (dotimes (x (console-picture/columns picture))
+          (setf (svref line x) (%console-view-cell view x row shadow columns)))
+        (when (and (zerop view) (= row (%mem-ref32 (+ block #.(djos-constants:console-offset :row))))
+                   (< cursor (console-picture/columns picture)))
+          (setf (svref line cursor) (logior (svref line cursor) +picture-cursor+)))))
+    line))
+
+(defun update-console-picture (picture)
+  "Draw what changed on the redirected console on PICTURE; the rectangle (x1 y1 x2 y2) it is in, or NIL for nothing.  From
+one thread only."
+  (when (and *console-changed* (logtest (console-flags) 2))
+    (setq *console-changed* nil)        ; first: a change from here on is for the next time
+    (let* ((canvas (console-picture/canvas picture)) (columns (console-picture/columns picture))
+           (cells (console-picture/cells picture))
+           (ink (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :foreground))))
+           (paper (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :background))))
+           (left columns) (right 0) (top nil) (bottom 0))
+      (dotimes (row (console-picture/rows picture))
+        (let ((line (console-picture-row picture row)) (base (* row columns)))
+          (dotimes (x columns)
+            (let ((cell (svref line x)))
+              (unless (eql cell (svref cells (+ base x)))
+                (setf (svref cells (+ base x)) cell)
+                (if (logtest cell +picture-cursor+)
+                    (draw-console-cell canvas x row cell paper ink)
+                    (draw-console-cell canvas x row cell ink paper))
+                (setq left (min left x) right (max right (1+ x)) top (or top row) bottom (1+ row)))))))
+      (and top (list (* 8 left) (* 16 top) (* 8 right) (* 16 bottom))))))
 
 (defstruct (terminal (:conc-name terminal/) (:predicate terminal?)
                      (:constructor build-terminal (canvas columns rows cells)) (:copier nil))

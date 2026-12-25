@@ -196,7 +196,7 @@ closes or, in headless mode, control returns to the terminal.
 `(reboot)` restarts the machine at once, without unmounting the data disk
 first; the run scripts start QEMU with `-no-reboot`, so under QEMU it ends QEMU.
 
-**Windows programs and the keyboard.** A Win32 program's first window takes the keyboard. A click on a window
+**Windows programs and the keyboard.** Windows show over the listener's text, which goes on behind them. A Win32 program's first window takes the keyboard. A click on a window
 takes it there, and a click beside the windows gives it back to the listener. Alt+Tab goes through the
 windows and the listener; Scroll Lock does the same where Windows keeps Alt+Tab for itself. The title bar
 of the program that has the keyboard is blue, the others are gray. Alt+F4 closes a window, and when a

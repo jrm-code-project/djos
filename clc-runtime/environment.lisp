@@ -818,7 +818,11 @@ until the font is loaded.  Allocates nothing."
         (values *console-font* (+ (ash entry -1) (if right? 16 0))))))
 
 (defun %console-cell (column row cell inverse)
-  "Draw CELL's 8 by 16 pixels at COLUMN and ROW, swapping ink and background if INVERSE."
+  "Draw CELL's 8 by 16 pixels at COLUMN and ROW, swapping ink and background if INVERSE.  While windows have the screen
+(D199) only note that something changed."
+  (when *console-redirected*
+    (setq *console-changed* t)
+    (return-from %console-cell nil))
   (let* ((block (console-block))
          (pitch (%mem-ref32 (+ block #.(djos-constants:console-offset :stride))))
          (base (+ (%word (+ block #.(djos-constants:console-offset :fb-base)))

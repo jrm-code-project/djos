@@ -86,6 +86,9 @@
 (defvar *scrollback-next* 0 "The row of *SCROLLBACK* to write next (boot state).")
 (defvar *scrollback-count* 0 "How many rows *SCROLLBACK* holds (boot state).")
 (defvar *console-view* 0 "How many rows back the screen shows; 0 is the live screen (boot state).")
+(defvar *console-redirected* nil
+  "True while the console is drawn on a canvas (graphics.lisp CONSOLE-PICTURE, D199), not on the framebuffer (boot state).")
+(defvar *console-changed* nil "Set when a cell of the redirected console is to be drawn again (boot state).")
 (defvar *console-font* nil
   "The octets of console.font (D188), once CONSOLE-FONT-LOAD has read it, or NIL.  An image keeps them.")
 (defvar *console-utf-8-code* 0 "The bits so far of the UTF-8 sequence the screen is given (boot state).")

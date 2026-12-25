@@ -4246,3 +4246,24 @@ Alt+F4 closes the window by default.
 **Not yet.** WM_ACTIVATE, and WM_KILLFOCUS when the keyboard leaves a program; the toggle bit of GetKeyState; ToUnicode and
 MapVirtualKey; menus by key; dead keys. Shift, Ctrl or Alt held while the keyboard moves is not known to the program it moves
 to. PeekMessage with a window or a range of messages still sees no input (D123).
+
+## D199. The console's text is the desktop under the windows (D128, D187, D193)
+
+**Problem.** The console and the windows' canvas both drew on the framebuffer, neither knowing of the other. Listener output went
+over the windows. The teal desktop went over the listener's text, of which only the cells that changed came back.
+
+**Decision.** Once a Win32 program has made the screen's canvas (`w-screen`), only the canvas is copied to the framebuffer. The
+console keeps its shadow grid but draws no cell: `%console-cell` notes that something changed (`*console-redirected*`,
+`*console-changed*`). The canvas flusher's thread, 30 times a second, compares the grid with the cells it last drew, draws the
+ones that differ on a canvas of its own (graphics.lisp `console-picture`), and composes the screen there (`w-compose`). So the
+desktop shows the text with its cursor and scrollback, windows cover it, and it is there when they move or close. It takes the
+kernel lock for one row at a time. A burst of output is drawn once a tick.
+
+**Without a text grid** (a kernel without a console, or after `set-framebuffer-mode`) the desktop is teal, as before. If the
+flusher's thread ends, the console draws on the framebuffer itself again.
+
+**Consequences.** The canvas keeps the screen after the last window closes, until the next boot. Text shows up to 1/30 s later.
+What is printed just before a reset may not reach the screen; COM1 has it. The picture costs 4 bytes a pixel.
+
+**Alternative.** *The console skipping the cells under a window.* It would have to draw them when the window goes, and it draws
+under the kernel lock, where it cannot look at the windows.

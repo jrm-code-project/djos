@@ -885,6 +885,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*console-line*) (*console-line-ending*) (*console-history*) (*console-vector* . 0) (*console-event-flag*)
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*scrollback*) (*scrollback-next* . 0) (*scrollback-count* . 0) (*console-view* . 0)
+    (*console-redirected*) (*console-changed*) (*w-desktop*)
     (*console-utf-8-code* . 0) (*console-utf-8-left* . 0)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*iommu*) (*intx-vectors*)

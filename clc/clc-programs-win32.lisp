@@ -2291,6 +2291,49 @@ move it on, a click takes it to a window or the console, and it is the console's
     (is (not (search "DJOS lacks" output)))
     (is (not (search "keys: main char 19" output)) "An accelerator's key typed its character")))
 
+(test console-under-windows
+  "D199: on the listener disk the console's text is the desktop.  Sixty long lines scroll by under a window whose pixels stay as
+they were, and show on both sides of it; what it covered shows once it is closed, and the scrollback and the cursor
+still work after that."
+  (let* ((directory (merge-pathnames "djos-console-windows/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory :name "djos-genesis-windows"))
+         (data (merge-pathnames "data.img" directory))
+         (shots (loop for k below 4 collect (merge-pathnames (format nil "shot-~D.ppm" k) directory)))
+         (lines "(progn (dotimes (i 60) (format t \"~&LINE ~D ~A~%\" (+ 100 i) (make-string 65 :initial-element #\\m))) (sleep 1/2) (values))"))
+    (djos-disk-image:write-data-disk data :size-mib 64 :cluster-bytes 512
+                                          :files (list (cons "keys.exe" (read-octets-file (djos-build-file "clc-tests/win32/keys.exe")))))
+    (unwind-protect
+         (let ((output (listener-session
+                        image
+                        `("(progn (defvar *p* (run-program \"/data/keys.exe\" :wait nil :terminal nil :output (make-string-output-stream))) (win32-wait-idle *p*) (sleep 1/2) (values))"
+                          (:screen ,(first shots)) ,lines
+                          (:screen ,(second shots)) "(progn (win32-key 115 :process *p* :alt t) (djos-system::process-wait *p*) (sleep 1/2) (list :windows (win32-windows)))"
+                          (:screen ,(third shots)) (:press ("pgup")) (:screen ,(fourth shots)) "(quit)")
+                        :port (djos-kernel::qemu-port 45985) :timeout 200 :memory 2048
+                        :qemu-arguments (list "-drive" (format nil "file=~A,format=raw,if=none,id=data" (namestring data))
+                                              "-device" "virtio-blk-pci,drive=data,disable-legacy=on" "-nic" "none"))))
+           (is (search "(:WINDOWS NIL)" output) "~A" (subseq output (max 0 (- (length output) 3000))))
+           (flet ((window-pixels (path)      ; keys.exe's window: 300 by 160 at 20, 40
+                    (multiple-value-bind (width height rgb) (read-ppm path)
+                      (declare (ignore height))
+                      (loop for y from 40 below 200 append (coerce (subseq rgb (* 3 (+ (* y width) 20)) (* 3 (+ (* y width) 320))) 'list))))
+                  (numbered (path)           ; the numbers of the whole lines that show
+                    (loop for line in (screen-lines path)
+                          when (and (eql 0 (search "LINE " line)) (search (make-string 65 :initial-element #\m) line))
+                            collect (parse-integer line :start 5 :junk-allowed t))))
+             (let ((before (window-pixels (first shots))) (lines (screen-lines (second shots))) (after (numbered (third shots))))
+               (is (> (length (remove-duplicates before)) 2) "The window does not show")
+               (is (equal before (window-pixels (second shots))) "The console drew over the window")
+               ;; rows 3 to 11 are partly covered, columns 3 to 39; the lines end before the mouse pointer, in the middle
+               (is (every (lambda (line) (and (= (length line) 74) (string= (make-string 29 :initial-element #\m) (subseq line 45))))
+                          (subseq lines 3 12))
+                   "Beside the window: ~{~A~%~}" (subseq lines 0 14))
+               (is (> (length after) 40) "~S" after)
+               (is (equal after (loop for n from (first after) to 159 collect n)) "Lines missing where the window was: ~S" after)
+               (let ((back (numbered (fourth shots))))
+                 (is (and back (< (first back) (first after))) "Page Up: ~S after ~S" back after)))))
+      (mapc (lambda (path) (ignore-errors (delete-file path))) (cons data shots)))))
+
 (defparameter *win32-owned-output*
   '("one owned: b:destroy(2,hidden,first hidden) b:ncdestroy a:destroy(1,hidden,first hidden) a:ncdestroy | left, focus none"
     "chain: d:destroy(5,hidden,first hidden) d:ncdestroy c:destroy(4,hidden,first hidden) c:ncdestroy b:destroy(3,hidden,first hidden) b:ncdestroy a:destroy(2,hidden,first hidden) a:ncdestroy | left other, focus other"

@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The console's text is the desktop under the windows (D199, 2026-12-24).
+  - CLC-QEMU `console-under-windows` (7/7), by screendumps of the listener disk: 60 lines scroll by under a window whose pixels do
+    not change, and show beside it; every line is whole once it is closed; Page Up works after that.
+  - `genesis-disk-console`, `genesis-disk-listener`, `console-scrollback`, `console-unicode`, `graphics-bochs`,
+    `image-save-and-boot`, `win32-keyboard`, 10 other GUI tests and smoke pass. The full suite was not run.
+  - 2000 lines at the listener, which COM1 gets too: 14.3 s through the canvas, 14.8 s straight to the framebuffer.
+  - Not tried: Hyper-V.
 - The keyboards type at Win32 windows (D198, 2026-12-24).
   - CLC-QEMU `win32-keyboard` (51/51): two copies of `keys.c` typed at on QEMU's PS/2 keyboard, through its monitor: keys,
     characters, accelerators, an edit control, both layouts, Alt+F4, and the keyboard moved by Scroll Lock, Alt+Tab and clicks.
