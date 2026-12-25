@@ -837,7 +837,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
                 (let ((form (listener-read-form eof)))
                   (when (eq form eof) (return))
                   (setq - form)
-                  (let ((values (multiple-value-list (eval form))))
+                  (let ((values (multiple-value-list (evaluate-typed-form form))))
                     (setq +++ ++ ++ + + form *** ** ** * * (car values))
                     (if values
                         (dolist (v values) (fresh-line) (prin1 v))

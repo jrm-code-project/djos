@@ -390,6 +390,9 @@ masks interrupts. Return NIL for a finished or foreign thread. Self-delivery als
       (interrupt-thread
        owner (lambda ()
                (when (and (eq owner *keyboard-owner*) (not (console-held?)))
+                 (when *debugger-reading*         ; only the line typed at the debugger's prompt is dropped
+                   (setq *console-line* nil)
+                   (funcall *debugger-reading*))
                  (let ((*debugger-interactive* t) (*listener-reading* nil) (*console-line* nil)
                        (*standard-input* *console*) (*standard-output* *console*))
                    (break "Keyboard interrupt (Ctrl-C)"))))))))

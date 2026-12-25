@@ -138,6 +138,9 @@
 (defvar *console-history* nil "Up to 64 submitted listener lines, newest first.")
 (defvar *listener-reading* nil "During listener READ, :START or a continuation's depth and lexical context.")
 
+(defvar *prompt-reading* nil
+  "True while a prompt that follows the listener's reads: Enter after automatic submission is no input to it.")
+
 (defvar *console-vector* 0
   "The interrupt vector of COM1's received bytes (system.lisp CONSOLE-INTERRUPTS-START), or 0.")
 
@@ -453,7 +456,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
         (let* ((key (console-edit-key))
                (skip (case *console-line-ending*
                        (:cr (eql key 10))
-                       (:auto (and *listener-reading* (member key '(10 13)))))))
+                       (:auto (and (or *listener-reading* *prompt-reading*) (member key '(10 13)))))))
           (setq *console-line-ending* (when (eql key 13) :cr))
           (unless skip
             (case key

@@ -328,40 +328,62 @@ step>
 - An interpreted function made inside other interpreted code cannot be stepped.
 - From the debugger, `:step` continues a stopped program under the stepper (below).
 
-**Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81). It shows
-the nesting level, condition type and thread above the error message. The number
-in the `1] ` prompt increases for nested errors.
-- Type a restart's number to invoke it. They are listed innermost first, with an `ABORT` for each
-  level below and `[ABORT] Return to the listener.` last, which leaves them all.
+**Errors and the debugger.** An unhandled error enters the debugger (DECISIONS.md D81, D208). It shows what
+happened, the call of yours it happened in, and the restarts, which are the ways to go on:
+
+```
+---- Debugger level 1 ---- TYPE-ERROR --------------------------------------
+
+  The value 5 is not of type LIST.
+
+  In (u-car 5)
+
+Restarts (type a number):
+  0: [ABORT] Return to the listener.
+
+:b backtrace   :v variables   :up :down   :a abort   :help
+debug[1]>
+```
+
+At `debug[1]> ` type a restart's number, a command, or forms to evaluate. An error in such a form opens level 2,
+and so on; the number in the prompt is the level. `:help` lists the commands. A name may be shortened as long
+as it stays unambiguous.
+
+| Going on | |
+|---|---|
+| a number | Take that restart. Those of this level come first; the last `ABORT` returns to the listener |
+| `:continue` `:c` | Take this level's `CONTINUE` restart, for example after `(break)` or Ctrl-C |
+| `:abort` `:a` | Leave this level, for the one below or for the listener |
+| `:quit` `:q` | Leave every level, for the listener |
+| `:return form` `:r` | Return the form's values from the selected frame to its caller |
+| `:restart` `:retry` | Run the selected frame again with its original arguments. What it did the first time is not undone |
+| `:step` `:s` | Go on in the stepper: by `CONTINUE`, with `:step n` by restart n, or with `:step :restart` from the start of the frame's call |
+
+| Looking around | |
+|---|---|
+| `:error` `:e` | Show the error and the restarts again |
+| `:backtrace` `:b` | Show the calls that led here, `>` marking the selected one. `:b n` shows n of them, `:b :all` also the system's own |
+| `:up` `:u`, `:down` `:d` | Select the caller or the callee, and show its variables |
+| `:frame n` `:f` | Select frame n of the backtrace |
+| `:variables` `:v` | Show the selected frame's variables |
+| `:eval form` | Evaluate a form in which the frame's variables are visible. Compiled code keeps most variables by value, so assigning one changes nothing there, and the debugger says so |
+| `:env` | Inspect the frame's variables (see **Lexical environments** below); `:env :i` those of the nearest interpreted code |
+| `:dis` | Show the frame's machine code around the call it is in, which `=>` marks: 8 instructions each way, `:dis n` for n, `:dis :all` for the whole function |
+
+- The innermost call of your own is selected to begin with. The system's frames are hidden but keep their numbers,
+  so numbers can be missing from the list. The outermost frame is the form you typed.
 - After a mistyped variable or function, `USE-VALUE` asks for a value to use this time only, and
   `STORE-VALUE` asks for one to set the variable (or define the function) to. Use `STORE-VALUE` if the
   code will reach the mistake again, as a recursive function does. Or repair it yourself, for example with
   `(setq l 1)`, and take `CONTINUE` to try again. The value may be any form.
-- `:a` leaves the current level: an error in a form typed at level 2 opens level 3, from which
-  `:a` goes back to level 2 and its error. `:b` shows the backtrace, with `>` marking
-  the selected frame. Use `:frame n`, `:up` or `:down` to change frames and
-  `:v` to inspect arguments and locals, including empty bindings omitted from the trace.
-- `:dis` disassembles the selected frame's function around the call it is in, which `=>` marks:
-  8 instructions each way, `:dis n` for n, `:dis :all` for the whole function.
-- `:env` inspects the frame's variables (see **Lexical environments** below).
-- `:restart` runs the selected call again with its original closure and arguments.
-  Side effects from the first attempt are not undone.
-- `:step` takes the `CONTINUE` restart, for example after `(break)` or Ctrl-C, and single-steps from there;
-  `:step n` does so with restart n, such as a `USE-VALUE`. `:step :restart` calls the function again
-  under the stepper, with its original arguments, as `:restart` does. Each steps the selected frame,
-  or, if you have not selected one, the innermost function that records its source. Interpreted code
-  cannot be stepped from the middle: there `:step :restart` steps the form you typed from the beginning.
-- `:return form` (or `:r form`) evaluates the form in the debugger and sends
-  its values to the selected frame's caller. For example, after `:frame 3`,
-  `:return (values 42 t)` makes frame 3 return two values. The form does
-  not have access to the frame's lexical variables.
-- `:e` shows the condition again, and `:help` lists the commands.
-- Any other form is evaluated in the debugger.
-
-Both frame commands unwind through the selected call, running `unwind-protect`
-cleanups. They require a live compiled frame inside the listener. Raw frames
-and code built before frame transfers were supported can still appear in `:b`;
-recompile older functions to enable these commands.
+- A form may go on over several lines, which are prompted for with `...`; Ctrl-C drops it. The values are kept in
+  `*`, `**` and `***`, as in the listener.
+- `:return` and `:restart` unwind through the frame, running `unwind-protect` cleanups. They need a compiled frame
+  inside the listener; for another frame the debugger names the nearest one that will do. Recompile code built
+  before frame transfers were supported.
+- `:step` steps the selected frame, or, if you have not selected one, the innermost function that records its source.
+  Interpreted code cannot be stepped from the middle: there `:step :restart` steps the form you typed from the
+  beginning.
 
 `(break)` enters the debugger with a `CONTINUE` restart. **Ctrl-C** does
 the same in the Lisp thread that owns the keyboard, even during a busy

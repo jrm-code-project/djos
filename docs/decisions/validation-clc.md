@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The debugger shows the program, not the system (D208, 2026-12-25). New
+  CLC-QEMU test `debugger-commands` types every command, by name, alias or
+  prefix, and its misuse, in two sessions: 87 checks. The nine tests that use the
+  debugger, stepper, inspector or Ctrl-C pass with it, 479 checks in all, and
+  so does CLC-SMOKE. The full suite was not run: the kernel, collector and
+  compiler are unchanged. Driving a live guest first found two faults no
+  test had: `:return` in the listener's frame ended the system, and
+  `:step :restart` stepped a function of a lower level.
 - INLINE copies loops and closures (D203, 2026-12-24). Seven cases more in
   `inline-evaluation` and `inline-across-units`: loops, closures made in
   them, GO out of a closure, local recursion, thunks, HANDLER-CASE. Random

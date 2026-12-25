@@ -2,26 +2,12 @@
 
 (in-package "DJOS-SYSTEM")
 
-;;;; The interactive debugger (D81; CLHS 9.1.5, INVOKE-DEBUGGER).  Where the listener binds
+;;;; The interactive debugger (D81, D208; CLHS 9.1.5, INVOKE-DEBUGGER).  Where the listener binds
 ;;;; *DEBUGGER-INTERACTIVE*, an unhandled condition (and BREAK) enters RUN-DEBUGGER instead of being
-;;;; reported and unwound.  The debugger shows the condition and the restarts, and reads commands
-;;;; at a prompt "N] ", N being the nesting level:
-;;;;   a number                   invokes that restart (interactively: it may ask for values)
-;;;;   :b [n]                     the backtrace, or its first n frames
-;;;;   :up :down :frame [n]       moves the current frame, or shows it
-;;;;   :v                         arguments and locals of the current frame
-;;;;   :env [:i]                  inspects the current frame's variables, or the environment of the
-;;;;                              interpreted code nearest to it
-;;;;   :dis [n | :all]            the current frame's code around its call: n instructions each way
-;;;;   :restart                   re-enter the current frame with its original arguments
-;;;;   :return form               return the form's values to the current frame's caller
-;;;;   :e                         the condition again
-;;;;   :a                         the innermost ABORT restart outside this level: back to the level
-;;;;                              below, or from level 1 to the listener
-;;;;   :help                      the commands
-;;;;   anything else              a form, evaluated and its values printed; an error in it
-;;;;                              enters a nested level
-;;;; End of input leaves the debugger, which then reports the condition as before.
+;;;; reported and unwound.  The debugger shows the condition, the program's call it came from and the
+;;;; restarts, and reads at the prompt "debug[N]> ", N being the nesting level: a restart's number, a
+;;;; command (*DEBUGGER-COMMANDS* has them all, and :HELP prints it), or forms to evaluate, in which
+;;;; an error enters a nested level.  End of input leaves one level, as :ABORT does.
 ;;;;
 ;;;; The backtrace walks the RBP chain: every CLC function opens a frame with PUSH RBP / MOV
 ;;;; RBP,RSP (clc-codegen.lisp CG-FUNCTION), so the word at RBP is the caller's RBP and the next is
@@ -143,16 +129,6 @@ compiled function that called it, the innermost such address on the stack above 
 address."
   (mapcar (lambda (frame) (or (code-name (cdr frame)) '??)) (backtrace-frames rbp)))
 
-(defun debugger-frames ()
-  "Pair frame addresses with caller names, omitting debugger frames when identifiable."
-  ;; the stack below the debugger: everything after INVOKE-DEBUGGER's caller
-  (let* ((frames (backtrace-frames (%frame-pointer)))
-         (named (mapcar (lambda (frame)
-                          (list* (or (code-name (cdr frame)) '??) (%stack-word (car frame)) (cdr frame)))
-                        frames))
-         (start (position 'invoke-debugger named :key #'car)))
-    (if start (nthcdr (1+ start) named) named)))
-
 (defconstant +frame-mask-location+ 24
   "DBG1 kind 0, slot 3: this frame saves the interrupt mask for debugger transfers.")
 
@@ -264,70 +240,206 @@ the cons holding it if LOCATION is odd."
 
 (defvar *debugger-locations* nil "PC to live bindings for one invocation of the debugger.")
 
-(defun debugger-print-bindings (frame &optional call?)
-  "Print arguments as a call in a trace, or as named bindings for :V.
-Use the last byte of the call, not the next instruction which may be outside
-the lexical scope. Arguments are pushed left to right above the caller's RBP."
+;;; ---- The debugger's view of the stack (D208).  A frame is (name rbp . return address).  Its kind says how
+;;; it is shown: a :CALL of a compiled function, a :FORM of interpreted code, a form :TYPED at a debugger's
+;;; prompt, or, only by :B :ALL, one of the :SYSTEM's.
+
+(defparameter *signalling-functions*
+  '(error cerror signal warn break invoke-debugger run-debugger handle-runtime-error signal-runtime-error
+    undefined-function-value unbound-variable-value case-failure check-type-error keyboard-interrupt
+    %run-interrupts ??)
+  "Functions that only bring an error or a break to the debugger: its frames start outside them.")
+
+(defun debugger-frames ()
+  "The frames outside the debugger and what brought the condition to it, innermost first."
+  (let* ((frames (mapcar (lambda (frame)
+                           (list* (or (code-name (cdr frame)) '??) (%stack-word (car frame)) (cdr frame)))
+                         (backtrace-frames (%frame-pointer))))
+         (start (position 'invoke-debugger frames :key #'car))
+         (outside (if start (nthcdr (1+ start) frames) frames)))
+    (or (member-if-not (lambda (frame) (member (car frame) *signalling-functions*)) outside) outside)))
+
+(defun frame-arguments (frame)
+  "The arguments FRAME's function was called with and T, or NIL and NIL for code that does not record them."
+  (let* ((rbp (second frame))
+         (count (and (< (%frame-pointer) rbp (control-stack-high)) (frame-locations (1- (cddr frame)))
+                     (%stack-object (- rbp 16)))))
+    (if (and (typep count 'fixnum) (<= 0 count) (<= (+ rbp 16 (* 8 count)) (control-stack-high)))
+        ;; pushed left to right above the caller's RBP
+        (let next ((i (1- count)) (arguments nil))
+          (if (minusp i)
+              (values arguments t)
+              (next (1- i) (cons (%stack-object (+ rbp 8 (* 8 (- count i)))) arguments))))
+        (values nil nil))))
+
+(defun interpreter-frame? (frame)
+  "Whether FRAME runs the interpreter's code, all of which is one unit (eval.lisp)."
+  (let* ((entry (%function-entry #'eval-in-environment))
+         (unit (find-if (lambda (unit) (< -1 (- entry (first unit)) (second unit))) (image-units))))
+    (and unit (< -1 (- (1- (cddr frame)) (first unit)) (second unit)))))
+
+(defun frame-form (frame)
+  "The form FRAME of the interpreter evaluates and its environment, or NIL and NIL for the helpers in between."
+  (let ((arguments (frame-arguments frame)))
+    (if (and (= (length arguments) 2) (consp (first arguments)) (eval-env? (second arguments))
+             (not (member (car frame) '(eval-arguments eval-body))))
+        (values (first arguments) (second arguments))
+        (values nil nil))))
+
+(defun system-function? (frame)
+  "Whether FRAME runs a function of DJOS-SYSTEM's."
+  (let ((name (car frame)))
+    (and (symbolp name) (eq (symbol-package name) (find-package "DJOS-SYSTEM")))))
+
+(defun frame-kinds (frames)
+  "The kind of each of FRAMES, a vector.  Those outside the form this level's error is in, which belong to
+the listener or to the debugger levels below, are the system's; so are DJOS-SYSTEM's functions, unless no
+others are running."
+  (let* ((outside? nil)
+         (kinds (mapcar
+                 (lambda (frame)
+                   (let ((name (car frame)))
+                     (cond (outside? :system)
+                           ((eq name 'evaluate-typed-form) (setq outside? t) :typed)
+                           ((eq name '??) :system)
+                           ((interpreter-frame? frame) (if (frame-form frame) :form :system))
+                           ((system-function? frame) :helper)
+                           (t :call))))
+                 frames))
+         (helpers (if (or (member :call kinds) (member :form kinds)) :system :call)))
+    (map 'vector (lambda (kind) (if (eq kind :helper) helpers kind)) kinds)))
+
+(defun print-frame-name (name)
+  "Print a function's name in lower case, without DJOS-SYSTEM's prefix."
+  (let ((*print-case* :downcase))
+    (if (and (symbolp name) (eq (symbol-package name) (find-package "DJOS-SYSTEM")))
+        (princ name)
+        (prin1 name))))
+
+(defun print-call (frame)
+  "Print FRAME as the call it is, on one line: its function and arguments, abbreviated."
+  (if (eq (car frame) :toplevel)
+      (write-string "a toplevel form")
+      (multiple-value-bind (arguments known?) (frame-arguments frame)
+        (write-char #\()
+        (print-frame-name (car frame))
+        (dolist (argument arguments) (write-char #\Space) (debugger-value argument))
+        (unless known? (write-string " ..."))
+        (write-char #\)))))
+
+(defun environment-function (environment)
+  "The name of the interpreted function that ENVIRONMENT is in, its innermost named block, or NIL."
+  (car (find-if #'car (eval-env/blocks environment))))
+
+(defconstant +frame-text-limit+ 110 "The most characters of a call or form a backtrace shows.")
+
+(defun print-frame (frame kind)
+  "Print FRAME, of KIND, on the rest of the line: a call with its arguments, or an interpreted form."
+  (let ((*print-case* :downcase))
+   (flet ((show (thunk)
+           (let ((text (substitute #\Space #\Newline (with-output-to-string (*standard-output*) (funcall thunk)))))
+             (if (> (length text) +frame-text-limit+)
+                 (progn (write-string text *standard-output* :end (- +frame-text-limit+ 3)) (write-string "..."))
+                 (write-string text)))))
+    (handler-case
+        (case kind
+          (:form (multiple-value-bind (form environment) (frame-form frame)
+                   (show (lambda () (debugger-value form)))
+                   (format t "   [interpreted~@[, in ~S~]]" (environment-function environment))))
+          (:typed (let ((form (first (frame-arguments frame))))
+                    (show (lambda () (debugger-value form)))
+                    (write-string "   [the form you typed]")))
+          (t (show (lambda () (print-call frame)))))
+      (error () (write-string "(a frame that cannot be shown)"))))))
+
+(defun frame-expression (frame)
+  "The text of the expression FRAME's function is evaluating, or NIL if its code does not record it."
+  (let ((code (and (fboundp 'stepped-code-at) (stepped-code-at (make-stepper 0 nil) (1- (cddr frame))))))
+    (when (and code (stepped-code/sourced? code))
+      (cdddr (expression-at code (1- (cddr frame)))))))
+
+(defun debugger-print-frame (index frame &optional (selected t) (kind :call))
+  "Print one line of a backtrace: FRAME's number, marked if it is the selected one, and its call or form."
+  (format t "~&~:[ ~;>~]~3D: " selected index)
+  (print-frame frame kind)
+  (terpri))
+
+(defun debugger-print-bindings (frame)
+  "Print the arguments and locals of FRAME on two lines, for the stepper.  Its address is one byte after the
+instruction asked about: the last byte of a call is still inside the lexical scope."
   (let* ((rbp (second frame)) (pc (1- (cddr frame)))
          (records (or (gethash pc *debugger-locations*)
                       (setf (gethash pc *debugger-locations*) (frame-locations pc))))
-         (count (and records (< (%frame-pointer) rbp (control-stack-high))
-                     (%stack-object (- rbp 16))))
-         (arguments nil) (locals nil))
-    (when call?
-      (write-char #\()
-      (let ((*print-case* :downcase)) (prin1 (car frame))))
-    (unless (and (typep count 'fixnum) (<= 0 count)
-                 (<= (+ rbp 16 (* 8 count)) (control-stack-high)))
-      (if call? (write-line " ...)") (write-line "     Bindings unavailable."))
-      (return-from debugger-print-bindings nil))
-    (unless call? (write-string "     Arguments:"))
-    (dotimes (i count)
-      (let ((name (cdr (assoc (+ 1 (* 8 i)) records)))
-            (value (%stack-object (+ rbp 8 (* 8 (- count i))))))
-        (when name (push (cons name value) arguments))
-        (write-char #\Space)
-        (when (and name (not call?)) (format t "~A=" name))
-        (debugger-value value)))
-    (cond (call? (write-char #\)))
-          ((zerop count) (write-string " (none)")))
-    (unless call? (format t "~%     Locals:"))
-    (dolist (record records)
-      (let ((location (car record)) (name (cdr record)))
-        (when (<= 2 (logand location 7) 5)
-          (let ((argument (assoc name arguments :test #'string=))
-                (value (%frame-local rbp location)))
-            ;; Suppress an unchanged parameter's duplicate slot, not a reassignment.
-            (when argument (setq arguments (remove argument arguments :count 1)))
-            (unless (and argument (eq value (cdr argument)))
-              (when (and call? (not locals)) (format t "~%     Locals:"))
-              (setq locals t)
-              (format t " ~A=" name)
-              (debugger-value value))))))
-    (unless (or call? locals) (write-string " (none)"))
-    (terpri)))
+         (names nil) (locals nil))
+    (multiple-value-bind (arguments known?) (frame-arguments frame)
+      (cond ((not known?) (write-line "     Bindings unavailable."))
+            (t (write-string "     Arguments:")
+               (unless arguments (write-string " (none)"))
+               (let next ((i 0) (tail arguments))
+                 (when tail
+                   (let ((name (cdr (assoc (+ 1 (* 8 i)) records))))
+                     (when name (push (cons name (car tail)) names))
+                     (format t " ~@[~A=~]" name)
+                     (debugger-value (car tail))
+                     (next (1+ i) (cdr tail)))))
+               (format t "~%     Locals:")
+               (dolist (record records)
+                 (let ((location (car record)) (name (cdr record)))
+                   (when (<= 2 (logand location 7) 5)
+                     (let ((argument (assoc name names :test #'string=))
+                           (value (%frame-local rbp location)))
+                       ;; Suppress an unchanged parameter's duplicate slot, not a reassignment.
+                       (when argument (setq names (remove argument names :count 1)))
+                       (unless (and argument (eq value (cdr argument)))
+                         (setq locals t)
+                         (format t " ~A=" name)
+                         (debugger-value value))))))
+               (unless locals (write-string " (none)"))
+               (terpri))))))
 
-(defun debugger-print-frame (index frame &optional (selected t))
-  "Mark the selected call and show only meaningful bindings below each call."
-  (format t "~&~A~2D: " (if selected ">" " ") index)
-  (handler-case
-      (if (eq (car frame) :toplevel)
-          (format t "(a toplevel form)~%")
-          (debugger-print-bindings frame t))
-    (error () (format t "~&     Bindings unavailable.~%"))))
+;;; ---- One level of the debugger
 
-(defun debugger-describe (condition)
-  "Report CONDITION and the current thread, falling back if condition printing fails."
-  (format t "~&~%-- Debugger ~D -- ~S~@[  |  Thread: ~S~]~%~%  " *debugger-level* (type-of condition)
-          (let ((thread (current-thread-object))) (and thread (thread/name thread))))
-  (handler-case (let ((*print-pretty* t)) (format t "~A" condition))
-    (error () (format t "#<~S, whose report failed>" (type-of condition))))
-  (terpri))
+(defstruct (debugger (:conc-name debugger/) (:copier nil) (:predicate nil)
+                     (:constructor make-debugger (condition level restarts below frames kinds)))
+  "One level of the debugger: the CONDITION it is for, the RESTARTS outside it and those of them the
+level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, and whether the user CHOSE it."
+  (condition nil :read-only t) (level 1 :read-only t) (restarts nil :read-only t) (below nil :read-only t)
+  (frames nil :read-only t) (kinds nil :read-only t)
+  (current 0) (chosen? nil))
+
+(defun debugger-frame (debugger)
+  "The selected frame and its kind."
+  (values (nth (debugger/current debugger) (debugger/frames debugger))
+          (if (debugger/frames debugger) (svref (debugger/kinds debugger) (debugger/current debugger)) nil)))
+
+(defun debugger-restart (debugger name)
+  "The innermost restart called NAME outside this level, or NIL."
+  (find name (debugger/restarts debugger) :key #'restart-name))
+
+(defun debugger-continuation (debugger)
+  "This level's own CONTINUE restart, or NIL: one of a level below would silently leave this one."
+  (let ((restart (debugger-restart debugger 'continue)))
+    (if (member restart (debugger/below debugger)) nil restart)))
+
+(defvar *debugger* nil "The innermost level of the debugger, a DEBUGGER, or NIL.")
+
+(defun condition-title (condition)
+  "What to call CONDITION in a heading: its type, or BREAK for the condition BREAK makes."
+  (if (eq (type-of condition) 'simple-condition) 'break (type-of condition)))
+
+(defun print-report (condition)
+  "Print CONDITION's report, indented, however many lines it takes."
+  (let ((report (handler-case (let ((*print-pretty* t)) (format nil "~A" condition))
+                  (error () (format nil "#<~S, whose report failed>" (type-of condition))))))
+    (let next ((start 0))
+      (let ((end (position #\Newline report :start start)))
+        (format t "~&  ~A~%" (subseq report start end))
+        (when end (next (1+ end)))))))
 
 (defun debugger-print-restarts (restarts)
   "Print RESTARTS, innermost first, with the numbers that invoke them."
   (let ((width (fold-left (lambda (n r) (max n (length (symbol-name (restart-name r))))) 0 restarts)))
-    (format t "~&~%Restarts  (type a number)~%")
+    (format t "~&~%Restarts (type a number):~%")
     (do ((tail restarts (cdr tail)) (i 0 (+ i 1))) ((endp tail))
       (let ((r (car tail)))
         (format t "~&~3D: [~A]" i (restart-name r))
@@ -336,31 +448,153 @@ the lexical scope. Arguments are pushed left to right above the caller's RBP."
                                      :initial-element #\Space))
           (handler-case (print-restart r *standard-output*)
             (error () (write-string "(its report failed)"))))
-        (terpri)))
-    (format t "~%  :b Backtrace    :e Condition    :a Abort    :help Commands~%~%")))
+        (terpri)))))
 
-(defun debugger-help ()
-  "Print the commands accepted at the interactive debugger prompt."
-  (format t "~&~%Recovery~%  number       Invoke a listed restart~%  :a           Abort this level: return to the one below, or to the listener~%  :e           Show the condition again~%")
-  (format t "~%Stack~%  :b [n]       Show all frames or the first n~%  :frame [n]   Show or select a frame~%  :up / :down  Move toward the caller / callee~%  :v           Show arguments and locals~%  :env [:i]    Inspect the frame's variables, or the interpreted code's~%  :dis [n]     Disassemble n instructions around the call, or :all~%")
-  (format t "  :restart     Retry this frame with its original arguments~%  :return form Return the form's values from this frame~%")
-  (format t "~%Stepping~%  :step        Continue under the single stepper~%  :step n      Invoke a listed restart, then step~%  :step :restart  Call this frame's function, or evaluate an interpreted form, again under the stepper~%")
-  (format t "~%Evaluation~%  form         Evaluate a Lisp form~%  :help        Show these commands~%~%"))
+(defun debugger-describe (debugger)
+  "Show what happened, where, and what can be done about it."
+  (let* ((condition (debugger/condition debugger))
+         (thread (current-thread-object)) (name (and thread (thread/name thread)))
+         (heading (format nil "---- Debugger level ~D ---- ~S~@[ in thread ~S~] " (debugger/level debugger)
+                          (condition-title condition) (if (equal name "main thread") nil name))))
+    (format t "~&~%~A~A~%~%" heading (make-string (max 4 (- 76 (length heading))) :initial-element #\-))
+    (print-report condition)
+    (multiple-value-bind (frame kind) (debugger-frame debugger)
+      (when (member kind '(:call :form :typed))
+        (format t "~&~%  In ")
+        (print-frame frame kind)
+        (format t "~@[~%  at ~A~]~%" (handler-case (frame-expression frame) (error () nil)))))
+    (debugger-print-restarts (debugger/restarts debugger))
+    (format t "~%:b backtrace   :v variables   :up :down~:[~;   :c continue~]~:[~;   :a abort~]   :help~%"
+            (debugger-continuation debugger) (debugger-restart debugger 'abort))))
 
-(defun debugger-disassemble (frame context)
-  "Print FRAME's code, marking the call it is in: CONTEXT instructions each way, or all if NIL."
-  (let* ((rbp (second frame)) (pc (cddr frame))
-         ;; slot 0 holds a closure only in a function whose extent is recorded
-         (function (and (code-extent (1- pc)) (< (%frame-pointer) rbp (control-stack-high))
-                        (%stack-object (- rbp 8)))))
-    (format t "~&; In ~S:~%" (car frame))
-    (print-code (1- pc) (and (functionp function) function) :return-address pc :context context)))
+(defun debugger-resume (debugger)
+  "Say which level this is after one above it has been left."
+  (let ((report (handler-case (format nil "~A" (debugger/condition debugger))
+                  (error () "its report failed"))))
+    (format t "~&~%Back in debugger level ~D ---- ~S: ~A~%(:e shows it again, with its restarts.)~%"
+            (debugger/level debugger) (condition-title (debugger/condition debugger))
+            (subseq report 0 (position #\Newline report)))))
+
+;;; ---- The commands.  Each is a function of the DEBUGGER and the forms typed after its name, which returns :USAGE
+;;; if it cannot make sense of them.
+
+(defconstant +backtrace-lines+ 20 "The most frames :B shows without being asked for more.")
+
+(defun debugger-backtrace (debugger &optional (count +backtrace-lines+))
+  "Show the calls that led here: the innermost COUNT of the program's own, or :ALL frames."
+  (if (not (or (eq count :all) (typep count '(integer 1))))
+      :usage
+      (let ((shown 0) (hidden 0) (left 0) (kinds (debugger/kinds debugger)))
+        (format t "~&~%Backtrace, innermost call first (> is the selected frame):~%")
+        (let next ((frames (debugger/frames debugger)) (i 0))
+          (when frames
+            (let ((kind (svref kinds i)))
+              (cond ((and (eq kind :system) (not (eq count :all))) (incf hidden))
+                    ((and (integerp count) (>= shown count)) (incf left))
+                    (t (incf shown)
+                       (debugger-print-frame i (car frames) (= i (debugger/current debugger)) kind))))
+            (next (cdr frames) (1+ i))))
+        (when (zerop shown) (format t "~&  None of the program's own.~%"))
+        (when (plusp left) (format t "~&      ~D more: :b n shows n of them.~%" left))
+        (when (plusp hidden) (format t "~&      ~D of the system's~:[~; and of the levels below~] not shown: :b :all shows every frame.~%"
+                  hidden (> (debugger/level debugger) 1))))))
+
+(defun debugger-show-frame (debugger)
+  "Show the selected frame, the expression it is at and its variables."
+  (multiple-value-bind (frame kind) (debugger-frame debugger)
+    (cond (frame (debugger-print-frame (debugger/current debugger) frame t kind)
+                 (let ((expression (handler-case (frame-expression frame) (error () nil))))
+                   (when expression (format t "~&      at ~A~%" expression)))
+                 (debugger-print-variables frame kind))
+          (t (format t "~&There are no frames.~%")))))
+
+(defun debugger-select (debugger index)
+  "Select the frame INDEX and show it."
+  (setf (debugger/current debugger) index (debugger/chosen? debugger) t)
+  (debugger-show-frame debugger))
+
+(defun debugger-choose-frame (debugger &optional index)
+  "Select the frame INDEX, or only show the selected one."
+  (cond ((null index) (debugger-show-frame debugger))
+        ((not (integerp index)) :usage)
+        ((< -1 index (length (debugger/frames debugger))) (debugger-select debugger index))
+        (t (format t "~&There is no frame ~D; :b shows them.~%" index))))
+
+(defun debugger-move (debugger step)
+  "Select the next of the program's own frames from the selected one: outward if STEP is 1, inward if -1."
+  (let ((kinds (debugger/kinds debugger)))
+    (let next ((i (+ (debugger/current debugger) step)))
+      (cond ((not (< -1 i (length kinds)))
+             (format t "~&This is the ~:[innermost~;outermost~] frame.~%" (plusp step)))
+            ((eq (svref kinds i) :system) (next (+ i step)))
+            (t (debugger-select debugger i))))))
+
+(defun debugger-up (debugger) "Go to the caller." (debugger-move debugger 1))
+(defun debugger-down (debugger) "Go to the callee." (debugger-move debugger -1))
+
+(defun debugger-print-variables (frame kind)
+  "Print the variables of FRAME, one to a line, innermost scope first."
+  (cond
+    ((eq kind :typed) (format t "~&      No variables.~%"))
+    ((and (not (eq kind :form)) (not (nth-value 1 (frame-arguments frame))))
+     (format t "~&      This code does not record its variables.~%"))
+    (t (call-with-frame-scope frame kind
+        (lambda (environment)
+          (let* ((bindings (remove-if-not (lambda (b) (member (binding/kind b) '(:variable :special :symbol-macro)))
+                                          (environment-bindings environment)))
+                 (width (fold-left (lambda (n b) (max n (length (string (binding/name b))))) 0 bindings)))
+            (unless bindings (format t "~&      No variables.~%"))
+            (dolist (b bindings)
+              (format t "~&      ~VA = " width (string (binding/name b)))
+              (if (binding/missing b) (format t "<~A>" (binding/missing b)) (debugger-value (binding/value b)))
+              (format t "~:[~; (shadowed)~]~%" (binding/shadowed? b)))))))))
+
+(defun debugger-variables (debugger)
+  "Show the selected frame's variables."
+  (multiple-value-bind (frame kind) (debugger-frame debugger)
+    (if frame (debugger-print-variables frame kind) (format t "~&There are no frames.~%"))))
+
+(defun debugger-environment (debugger &optional which)
+  "Inspect the selected frame's variables, or with :I those of the interpreted code nearest to it."
+  (multiple-value-bind (frame kind) (debugger-frame debugger)
+    (cond ((not (member which '(nil :i))) :usage)
+          ((null frame) (format t "~&There are no frames.~%"))
+          (which (let ((environment (interpreter-environment (nthcdr (debugger/current debugger) (debugger/frames debugger)))))
+                   (if environment
+                       (inspect environment)
+                       (format t "~&There is no interpreted code with variables from here outward.~%"))))
+          (t (call-with-frame-scope frame kind #'inspect)))))
+
+(defun debugger-evaluate-in-frame (debugger form)
+  "Evaluate FORM where the selected frame's variables are visible, and print its values."
+  (multiple-value-bind (frame kind) (debugger-frame debugger)
+    (if frame
+        (print-values (multiple-value-list
+                       (call-with-frame-scope frame kind (lambda (environment)
+                                                           (let ((*runtime-error-depth* 0))
+                                                             (eval-in-scope form environment))))))
+        (format t "~&There are no frames.~%"))))
+
+(defun debugger-disassemble (debugger &optional (context 8))
+  "Show the selected frame's code: CONTEXT instructions each way around the call it is in, or :ALL of it."
+  (multiple-value-bind (frame kind) (debugger-frame debugger)
+    (cond ((not (or (eq context :all) (typep context '(integer 0)))) :usage)
+          ((null frame) (format t "~&There are no frames.~%"))
+          ((not (eq kind :call)) (format t "~&This frame is interpreted: it has no code of its own.~%"))
+          (t (let* ((rbp (second frame)) (pc (cddr frame))
+                    ;; slot 0 holds a closure only in a function whose extent is recorded
+                    (function (and (code-extent (1- pc)) (< (%frame-pointer) rbp (control-stack-high))
+                                   (%stack-object (- rbp 8)))))
+               (format t "~&; In ~S:~%" (car frame))
+               (print-code (1- pc) (and (functionp function) function) :return-address pc
+                                                                       :context (if (eq context :all) nil context)))))))
 
 (defun frame-exit? (frame)
   "Whether control can be transferred to FRAME: a live frame inside the listener whose code advertises the
-entry mask in slot 3.  Never infer a closure from its printed name."
+entry mask in slot 3.  Never infer a closure from its printed name.  To return from the listener would end
+the system."
   (let ((rbp (second frame)))
-    (and frame *listener-frame* (= (cdr *listener-frame*) (%thread-block-address))
+    (and frame *listener-frame* (not (eq (car frame) 'listener)) (= (cdr *listener-frame*) (%thread-block-address))
          (< (%frame-pointer) rbp (car *listener-frame*))
          (zerop (logand rbp 7))
          (assoc +frame-mask-location+ (frame-locations (1- (cddr frame))))
@@ -368,106 +602,214 @@ entry mask in slot 3.  Never infer a closure from its printed name."
 
 (defun debugger-frame-exit (frame restart form)
   "Unwind through FRAME and return FORM's values from it, or with RESTART call its function again."
-  (if (frame-exit? frame)
-      (%debug-frame-exit (second frame) restart (unless restart (multiple-value-list (evaluate-typed-form form))))
-      (write-line "Select a live compiled frame inside the listener with :frame n.")))
+  (%debug-frame-exit (second frame) restart (unless restart (multiple-value-list (evaluate-typed-form form)))))
+
+(defun explain-no-exit (debugger)
+  "Say that the selected frame cannot be left or called again, and which one can."
+  (let ((other (position-if (lambda (frame) (frame-exit? frame)) (debugger/frames debugger)
+                            :start (min (1+ (debugger/current debugger)) (length (debugger/frames debugger))))))
+    (format t "~&Frame ~D cannot be returned from or called again.~@[ Frame ~D can: select it with :frame ~:*~D.~]~%"
+            (debugger/current debugger)
+            (and other (not (eq (svref (debugger/kinds debugger) other) :system)) other))))
+
+(defun debugger-return (debugger form)
+  "Return FORM's values from the selected frame, to its caller."
+  (let ((frame (debugger-frame debugger)))
+    (if (frame-exit? frame) (debugger-frame-exit frame nil form) (explain-no-exit debugger))))
+
+(defun debugger-retry (debugger)
+  "Call the selected frame's function again with its original arguments, or evaluate its form again."
+  (let ((frame (debugger-frame debugger)))
+    (if (frame-exit? frame) (debugger-frame-exit frame t nil) (explain-no-exit debugger))))
+
+(defun debugger-error (debugger)
+  "Show the condition again, with the restarts."
+  (debugger-describe debugger))
+
+(defun debugger-continue (debugger)
+  "Invoke the CONTINUE restart."
+  (let ((restart (debugger-continuation debugger)))
+    (if restart
+        (invoke-restart-interactively restart)
+        (format t "~&This error has no CONTINUE restart. Take a restart by its number, or :return a value from a frame.~%"))))
+
+(defun debugger-abort (debugger)
+  "Leave this level, for the one below or for the listener."
+  (let ((restart (debugger-restart debugger 'abort)))
+    (if restart (invoke-restart restart) (format t "~&There is no ABORT restart outside this level.~%"))))
+
+(defun debugger-quit (debugger)
+  "Leave every level, for the listener."
+  (let ((restart (find 'abort (debugger/restarts debugger) :key #'restart-name :from-end t)))
+    (if restart (invoke-restart restart) (format t "~&There is no ABORT restart outside this level.~%"))))
+
+(defun debugger-step-command (debugger &optional (how nil how?))
+  "Go on under the stepper: through CONTINUE, through restart HOW, or with :RESTART from the frame's call."
+  (let* ((all (debugger/frames debugger)) (kinds (debugger/kinds debugger)) (current (debugger/current debugger))
+         (typed (position :typed kinds))
+         ;; those outside the form typed belong to the levels below
+         (frames (nthcdr current (if typed (subseq all 0 (max current typed)) all)))
+         (form (if typed (first (frame-arguments (nth typed all))) -))
+         (restarts (debugger/restarts debugger))
+         ;; interpreted code is stepped only as a whole
+         (chosen? (and (debugger/chosen? debugger)
+                       (not (member (nth-value 1 (debugger-frame debugger)) '(:form :typed))))))
+    (cond ((not how?) (debugger-step frames chosen? (debugger-continuation debugger)))
+          ((and (integerp how) (< -1 how (length restarts))) (debugger-step frames chosen? (nth how restarts)))
+          ((integerp how) (format t "~&There is no restart ~D; :e shows them.~%" how))
+          ((member how '(:restart :retry)) (debugger-step-again frames chosen? form))
+          (t :usage))))
+
+(defparameter *debugger-commands*
+  '(("Go on"
+     ((:continue :c) "" debugger-continue "Go on: take the CONTINUE restart")
+     ((:abort :a) "" debugger-abort "Leave this level: back to the one below, or to the listener")
+     ((:quit :q) "" debugger-quit "Leave all levels: back to the listener")
+     ((:return :r) "form" debugger-return "Return the form's values from the selected frame")
+     ((:restart :retry) "" debugger-retry "Run the selected frame again, with the same arguments")
+     ((:step :s) "[n | :restart]" debugger-step-command "Go on in the stepper: by CONTINUE, by restart n, or as :restart"))
+    ("Look around"
+     ((:error :e) "" debugger-error "Show the error and the restarts again")
+     ((:backtrace :b) "[n | :all]" debugger-backtrace "Show the calls that led here, n of them, or :all frames")
+     ((:up :u) "" debugger-up "Select the caller, and show it")
+     ((:down :d) "" debugger-down "Select the callee, and show it")
+     ((:frame :f) "[n]" debugger-choose-frame "Select frame n, or show the selected one")
+     ((:variables :v) "" debugger-variables "Show the selected frame's variables")
+     ((:eval) "form" debugger-evaluate-in-frame "Evaluate a form with the frame's variables visible")
+     ((:env :environment) "[:i]" debugger-environment "Inspect the frame's variables, or with :i the nearest interpreted code's")
+     ((:dis :disassemble) "[n | :all]" debugger-disassemble "Show the frame's machine code: n instructions each way, or :all")
+     ((:help :h :?) "[command]" debugger-help "Show the commands, or one of them")))
+  "The debugger's commands by group: each has its names, first the one to show, its arguments, its function,
+called with the DEBUGGER and the forms typed, and what it does.  Dispatch and :HELP both read this.")
+
+(defun debugger-command (name)
+  "The command called NAME, or the only one with a name that starts so.  Otherwise NIL and those that do."
+  (let* ((commands (mapcan (lambda (group) (copy-list (cdr group))) *debugger-commands*))
+         (exact (find-if (lambda (command) (member name (first command))) commands))
+         (prefix (symbol-name name))
+         (candidates (remove-if-not (lambda (command)
+                                      (some (lambda (n) (eql (mismatch prefix (symbol-name n)) (length prefix))) (first command)))
+                                    commands)))
+    (cond (exact (values exact nil))
+          ((= (length candidates) 1) (values (first candidates) nil))
+          (t (values nil candidates)))))
+
+(defun print-command (command)
+  "Print one line of help for COMMAND: its names and arguments, and what it does."
+  (destructuring-bind (names usage function summary) command
+    (declare (ignore function))
+    (format t "~&  ~30A ~A~%" (format nil "~{~(~S~)~^ ~} ~A" names usage) summary)))
+
+(defun debugger-help (debugger &optional name)
+  "Show every command, or the one called NAME."
+  (declare (ignore debugger))
+  (if name
+      (let ((command (and (keywordp name) (debugger-command name))))
+        (if command (print-command command) (format t "~&There is no command ~S.~%" name)))
+      (progn
+        (dolist (group *debugger-commands*)
+          (format t "~&~%~A~%" (first group))
+          (mapc #'print-command (rest group)))
+        (format t "~&~%Anything else~%  a number                       Take that restart~%  a form                         Evaluate it; it may go on over several lines~%  Ctrl-C                         Drop the line being typed~%")
+        (format t "~&~%A command may be shortened as long as it stays unambiguous.~%"))))
+
+(defun debugger-run-command (debugger name arguments)
+  "Carry out the command NAME with ARGUMENTS, the forms after it."
+  (multiple-value-bind (command candidates) (debugger-command name)
+    (cond (command
+           (destructuring-bind (names usage function summary) command
+             (declare (ignore summary))
+             ;; a usage of one word: required unless it is in brackets
+             (when (or (> (length arguments) (if (string= usage "") 0 1))
+                       (and (null arguments) (string= usage "form"))
+                       (eq (apply function debugger arguments) :usage))
+               (format t "~&Usage: ~(~S~) ~A~%" (first names) usage))))
+          (candidates (format t "~&~(~S~) could be ~{~(~S~)~^, ~}.~%" name (mapcar #'caar candidates)))
+          (t (format t "~&There is no command ~(~S~); :help lists them.~%" name)))))
+
+;;; ---- The prompt
+
+(defvar *debugger-reading* nil
+  "While the debugger reads at its prompt, a function that drops the line and prompts again, for Ctrl-C.")
+
+(defun read-forms (text)
+  "The forms in TEXT, or :MORE if the last is unfinished."
+  (let ((eof (list nil)))
+    (handler-case
+        (let next ((start 0) (forms nil))
+          (multiple-value-bind (form end) (read-from-string text nil eof :start start)
+            (if (eq form eof) (nreverse forms) (next end (cons form forms)))))
+      (end-of-file () :more)
+      (error (e) (format t "~&That cannot be read: ~A~%" e) nil))))
+
+(defun debugger-read (level)
+  "Prompt and read the forms of one input, going on to further lines while one is unfinished.  :EOF at the end of
+input."
+  (format t "~&debug[~D]> " level)
+  (finish-output)
+  ;; the listener's READ leaves the end of its line
+  (when (equal *console-line* '(#\Newline)) (setq *console-line* nil))
+  (let ((*prompt-reading* t))
+    ;; the lists, strings and comments begun are counted, so that READ sees only finished text
+    (let next ((text "") (state :start))
+      (let ((line (read-line *standard-input* nil nil)))
+        (if (null line)
+            :eof
+            (multiple-value-bind (depth context)
+                (let ((*listener-reading* state)) (listener-line-state (coerce line 'list)))
+              (let* ((text (if (eq state :start) line (format nil "~A~%~A" text line)))
+                     (forms (if (or (plusp depth) context) :more (read-forms text))))
+                (cond ((eq forms :more)
+                       (write-string "     ... ")
+                       (finish-output)
+                       (next text (cons depth context)))
+                      (t forms)))))))))
+
+(defun debugger-evaluate (form)
+  "Evaluate FORM, typed at the prompt, print its values and keep the first in *, as the listener does."
+  (let ((values (multiple-value-list (evaluate-typed-form form))))
+    (setq *** ** ** * * (car values))
+    (print-values values)))
+
+(defun debugger-obey (debugger forms)
+  "Carry out one input: a restart's number, a command with its arguments, or forms to evaluate."
+  (let ((first (first forms)) (restarts (debugger/restarts debugger)))
+    (cond ((null forms))
+          ((and (integerp first) (null (rest forms)))
+           (if (< -1 first (length restarts))
+               (invoke-restart-interactively (nth first restarts))
+               (format t "~&There is no restart ~D; :e shows them.~%" first)))
+          ((keywordp first) (debugger-run-command debugger first (rest forms)))
+          (t (mapc #'debugger-evaluate forms)))))
 
 (defun run-debugger (condition)
-  "The interactive debugger for CONDITION.  Returns only when its input ends."
+  "The interactive debugger for CONDITION.  Returns only when its input ends and there is no ABORT restart."
   (let* ((level (1+ *debugger-level*))
          (*debugger-level* level)
          (*debugger-hook* nil)
          (*debugger-locations* (make-hash-table))
-         ;; those outside this level, innermost first: the ABORT of each level below is among them
-         (restarts (compute-restarts condition))
+         (*debugger-reading* nil)
          (frames (debugger-frames))
-         (current 0)
-         (tag (list 'debugger level))
-         (eof (list nil)))
+         ;; the restarts are those outside this level, innermost first: the ABORT of each level below is among them
+         (debugger (make-debugger condition level (compute-restarts condition)
+                                  (if *debugger* (debugger/restarts *debugger*) nil) frames (frame-kinds frames)))
+         (*debugger* debugger)
+         (tag (list 'debugger level)))
+    ;; the innermost of the program's own
+    (setf (debugger/current debugger)
+          (or (position :system (debugger/kinds debugger) :test-not #'eq) 0))
+    (debugger-describe debugger)
     (do () (nil)
-      (debugger-describe condition)
-      (catch tag
-        (restart-bind ((abort (lambda () (throw tag nil))
-                              :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
-          (debugger-print-restarts restarts)
-          (let ((first t))
-            (do () (nil)
-              (format t "~&~D] " level)
-              (finish-output)
-              (let ((line (read-line *standard-input* nil eof)))
-                ;; the rest of the line that raised the error is still pending: its end is no input
-                (when (and first (stringp line) (zerop (length (string-trim '(#\Space #\Tab #\Return) line))))
-                  (setq line (read-line *standard-input* nil eof)))
-                (setq first nil)
-                (when (eq line eof) (return-from run-debugger nil))
-                (multiple-value-bind (form end)
-                    (handler-case (read-from-string line nil eof)
-                      (end-of-file () (values eof 0)))
-                  (cond
-                    ((eq form eof))
-                    ((and (integerp form) (< -1 form (length restarts)))
-                     (invoke-restart-interactively (nth form restarts)))
-                    ((integerp form) (format t "~&No restart ~D.~%" form))
-                    ((keywordp form)
-                     (let ((argument (handler-case (read-from-string line nil eof :start end)
-                                       (error () eof))))
-                       (case form
-                         ((:b :backtrace)
-                          (format t "~&~%Backtrace  (> selected frame)~%")
-                          (do ((tail frames (cdr tail)) (i 0 (+ i 1)))
-                              ((or (endp tail) (and (integerp argument) (>= i argument))))
-                            (debugger-print-frame i (car tail) (= i current))))
-                         ((:up :u) (if (< (1+ current) (length frames))
-                                       (debugger-print-frame (incf current) (nth current frames))
-                                       (format t "~&The outermost frame.~%")))
-                         ((:down :d) (if (plusp current)
-                                         (debugger-print-frame (decf current) (nth current frames))
-                                         (format t "~&The innermost frame.~%")))
-                         ((:frame :f)
-                          (cond ((null frames) (write-line "No frames."))
-                                ((eq argument eof) (debugger-print-frame current (nth current frames)))
-                                ((and (integerp argument) (< -1 argument (length frames)))
-                                 (setq current argument)
-                                 (debugger-print-frame current (nth current frames)))
-                                (t (format t "~&Choose a frame from 0 to ~D.~%" (1- (length frames))))))
-                         ((:e :error) (debugger-describe condition))
-                         ((:a :abort)
-                          (let ((outer (find 'abort restarts :key #'restart-name)))
-                            (if outer (invoke-restart outer) (format t "~&No ABORT restart leaves this level.~%"))))
-                         ((:v) (when frames (debugger-print-bindings (nth current frames))))
-                         ((:env :environment)
-                          (cond ((null frames) (write-line "No frames."))
-                                ((eq argument eof) (inspect-frame-environment (nth current frames)))
-                                ((eq argument :i)
-                                 (let ((env (interpreter-environment (nthcdr current frames))))
-                                   (if env (inspect env) (write-line "No interpreted code with bindings here."))))
-                                (t (write-line "Usage: :env or :env :i"))))
-                         ((:dis :disassemble)
-                          (cond ((null frames) (write-line "No frames."))
-                                ((eq argument eof) (debugger-disassemble (nth current frames) 8))
-                                ((typep argument '(integer 0)) (debugger-disassemble (nth current frames) argument))
-                                ((eq argument :all) (debugger-disassemble (nth current frames) nil))
-                                (t (write-line "Usage: :dis, :dis n or :dis :all"))))
-                         ((:restart :restart-frame)
-                          (debugger-frame-exit (nth current frames) t nil))
-                         ((:step)
-                          (cond ((eq argument eof)
-                                 (debugger-step (nthcdr current frames) (plusp current)
-                                                (find 'continue restarts :key #'restart-name)))
-                                ((and (integerp argument) (< -1 argument (length restarts)))
-                                 (debugger-step (nthcdr current frames) (plusp current) (nth argument restarts)))
-                                ((member argument '(:restart :restart-frame))
-                                 (debugger-step-again (nthcdr current frames) (plusp current)))
-                                (t (write-line "Usage: :step, :step n for a restart, or :step :restart"))))
-                         ((:r :return :return-from-frame)
-                          (if (eq argument eof)
-                              (write-line "Usage: :return form")
-                              (debugger-frame-exit (nth current frames) nil argument)))
-                         ((:help :h :?) (debugger-help))
-                         (t (format t "~&Unknown command ~S; :help lists them.~%" form)))))
-                    (t (let ((values (multiple-value-list (evaluate-typed-form form))))
-                         (if values
-                             (dolist (v values) (fresh-line) (prin1 v))
-                             (progn (fresh-line) (write-string ";; No values")))))))))))))))
+      (when (catch tag
+              (restart-bind ((abort (lambda () (throw tag t))
+                                    :report-function (lambda (s) (format s "Return to debugger level ~D." level))))
+                (do () (nil)
+                  (let ((forms (catch 'debugger-line
+                                 (let ((*debugger-reading* (lambda () (throw 'debugger-line nil))))
+                                   (debugger-read level)))))
+                    (cond ((not (eq forms :eof)) (debugger-obey debugger forms))
+                          ((debugger-restart debugger 'abort) (terpri) (debugger-abort debugger))
+                          (t (return-from run-debugger nil)))))))
+        (debugger-resume debugger)))))
 
 (import '(backtrace-names) "COMMON-LISP-USER")

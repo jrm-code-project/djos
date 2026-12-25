@@ -451,6 +451,8 @@ corpus `inlining`:
 - RETURN-FROM its own block, and GO out of it.
 
 ## D81. An interactive debugger in the listener; the condition system stays as it is
+The commands, the display and the prompt described here are as of 2026-12-24; D208 replaced them.
+
 **Problem.** A spec of the Common Lisp condition system (CLHS chapter 9) asked for its machinery:
 - two-phase handling: handlers run without unwinding, and a handler that returns declines;
 - `handler-bind`, a `handler-case` that unwinds before its clause, and restarts;
@@ -1024,3 +1026,31 @@ one). None of them is declaimed INLINE; a caller for which speed matters can dec
 
 **Not yet.** The optimizer does not know that a &REST list of no arguments is NIL where it is tested with ENDP, so a copy keeps the
 branch for more lists.
+
+## D208. The debugger shows the program, not the system
+**Problem.** The debugger of D81 worked but was hard to trust. Its backtrace began with the runtime's error
+handling, and frame 0, selected by default, was one of those: `:v`, `:return` and `:restart` acted on the wrong
+call until another was selected. The interpreter's, the listener's and the boot's frames surrounded the program's.
+Unfinished input was dropped in silence, and only the first form on a line was evaluated. Two commands were traps:
+`:return` in the listener's frame returned from the listener and ended the system, and `:step :restart` could step
+a function of a lower debugger level.
+
+**Decision.**
+- **Frames have kinds** (`frame-kinds`): a compiled call, a form of interpreted code, the form typed, or the system's.
+  The system's are hidden unless `:b :all` asks, and keep their numbers. DJOS-SYSTEM's functions count as the
+  system's unless the program runs no others, so its own drivers can still be debugged. The innermost shown frame is
+  selected.
+- **A level ends at the form typed in it.** The listener evaluates through `evaluate-typed-form`, as the debugger does,
+  so that form has a frame that can be returned from and run again. The listener's own frame cannot (`frame-exit?`),
+  and stepping does not look past it.
+- **`:continue` takes only its own level's restart.** One from a level below would leave the level unannounced; its
+  number still takes it.
+- **One table** (`*debugger-commands*`) holds each command's names, arguments, function and summary. Dispatch,
+  usage messages, prefixes and `:help` all read it, so none can disagree.
+- **Input.** The prompt is `debug[N]> `. Unfinished input goes on over lines, scanned by `listener-line-state` so that
+  READ sees only finished text; what cannot be read is reported without a new level; Ctrl-C at the prompt drops the
+  line. The Enter typed after a form the listener took at its last parenthesis is no input (`*prompt-reading*`).
+- Returning to a level prints one line, not the whole display; `:e` shows that.
+
+**Limits.** Interpreted calls leave no frame of their own: their forms are shown after macro expansion, with the
+function's name. Runtime code that does not record its arguments shows as `(car ...)`.

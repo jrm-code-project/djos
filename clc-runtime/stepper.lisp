@@ -648,7 +648,7 @@ at the next instruction boundary."
 expression, or by instructions if it records none.  Returns only if that is not possible."
   (let ((frame (frame-to-step frames chosen?)))
     (cond ((null restart)
-           (format t "~&Nothing to continue. :step n invokes restart n and steps; :step :restart starts again.~%"))
+           (format t "~&This error has no CONTINUE restart to step from. :step n takes restart n and steps; :step :restart runs the frame again.~%"))
           ((null frame)
            (format t "~&Interpreted code cannot be stepped from the middle. :step :restart starts again; a restart's number alone goes on without stepping.~%"))
           ((null (code-extent (1- (cddr frame)))) (format t "~&This code cannot be stepped.~%"))
@@ -672,19 +672,17 @@ expression, or by instructions if it records none.  Returns only if that is not 
               (t (step-end)
                  (format t "~&This code cannot be stepped.~%"))))))
 
-(defun debugger-step-again (frames chosen?)
+(defun debugger-step-again (frames chosen? form)
   "Call the function of the frame FRAME-TO-STEP finds again under the stepper, with its original arguments.
-Without such a frame, step the listener's form from here and print its values.  Returns only if the
-frame cannot be left, or after the listener's form."
+Without such a frame, step FORM, the one the user typed, from here and print its values.  Returns only if the
+frame cannot be left, or after FORM."
   (let ((frame (frame-to-step frames chosen?)))
     (cond ((and (null frame) (listener-thread?))
-           (let ((form -))
-             (format t "~&; Evaluating ~S again.~%" form)
-             (dolist (v (multiple-value-list (eval (if (and (consp form) (eq (car form) 'step)) form (list 'step form)))))
-               (fresh-line)
-               (prin1 v))))
+           (format t "~&; Evaluating ~S again.~%" form)
+           (print-values (multiple-value-list
+                          (eval (if (and (consp form) (eq (car form) 'step)) form (list 'step form))))))
           ((not (and frame (frame-exit? frame)))
-           (write-line "Select a live compiled frame inside the listener with :frame n."))
+           (format t "~&This frame cannot be called again: select another with :frame n.~%"))
           ((not (%undivert)) (format t "~&This code cannot be stepped.~%"))
           (t (let ((stepper (debugger-stepper frames frame)))
                (step-ready stepper frame t)

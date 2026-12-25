@@ -200,11 +200,15 @@ both assigned and captured; report an assignment to another, which changes nothi
   (inspect (cond ((listp object) (make-compiler-environment object))
                  (t (or (environment-of object) (make-compiler-environment nil))))))
 
-(defun inspect-frame-environment (frame)
-  "Inspect the variables of FRAME, one of DEBUGGER-FRAMES, which stay readable only meanwhile."
-  (let ((environment (make-frame-environment (car frame) (second frame) (1- (cddr frame)))))
-    (unwind-protect (inspect environment)
-      (setf (frame-environment/live? environment) nil))))
+(defun call-with-frame-scope (frame kind receiver)
+  "Call RECEIVER with the environment of FRAME, which can be read only until it returns."
+  (multiple-value-bind (form environment) (if (eq kind :form) (frame-form frame) (values nil nil))
+    (declare (ignore form))
+    (if environment
+        (funcall receiver environment)
+        (let ((environment (make-frame-environment (car frame) (second frame) (1- (cddr frame)))))
+          (unwind-protect (funcall receiver environment)
+            (setf (frame-environment/live? environment) nil))))))
 
 (defun interpreter-environment (frames)
   "The environment of the innermost interpreted code among FRAMES, or NIL. The interpreter's own
