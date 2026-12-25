@@ -7111,33 +7111,31 @@ duplicate bindings and missing free variables after analysis, but accept a valid
                          (let ((x (djos-clc::make-var 'x nil root)))
                            (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
 
-(defun release-labels (unit-name)
-  "Unintern the labels CLC made for finished units named UNIT-NAME: the keywords UNIT-NAME-...N.  SBCL
-keeps interned symbols in a fixed 60 MB space, which the labels of many units in one process fill."
-  (let ((prefix (concatenate 'string unit-name "-")) (labels '()))
-    (do-symbols (symbol "KEYWORD")
-      (let ((name (symbol-name symbol)))
-        (when (and (eql (mismatch prefix name) (length prefix)) (digit-char-p (char name (1- (length name)))))
-          (push symbol labels))))
-    (dolist (label labels) (unintern label "KEYWORD"))))
+(test labels-are-not-interned
+  "The labels of a unit are gone with it: SBCL's space for interned keywords holds 63 MB and never grows, and a build that
+interned its labels came within 2 MB of filling it."
+  (let ((labels (remove-if-not #'keywordp
+                               (mapcar (lambda (item) (and (consp item) (eq (first item) :label) (second item)))
+                                       (djos-clc:compile-unit-to-lap
+                                        '((defun kept (f g) (multiple-value-prog1 (funcall f) (if (funcall g) (list f) g))))
+                                        :name "UNINTERNED")))))
+    (is (find-if (lambda (label) (search "-FIRST" (symbol-name label))) labels)) ; made from another label
+    (is (null (remove-if-not (lambda (label) (and (eql 0 (search "UNINTERNED-" (symbol-name label)))
+                                                  (find-symbol (symbol-name label) "KEYWORD")))
+                             labels)))))
 
 (test ir-verifies-runtime
   "Compile the runtime as one unit, and each of *SEPARATE-RUNTIME-FILES* and each corpus separately, with IR verification
 enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
-    ;; before SPLIT-RUNTIME, whose labels stay: both together no longer fit SBCL's space for symbols
-    (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
-    (release-labels "RT")
-    (sb-ext:gc :full t)
     (split-runtime)                     ; the runtime's macros, for the corpora
+    (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
     (dolist (file *separate-runtime-files*)
       (is (plusp (length (djos-clc::unit-object-bytes (runtime-file-forms file) :name "RT" :runtime t)))))
-    (release-labels "RT")
     (dolist (corpus *corpora*)
       (is (plusp (length (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t)
                                                              (read-test-forms corpus))
-                                                       :name "TEST")))))
-    (release-labels "TEST")))
+                                                       :name "TEST")))))))
 
 ;;; The optimizer (D75)
 

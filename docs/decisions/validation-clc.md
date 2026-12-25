@@ -4,6 +4,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The host's labels are not interned (2026-12-25). SBCL keeps interned keywords
+  in a space of 63 MB that never grows, and stops when it is full. CLC interned
+  every label for good: `build.lisp` peaked at 60.9 MB, and D210's 697 more
+  labels had stopped `ir-verifies-runtime`. `make-label` (clc-codegen.lisp) now
+  makes a symbol whose package is KEYWORD, which is all LAP asks for, without
+  entering it there, so it is ordinary garbage. `build.lisp` peaks at 1.7 MB,
+  as does the whole host suite in one process (1271 checks), which used to stop
+  there; the test's `release-labels` and D210's reordering of it are gone.
+  The 222 units of the runtime, Quicklisp and the corpora are the same bytes
+  before and after. New host test `labels-are-not-interned` fails on the old
+  code. On the target labels are still interned: its KEYWORD table keeps those
+  of every file compiled, in 512 buckets.
+  The full suite with `--selfhost` passed: 4734 checks, 195 CLC-QEMU tests.
+  Nothing was run on Hyper-V.
 - LOOP and REDUCE leave the source (2026-12-25). The runtime, the compiler,
   the disk builders and the test harness use higher-order functions, named
   LET and FOLD-LEFT instead; `lists.lisp` has the helpers `for-each-in-range`,

@@ -214,8 +214,7 @@ line by line with the group's first suite as prefix.  Records a group that fails
       (dolist (group groups) (run-suite-groups (list group)))
       (when groups (run-suite-groups groups))))
 
-;; the compiler's host suite in five shards: in one process it exhausts SBCL's immobile space, whose
-;; size is fixed however large the heap ("No more immobile pages available")
+;; the compiler's host suite in five shards, for speed: in one process it takes more than twice as long
 (run-groups (shards "CLC" 5))
 ;; the QEMU suites: CLC-QEMU in five shards; --selfhost adds CLC compiling itself
 ;; on the target to fixed points (D42, D48), each of those long tests in a child of its own

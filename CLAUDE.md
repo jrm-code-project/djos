@@ -25,7 +25,7 @@ sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp   #
                                              # disk from data/djos-data.vhdx's \djos.core (D99; run-qemu.ps1 -Image)
 
 # the host suites in order: CONSTANTS, GC-SIM, GC-GEN-SIM, SYSRAW, DISK, then CLC in 5 shards side by side
-# (one SBCL runs out of immobile space on all of it); then the QEMU suites side by side in child SBCLs, output prefixed [GROUP]: CLC-QEMU in 5 shards (SUITE#K-N, the
+# (for speed); then the QEMU suites side by side in child SBCLs, output prefixed [GROUP]: CLC-QEMU in 5 shards (SUITE#K-N, the
 # Quicklisp tests together in the first, the others dealt round-robin) | with --selfhost one child per
 # CLC-SELFHOST test.  Each child has its own TEMP and its own fixed QEMU ports
 # (env DJOS_QEMU_PORT_OFFSET; a test's fixed port goes through djos-kernel::qemu-port).  Each prints

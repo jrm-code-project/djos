@@ -122,9 +122,17 @@ single and double operands.")
   "Queue an existing list of LAP forms just as EMIT would, without splicing them into an argument list."
   (dolist (i instructions) (push i *code*)))
 
+(defun make-label (name)
+  "A keyword named NAME, for a LAP label.  Pass it on: asking for NAME again may give another.  SBCL keeps interned
+keywords for good, in a space of 63 MB that cannot grow, and the labels of the units of a build filled it."
+  #+sbcl (let ((label (make-symbol name)))
+           (sb-kernel:%set-symbol-package label (find-package "KEYWORD")) ; LAP asks KEYWORDP
+           label)
+  #-sbcl (intern name "KEYWORD"))
+
 (defun new-label (prefix)
-  "Intern a fresh keyword label combining the unit name, PREFIX and the next unit-wide serial number."
-  (intern (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*)) "KEYWORD"))
+  "Make a fresh keyword label combining the unit name, PREFIX and the next unit-wide serial number."
+  (make-label (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*))))
 
 (defun new-slot ()
   "Reserve one word in the fixed frame and return its zero-based slot number for use with SLOT."
@@ -425,7 +433,8 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
 
 (defun restore-values ()
   "Pops what SAVE-VALUES pushed into RAX/RCX and the values buffer."
-  (let ((multi (new-label "RV")) (loop (new-label "RVLOOP")) (done (new-label "RVDONE")))
+  (let* ((multi (new-label "RV")) (loop (new-label "RVLOOP")) (done (new-label "RVDONE"))
+         (first (make-label (format nil "~A-FIRST" loop))))
     (emit '(pop :rcx)
           '(cmp :rcx 2) `(jne ,multi)
           '(pop :rax) `(jmp ,done)
@@ -433,12 +442,12 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
           '(mov :r10 :rcx)
           `(lea :r11 (@ (+ :r13 ,+values-offset+)))
           `(:label ,loop)
-          '(test :r10 :r10) `(je ,(intern (format nil "~A-FIRST" loop) "KEYWORD"))
+          '(test :r10 :r10) `(je ,first)
           '(sub :r10 2)
           '(pop :r9)
           '(mov (@ (+ :r11 (* :r10 4))) :r9)
           `(jmp ,loop)
-          `(:label ,(intern (format nil "~A-FIRST" loop) "KEYWORD"))
+          `(:label ,first)
           `(mov :eax ,+nil+)
           '(test :rcx :rcx) `(je ,done)
           '(mov :rax (@ :r11))
