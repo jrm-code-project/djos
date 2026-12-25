@@ -670,7 +670,7 @@ the system."
      ((:step :s) "[n | :restart]" debugger-step-command "Go on in the stepper: by CONTINUE, by restart n, or as :restart"))
     ("Look around"
      ((:error :e) "" debugger-error "Show the error and the restarts again")
-     ((:backtrace :b) "[n | :all]" debugger-backtrace "Show the calls that led here, n of them, or :all frames")
+     ((:backtrace :b :bt) "[n | :all]" debugger-backtrace "Show the calls that led here, n of them, or :all frames")
      ((:up :u) "" debugger-up "Select the caller, and show it")
      ((:down :d) "" debugger-down "Select the callee, and show it")
      ((:frame :f) "[n]" debugger-choose-frame "Select frame n, or show the selected one")

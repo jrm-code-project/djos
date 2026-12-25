@@ -1250,7 +1250,7 @@ prompt can leave the listener by accident."
       (let ((output (listener-session
                      image
                      '("(fasload (compile-file \"/boot-volume/src/commands.lisp\" :output-file \"/tmp/commands.fasl\"))"
-                       "(list (dc-outer 5))" ":b" ":backtrace 1" ":back :all" ":b 0" ":v" ":down" ":up" ":variables"
+                       "(list (dc-outer 5))" ":b" ":backtrace 1" ":bt 1" ":back :all" ":b 0" ":v" ":down" ":up" ":variables"
                        ":eval (list y x)" ":eval (setq x 1)" ":eval" ":u" ":d" ":f" ":frame 0" ":frame 77" ":frame x" ":f 1 2"
                        ":dis 1" ":disassemble x" ":environment" ":q" ":env :i" ":env 1" ":c" ":re" ":zork" ":help :retry" ":help x" ":?"
                        "(list 1 2) (list 3 4)" "(list * **)" ":q" "(quit)")
@@ -1259,7 +1259,7 @@ prompt can leave the listener by accident."
                (list "---- Debugger level 1 ---- TYPE-ERROR ---" "The value 5 is not of type LIST." "In (dc-car 5)" "0: [ABORT] Return to the listener."
                      (typed ":b" "" "Backtrace, innermost call first (> is the selected frame):" ">  0: (dc-car 5)" "   1: (dc-outer 5)")
                      "(list (dc-outer 5))   [the form you typed]" "of the system's not shown"
-                     "debug[1]> :backtrace 1" "2 more" "debug[1]> :back :all" "(listener)" (typed ":b 0" "Usage: :backtrace [n | :all]")
+                     "debug[1]> :backtrace 1" "2 more" "debug[1]> :bt 1" ">  0: (dc-car 5)" "2 more" "debug[1]> :back :all" "(listener)" (typed ":b 0" "Usage: :backtrace [n | :all]")
                      (typed ":v" "      X = 5") (typed ":down" "This is the innermost frame.")
                      (typed ":up" ">  1: (dc-outer 5)" "      at (dc-car x)" "      Y = 10" "      X = 5") (typed ":variables" "      Y = 10")
                      (typed ":eval (list y x)" "(10 5)") "X was not changed" (typed ":eval" "Usage: :eval form")

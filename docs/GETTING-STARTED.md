@@ -362,7 +362,7 @@ as it stays unambiguous.
 | Looking around | |
 |---|---|
 | `:error` `:e` | Show the error and the restarts again |
-| `:backtrace` `:b` | Show the calls that led here, `>` marking the selected one. `:b n` shows n of them, `:b :all` also the system's own |
+| `:backtrace` `:b` `:bt` | Show the calls that led here, `>` marking the selected one. `:b n` shows n of them, `:b :all` also the system's own |
 | `:up` `:u`, `:down` `:d` | Select the caller or the callee, and show its variables |
 | `:frame n` `:f` | Select frame n of the backtrace |
 | `:variables` `:v` | Show the selected frame's variables |
