@@ -990,8 +990,8 @@ program usually several, so most such declarations did nothing.
 clc-convert.lisp).
 - **What is saved** is the converted body, not the source as in SBCL: macros are expanded and names resolved once, where the function
   is defined. A macro that exists only while the first file compiles, or means something else in the second, does no harm.
-- **Declined**, so that the call stays a call: what INLINE declines within a unit too (closures, TAGBODY and so every loop, more than
-  512 nodes), LOAD-TIME-VALUE, and literals with an identity (strings, conses, uninterned symbols), which a copy would not share.
+- **Declined**, so that the call stays a call: what INLINE declines within a unit too (more than 512 nodes; closures and loops until
+  D203), LOAD-TIME-VALUE, and literals with an identity (strings, conses, uninterned symbols), which a copy would not share.
 - **In a build**, the runtime's, the bodies are in a table that lives as long as the build (`*inline-bodies*`). Such units take no body
   and no declaration from the running system, so the target's build stays equal to the host's, and save none for when they are loaded:
   programs never copy the runtime's functions.
@@ -1004,3 +1004,23 @@ clc-convert.lisp).
 `(eval-when (:compile-toplevel) (proclaim '(inline ...)))`.
 
 **Not yet.** COMPILE-FILE does not pass bodies on to a file compiled before the first is loaded.
+
+## D203. INLINE copies loops and closures (D76, D202)
+
+**Problem.** A function containing a closure or a TAGBODY was never copied, so none with a DO, a named LET, a HANDLER-CASE or a
+local function was. Those are the functions that take a function, where copying helps most: the lambda they are given can then be
+inlined as well.
+
+**Decision.** `inline-copy` copies the functions a body makes closures of, and its tagbodies, with every variable, block, tag and
+function made anew and owned by the function it is in; references to what is outside the body stay. `saved-body` saves them too.
+- A variable is made each time its binding is evaluated, so closures made in different turns of a copied loop stay distinct.
+- A recursive local function stays one, called by label (D178). A recursive global function's calls of itself stay calls.
+- NOTINLINE on a local function holds in the copy.
+- The limit of 512 nodes counts nested functions, and is per call.
+
+**Consequence.** Copying can be expensive. Bytes per call when the runtime's own calls were forced inline: `call-with-recursive-mutex`
+200, `maphash` 252, `mapcar` 964, `call-with-mutex` 1,358, `fold-left` 3,824 (both its loops are copied, although a call needs
+one). None of them is declaimed INLINE; a caller for which speed matters can declare a function of its own so.
+
+**Not yet.** The optimizer does not know that a &REST list of no arguments is NIL where it is tested with ENDP, so a copy keeps the
+branch for more lists.

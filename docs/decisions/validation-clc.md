@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- INLINE copies loops and closures (D203, 2026-12-24). Seven cases more in
+  `inline-evaluation` and `inline-across-units`: loops, closures made in
+  them, GO out of a closure, local recursion, thunks, HANDLER-CASE. Random
+  programs with these gave SBCL's values and order of evaluation: 288 runs
+  with 2,296 copies in one unit, 144 runs with 1,047 across two. A runtime
+  with `mapcar`, `maphash`, `fold-left` and `call-with-mutex` forced inline
+  (898 copies, IR verified) passed smoke, the corpora, and network, NTFS,
+  font and common control tests.
 - A program holds the console before it runs (D91, 2026-12-24). RUN-PROGRAM
   started the program's thread and only then made its group the terminal's
   foreground; a program that read first got -EIO, which cmd.exe took for the
