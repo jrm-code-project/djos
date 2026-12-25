@@ -955,7 +955,8 @@ and byte-mask images are no longer read; only D145 and later writers can
 produce V2 checkpoints, and they always pack with LZ (D149).
 
 The expanded image may be up to a bank (4 GiB). EFI first asks for pages
-below 4 GiB and otherwise below the 512 GiB identity map; PAGE-TABLE-SETUP
+below 4 GiB (D204: only for a small one) and otherwise below the 512 GiB
+identity map; PAGE-TABLE-SETUP
 already maps a staged image wherever it lies (D100). It reads the packed
 stream in 64 MiB ReadBlocks requests, since firmware drivers need not take
 a multi-GiB transfer. Image frame lengths stay u32 (D65): the heap frame
@@ -991,3 +992,22 @@ D48's fractions of the half (5/16, 3/32) would leave 0.47U above the hard
 limit for a nursery half of U. The cost is old space: HEAP-EXHAUSTED comes
 at 3U a half instead of 4.125U. The generation 3 trigger, which bounds
 image snapshots and installation, stays 2.5U.
+
+## D204. Large checkpoints above 4 GiB
+
+A checkpoint of 1,083,213,678 bytes, saved by a listener with the chatbot
+loaded, could not be resumed on QEMU with 16 GiB: `insufficient contiguous
+RAM for DMA pool and Lisp arena`. QEMU's q35 has 2 GiB of RAM below 4 GiB.
+The firmware found room there for the image and its packed stream, at the
+top, and what was left ended below the 896 MiB (`+arena-base+` and the
+640 MiB DMA pool, D139) that KERNEL-PROGRAM needs in one region. More
+memory did not help: it all lies above 4 GiB.
+
+So EFI now asks for pages below 4 GiB only when the image and its packed
+stream take at most 512 MiB together (`+sls-low-staging-bytes+`). For more
+it takes the top of the highest free region above 4 GiB from the memory
+map and allocates that address; without room there it does as before. Just
+asking for the highest pages is not enough: EDK2 looks in its default
+memory bins, below 4 GiB, first. A guest whose RAM is all below 4 GiB still
+needs room for both. The disk format is unchanged:
+a checkpoint that could not be resumed can be, by a newer boot disk.

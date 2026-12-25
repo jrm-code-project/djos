@@ -843,6 +843,10 @@ above the memory map, not the still firmware-owned static space. Clobbers flags.
 (defconstant +sls-read-chunk-bytes+ (* 64 1024 1024)
   "The largest single ReadBlocks request SLS-IMAGE-ROUTINE makes for a packed checkpoint (D168).")
 
+(defconstant +sls-low-staging-bytes+ (* 512 1024 1024)
+  "The most an expanded checkpoint and its packed stream may take together to be staged below 4 GiB when
+there is room above (D204).  A larger one can leave too little low RAM for the DMA pool and the arena's start.")
+
 (defun sls-packed-start ()
   "LAP for SLS-IMAGE-ROUTINE: RAX = where the packed stream is staged, above the page-rounded
 expanded image at [RSP+#x88], from the descriptor at RBX.  Clobbers only RAX and flags."
@@ -860,6 +864,70 @@ stream, from the descriptor at RBX."
     (add :r8 (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
     (add :r8 ,+hw-page-mask+)
     (shr :r8 ,+hw-page-shift+)))
+
+(defun sls-large-staging ()
+  "LAP for SLS-IMAGE-ROUTINE, with the descriptor at RBX: when the image and its packed stream take more
+than +SLS-LOW-STAGING-BYTES+, allocates their pages at the top of the highest free memory above 4 GiB and
+goes to :SLS-ALLOCATED, their address at [RSP+#x88].  Falls through for a small image, or without room there.
+The address must be named: EDK2 looks in its default bins below 4 GiB first even when asked for the highest
+pages (D204).  The memory map goes to [RSP+#x2400], above the sectors that hold the descriptor."
+  `(,@(sls-staging-pages)
+    (cmp :r8 ,(ash +sls-low-staging-bytes+ (- +hw-page-shift+)))
+    (jbe :sls-allocate-low)
+    (mov :qword (@ (+ :rsp #x28)) ,(- #x7F00 #x2400))
+    (lea :rcx (@ (+ :rsp #x28)))
+    (lea :rdx (@ (+ :rsp #x2400)))
+    (lea :r8 (@ (+ :rsp #x30)))
+    (lea :r9 (@ (+ :rsp #x38)))
+    (lea :rax (@ (+ :rsp #x40)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (efi-call-checked bs-get-memory-map :sls-allocate-low)
+    ;; RDI = the highest address that fits so far, RSI = the descriptor, R9 = the map's end
+    ,@(sls-staging-pages)
+    (shl :r8 ,+hw-page-shift+)
+    (xor :edi :edi)
+    (lea :rsi (@ (+ :rsp #x2400)))
+    (mov :r9 (@ (+ :rsp #x28)))
+    (add :r9 :rsi)
+    (:label :sls-map-loop)
+    (cmp :rsi :r9)
+    (jae :sls-map-done)
+    (cmp :dword (@ :rsi) 7)              ; EfiConventionalMemory
+    (jne :sls-map-next)
+    (mov :rdx (@ (+ :rsi 8)))
+    (mov :rax #x100000000)
+    (cmp :rdx :rax)
+    (jb :sls-map-next)
+    (mov :rcx (@ (+ :rsi 24)))
+    (shl :rcx ,+hw-page-shift+)
+    (add :rcx :rdx)
+    (mov :rax ,+high-map-limit+)
+    (cmp :rcx :rax)
+    (jbe :sls-map-end)
+    (mov :rcx :rax)
+    (:label :sls-map-end)
+    (sub :rcx :r8)
+    (jb :sls-map-next)
+    (cmp :rcx :rdx)
+    (jb :sls-map-next)
+    (cmp :rcx :rdi)
+    (jbe :sls-map-next)
+    (mov :rdi :rcx)
+    (:label :sls-map-next)
+    (add :rsi (@ (+ :rsp #x38)))
+    (jmp :sls-map-loop)
+    (:label :sls-map-done)
+    (test :rdi :rdi)
+    (je :sls-allocate-low)
+    ;; AllocatePages(AllocateAddress, EfiLoaderData, pages, &address)
+    (mov (@ (+ :rsp #x88)) :rdi)
+    ,@(sls-staging-pages)
+    (mov :ecx 2)
+    (mov :edx 2)
+    (lea :r9 (@ (+ :rsp #x88)))
+    (efi-call-checked bs-allocate-pages :sls-allocate-low)
+    (jmp :sls-allocated)
+    (:label :sls-allocate-low)))
 
 (defun sls-image-routine ()
   "Stage a committed listener continuation through EFI_BLOCK_IO_PROTOCOL before ExitBootServices.
@@ -940,8 +1008,10 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (mov :rcx ,djos-constants:+sls-bank-bytes+)
     (cmp :rax :rcx)
     (ja :sls-next)
-    ;; Pages for the page-rounded image plus the packed stream above it, below 4 GiB if the
-    ;; firmware has them, else anywhere under the identity map (PAGE-TABLE-SETUP maps the image).
+    ;; Pages for the page-rounded image plus the packed stream above it: above 4 GiB for a large
+    ;; image if there is room, else below 4 GiB if the firmware has them, else anywhere under the
+    ;; identity map (PAGE-TABLE-SETUP maps the image).
+    ,@(sls-large-staging)
     ,@(sls-staging-pages)
     (mov :eax #xFFFFFFFF)
     (mov (@ (+ :rsp #x88)) :rax)

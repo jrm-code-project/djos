@@ -147,8 +147,8 @@ The checksums detect damage, not forgery.
 (D149). On the next boot, EFI decompresses the image and verifies its
 original CRC before resuming the evaluation. The original image must be
 at most 4 GiB and the compressed bytes must fit in a 4 GiB bank. EFI
-stages them below 4 GiB when it can, else anywhere under the 512 GiB
-identity map, and reads the bank in 64 MiB requests. If either limit is
+stages up to 512 MiB of them below 4 GiB when it can, and more above 4 GiB
+when there is room (D204), always under the 512 GiB identity map, and reads the bank in 64 MiB requests. If either limit is
 exceeded, the last published checkpoint remains active.
 
 Disks formatted before D168 (revision `V1`, 192 MiB banks) keep mapped

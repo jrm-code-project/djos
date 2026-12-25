@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Large checkpoints above 4 GiB (D204, 2026-12-24).
+  - CLC-QEMU `sls-listener-checkpoint` (70/70) resumes its 778 MB checkpoint also with 1.5 GiB of RAM below 4 GiB. Before
+    the change that boot halted with `insufficient contiguous RAM for DMA pool and Lisp arena`, as a listener with
+    the chatbot loaded had (1.08 GB, QEMU's usual 2 GiB). Asking EFI only for the highest pages did not cure it.
+  - The same disk also resumed with 1 and 2 GiB below 4 GiB. A guest with 3.5 GiB, all of it below, stages the image there
+    and stops at `generation 3 has no room for the image`, as before the change. Smoke passed; the full suite was not run.
 - A program's windows hear when another of them becomes active (D201, 2026-12-24).
   - CLC-QEMU `win32-activation` (5/5): activate.c prints Windows 11's lines, for SetActiveWindow, SetFocus, BringWindowToTop,
     SetWindowPos, showing, hiding, destroying, an owned window, a modal dialog and a window that refuses. The clicks, inside a

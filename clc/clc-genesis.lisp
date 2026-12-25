@@ -753,7 +753,8 @@ ends the boot (test-hyperv-genesis.ps1)."
 (test sls-listener-checkpoint
   "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The large
 image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A then B (D168).  The
-large one is restored with 1 GiB of RAM below 4 GiB, so EFI stages it above 4 GiB; with the anchor's
+large one is restored with 1 GiB of RAM below 4 GiB, which cannot hold it, and with 1.5 GiB, which can but
+then has no room for the DMA pool and the arena's start: EFI stages it above 4 GiB (D204).  With the anchor's
 revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
   (let* ((directory (merge-pathnames "djos-sls-listener/" (uiop:temporary-directory)))
          (disk (build-genesis-disk! directory :quicklisp t))
@@ -811,7 +812,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                             (limit djos-constants:+sls-bank-bytes+))
                         (format t "~&Checkpoint: ~D bytes compressed to ~D bytes, staged at ~X~%" expanded stored
                                 (output-number (format nil "~%STAGED") log))
-                        ;; Below 4 GiB unless HIGH, where the low RAM cannot hold it: EFI's fallback.
+                        ;; Below 4 GiB unless HIGH, a large checkpoint (D204).
                         (is (eq high
                                 (>= (or (output-number (format nil "~%STAGED") log) 0) (ash 1 32))))
                         (is (eql djos-constants:+sls-lz-codec+ (output-number (format nil "~%CODEC") log)))
@@ -848,7 +849,8 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
            (revision! #\1)
            (session 45969 '("(quit)") "DJOS listener:" :v1 t)
            (revision! #\2)
-           (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large)
+           (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large
+                    :machine "q35,max-ram-below-4g=1536M" :high t)
            (session 45967 '("(quit)") "DJOS listener:"))
       #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
       (delete-file file))))
