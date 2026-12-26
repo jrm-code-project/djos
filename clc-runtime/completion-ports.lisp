@@ -271,8 +271,7 @@ out of the wait takes nothing: a packet it had been given goes to another worker
   (:report (lambda (condition stream)
              (format stream "The I/O operation ~S of ~S did not finish: ~A" (driver-failure-key condition)
                      (driver-failure-port condition) (driver-failure-reason condition))))
-  (:documentation "The status of a request whose I/O thread ended while running it (D79).")
-  (:documentation "An I/O operation failed to finish; the port, request key and reason identify the failure."))
+  (:documentation "The status of a request whose I/O thread ended while running it (D79)."))
 
 (defun io-thread-loop (port)
   "Run PORT's requests in order until :STOP, posting results or serious conditions as completions."

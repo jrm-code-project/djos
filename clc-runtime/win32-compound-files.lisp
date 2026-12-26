@@ -382,7 +382,7 @@ now, as Windows' direct mode writes them then (after a SetElementTimes of the ro
     (setf (w-storage/unflushed? storage) nil)
     (let ((backing (w-storage/backing storage)))
       (when (and backing (eq (car backing) :file))
-        (ignore-errors (file-set-date (cdr backing) (get-universal-time)))))))
+        (reporting-errors "dating a compound file" (file-set-date (cdr backing) (get-universal-time)))))))
 
 (defun w-storage-touched (storage)
   "Something opened under the root W-STORAGE STORAGE was released: a direct one written through (D166)."

@@ -171,8 +171,8 @@ read-only and is an error."
             (logior (ash hour 11) (ash minute 5) (floor second 2)))))
 
 (defun fat-now ()
-  "The FAT date and time of now: two values."
-  (fat-date-time (or (ignore-errors (get-universal-time)) 3976214400)))
+  "The FAT date and time of now: two values.  A broken clock must not keep a file from being written: it is 2026 then."
+  (fat-date-time (or (reporting-errors "reading the clock" (get-universal-time)) 3976214400)))
 
 (defun fat-universal-time (date time)
   "Decode the packed FAT DATE and TIME as UTC, treating zero month or day as one and returning zero

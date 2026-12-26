@@ -23,13 +23,13 @@ mask and a packet count. The PS/2 decoder also keeps its partial three-byte pack
 
 (defun mouse-update (m x y buttons)
   "Count a report, clamp the pointer to the screen and notify each hook of X, Y and the three low
-button bits, ignoring hook errors."
+button bits, reporting hook errors."
   (incf (mouse/packets m))
   (setf (mouse/x m) (max 0 (min (1- (mouse/width m)) x))
         (mouse/y m) (max 0 (min (1- (mouse/height m)) y))
         (mouse/buttons m) (logand buttons 7))
   (dolist (hook (mouse/hooks m))
-    (ignore-errors (funcall hook (mouse/x m) (mouse/y m) (mouse/buttons m)))))
+    (reporting-errors "a mouse hook" (funcall hook (mouse/x m) (mouse/y m) (mouse/buttons m)))))
 
 ;;; Hyper-V SynthHID 2.0 over the VMBus pipe
 
@@ -214,7 +214,7 @@ edge was lost; without an interrupt the i8042 is polled a hundred times a second
   "Starts the Hyper-V or PS/2 mouse, its pointer at the middle of a WIDTH x HEIGHT screen (by default the
 framebuffer's): true if there is one (or it was started already)."
   (or *mouse*
-      (let ((ch (ignore-errors (vmouse-open))))
+      (let ((ch (reporting-errors "opening the Hyper-V mouse" (vmouse-open))))
         (when (or ch (ps2-mouse-start))
           (let ((m (make-mouse width height)))
             (setf (mouse/x m) (floor width 2) (mouse/y m) (floor height 2))

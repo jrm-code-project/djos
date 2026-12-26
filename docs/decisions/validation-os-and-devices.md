@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Errors that work went on after are told of (2026-12-26).  New macro `reporting-errors` (macros.lisp): BODY's values, or NIL
+  after an error, which `report-failure` tells of once a boot for its site and type.  It replaces `ignore-errors` where nobody
+  else would hear of the error: reading a file's date and listing a volume (process-files.lisp), closing what a process left
+  open, the mouse and its hooks, the last bytes of a TCP stream being closed, compound files, and the clock FAT stamps
+  entries with (2026-01-01 when it cannot be read, as before).  Guards around code that cannot signal are gone.  Test
+  `hidden-errors-are-reported` breaks a mount and a mouse hook on purpose.  Host suite CLC (1,678 checks), corpora and 13
+  QEMU tests of storage, network, mouse and Win32 pass; no other failure is reported in their logs.
 - A changed file is stored by the blocks that change, and the debugger talks on `*debug-io*` (D220, D221, 2026-12-26).
   - `binary-file-ranges`: one character overwritten in a file of 100,000 on FAT32 writes 6 sectors, not 207.
   - `changed-file-crashes` cuts the power in the middle of every write of six changes on FAT32: 75 runs, each leaving the old

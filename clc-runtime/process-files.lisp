@@ -54,9 +54,9 @@ itself, and for anything outside it."
         (and (directory-exists? key) t))))
 
 (defun path-date (path)
-  "Look up PATH's timestamp on its mount or in memory, returning zero if unavailable."
+  "Look up PATH's timestamp on its mount or in memory: zero without one, or after an error, which is reported."
   (let ((mount (mount-of path)))
-    (or (ignore-errors (if mount (mount-call mount :date path) (cdr (gethash path *files*))))
+    (or (reporting-errors "reading a file's date" (if mount (mount-call mount :date path) (cdr (gethash path *files*))))
         0)))
 
 (defun directory-names (path)
@@ -74,12 +74,12 @@ points), sorted."
       (dolist (mount *mounts*)
         (let ((point (car mount)))
           (cond ((string= point key)
-                 (dolist (rest (ignore-errors (funcall (cdr mount) :files "" t))) (add-rest rest)))
+                 (dolist (rest (reporting-errors "listing a volume" (funcall (cdr mount) :files "" t))) (add-rest rest)))
                 ((and (> (length point) (length key)) (string= key point :end2 (length key)))
                  (add-rest (subseq point (length key))))
                 ((and (> (length key) (length point)) (string= point key :end2 (length point)))
                  (let ((start (subseq key (length point))))
-                   (dolist (rest (ignore-errors (funcall (cdr mount) :files start t)))
+                   (dolist (rest (reporting-errors "listing a volume" (funcall (cdr mount) :files start t)))
                      (add-rest (if (and (>= (length rest) (length start)) (string= start rest :end2 (length start)))
                                    (subseq rest (length start))
                                    rest)))))))))
@@ -449,7 +449,7 @@ closes (D89), and a file's open file counts one description less (D90)."
 (defun process-close-all (process)
   "Attempt to close every descriptor in PROCESS, continuing past individual close errors."
   (dotimes (fd (length (process/descriptors process)))
-    (ignore-errors (fd-close process fd)))
+    (reporting-errors "closing a program's descriptor" (fd-close process fd)))
   (when (process/win32 process)
     (w-stop-service (process/win32 process))   ; its service thread, before the handles and the memory go (D152)
     (w-shared-forget process)

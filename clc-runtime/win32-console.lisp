@@ -1155,7 +1155,7 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
 (define-win32 w-get-version ("kernel32.dll" "GetVersion") () "Windows 10.0.19045." (logior 10 (ash 19045 16)))
 (define-win32 w-get-computer-name ("kernel32.dll" "GetComputerNameW") (buffer size)
   "The machine's name."
-  (let ((name (string-upcase (or (ignore-errors (machine-instance)) "DJOS"))) (room (w-u32 size)))
+  (let ((name (string-upcase (machine-instance))) (room (w-u32 size)))
     (w-put-u32 size (length name))
     (cond ((< (length name) room) (w-put-wstring buffer name) 1) (t (w-fail 111)))))
 (define-win32 w-get-computer-name-ex ("kernel32.dll" "GetComputerNameExW") (nil buffer size)

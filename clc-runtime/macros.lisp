@@ -974,6 +974,11 @@ the accessing form."
   "Return the values of BODY on success or NIL and the caught error on failure."
   `(handler-case (progn ,@body) (error (c) (values nil c))))
 
+(defmacro reporting-errors (site &body body)
+  "Return the values of BODY, or NIL after an error, which REPORT-FAILURE tells of as SITE's, a string.  For work that must
+go on after an error nobody else would hear of; IGNORE-ERRORS is for errors that say nothing new."
+  `(handler-case (progn ,@body) (error (c) (report-failure ,site c))))
+
 (defmacro restart-bind (bindings &body body)
   "Establish named restarts dynamically while evaluating BODY."
   `(let ((*restart-clusters*

@@ -896,3 +896,25 @@ Reused areas unmap nothing."
         (is (and behind (every (lambda (b) (>= b 0)) behind)) "a CPU ahead of the generation: ~S" behind)
         (is (and (eql 4 (length behind)) (every #'zerop behind)) "a CPU has not flushed: ~S" behind))
       (is (eql 6 (output-number "TLB-SHOOTDOWNS" output)) "one shootdown per new area:~%~A" output))))
+
+(test hidden-errors-are-reported
+  "Work that goes on after an error says so once: a volume that cannot be read, and a mouse hook.  The other mounts' names
+and the other hooks are not lost."
+  (let ((output
+          (boot-split
+           '((push (cons "/broken/" (lambda (operation &rest arguments) (error "no disk for ~(~A~) of ~S" operation (first arguments))))
+                   djos-system::*mounts*)
+             (format t "~&DATE ~S~%" (list (djos-system::path-date "/broken/a") (djos-system::path-date "/broken/b") (djos-system::path-date "/tmp/none")))
+             (format t "~&NAMES ~S~%" (list (djos-system::directory-names "/broken/") (and (find "broken" (djos-system::directory-names "/") :test #'string=) t)))
+             (let ((mouse (djos-system::make-mouse 100 100)) (seen '()))
+               (setf (djos-system::mouse/hooks mouse) (list (lambda (x y buttons) (error "hook at ~D" (list x y buttons))) (lambda (x y buttons) (push (list x y buttons) seen))))
+               (djos-system::mouse-update mouse 5 6 1)
+               (djos-system::mouse-update mouse 7 8 0)
+               (format t "~&HOOKS ~S~%" seen))))))
+    (flet ((times (text) (let next ((at (search text output)) (n 0)) (if at (next (search text output :start2 (1+ at)) (1+ n)) n))))
+      (is (search "DATE (0 0 0)" output) "~A" output)
+      (is (search "NAMES (NIL T)" output) "~A" output)
+      (is (search "HOOKS ((7 8 0) (5 6 1))" output) "~A" output)
+      (is (= 1 (times ";; reading a file's date failed: no disk for date of")) "~A" output)
+      (is (= 1 (times ";; listing a volume failed: no disk for files of")) "~A" output)
+      (is (= 1 (times ";; a mouse hook failed: hook at")) "~A" output))))

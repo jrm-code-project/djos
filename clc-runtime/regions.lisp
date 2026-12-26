@@ -139,8 +139,7 @@ a frame of the pool; -1 when no region maps it."
              (format s "Memory fault: ~(~A~) access to #x~X, ~:[which no region maps~;~:*in ~A~]"
                      (memory-fault-error-access c) (memory-fault-error-address c) (memory-fault-error-region c))))
   (:documentation "An access to the region window that the page's protection refuses, or to a page
-no live region maps (a destroyed region, a guard page).  SBCL's name.")
-  (:documentation "A region access could not be resumed; records its address, access kind, region and faulting PC."))
+no live region maps (a destroyed region, a guard page).  SBCL's name."))
 
 (defstruct (memory-region (:conc-name memory-region/) (:predicate memory-region?)
                           (:constructor build-memory-region (address size pages)) (:copier nil))
@@ -419,7 +418,7 @@ then given that protection."
   "Read an unsigned 32-bit value at byte OFFSET in REGION."
   (%mem-ref32 (region-at region offset 4)))
 (defun (setf memory-region-ref8) (value region offset)
-  "Write VALUE at byte OFFSET in REGION with a 8-bit store and return VALUE."
+  "Write VALUE at byte OFFSET in REGION with an 8-bit store and return VALUE."
   (%mem-set8 (region-at region offset 1) value) value)
 (defun (setf memory-region-ref16) (value region offset)
   "Write VALUE at byte OFFSET in REGION with a 16-bit store and return VALUE."

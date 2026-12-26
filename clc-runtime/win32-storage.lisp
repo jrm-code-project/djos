@@ -322,7 +322,7 @@ STG_E_FILENOTFOUND for a stream, which has no times, or no such element; STG_E_A
 its name unless FLAG is STATFLAG_NONAME (a root made in memory has none): S_OK.  D166: its times, a file's root
 the file's own (one time on DJOS's volumes, as GetFileTime gives it)."
   (let* ((storage (w-storage-of this)) (node (w-storage/node storage)) (backing (w-storage/backing storage))
-         (file-time (and backing (eq (car backing) :file) (ignore-errors (w-date-filetime (path-date (cdr backing)))))))
+         (file-time (and backing (eq (car backing) :file) (w-date-filetime (path-date (cdr backing))))))
     (w-put-statstg statstg (and (/= flag 1) (w-storage/name storage)) 1 0 (logandc2 (w-storage/mode storage) #x1000)
                    (w-storage-node/clsid node) (w-storage-node/state-bits node)
                    (or file-time (w-storage-node/mtime node)) (or file-time (w-storage-node/ctime node)))

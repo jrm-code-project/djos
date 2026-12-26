@@ -765,7 +765,7 @@ SOCKET_ERROR."
         ((every #'digit-char-p text) (let ((n (parse-integer text))) (and (< n 65536) n)))
         (t (cdr (assoc text +w-services+ :test #'string-equal)))))
 
-(defun w-machine-name () "This machine's name." (or (ignore-errors (machine-instance)) "djos"))
+(defun w-machine-name () "This machine's name." (machine-instance))
 
 (defun w-host-addresses (name family)
   "The addresses of the host NAME of FAMILY (0: IPv4, or else IPv6)."

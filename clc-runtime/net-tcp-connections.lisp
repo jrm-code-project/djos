@@ -261,7 +261,7 @@ seconds.  CLOSE sends what is buffered and closes the connection; with :ABORT it
                                      (progn (net-poll (tcb/interface (tcp-stream/connection s)))
                                             (plusp (tcb/buffered (tcp-stream/connection s))))))
           (stream/close-fn s) (lambda ()
-                                (unwind-protect (ignore-errors (tcps-send s))
+                                (unwind-protect (reporting-errors "sending a closing stream's last bytes" (tcps-send s))
                                   (tcp-close (tcp-stream/connection s))))
           (stream/abort-fn s) (lambda ()
                                 (setf (tcp-stream/output-fill s) 0)
