@@ -50,11 +50,13 @@
   (format t "~&VIEWS-TREE ~S~%" (win32-common-state (first (control 82))))
   ;; the balloon tip: after its initial delay, a title and several lines
   (win32-mouse (first (middle (control 90))) (second (middle (control 90))))
-  (settle) (sleep 0.7) (settle)
-  (let ((shape (some (lambda (c) (and (eq (third c) :tooltip) (win32-tooltip-shape (first c)))) (win32-controls (first *main*)))))
+  (settle)
+  (let ((shape (wait-until (lambda ()
+                             (some (lambda (c) (and (eq (third c) :tooltip) (win32-tooltip-shape (first c))))
+                                   (win32-controls (first *main*)))))))
     (format t "~&VIEWS-TIP ~S ~S ~S~%" (and shape (> (length (first shape)) 1)) (second shape) (third shape))))
 (win32-key 27)                          ; IDCANCEL to the main window, which goes
 (djos-system::process-wait *program*)
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&VIEWS-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

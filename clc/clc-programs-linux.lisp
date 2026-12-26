@@ -151,8 +151,8 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                                                                                    :output s :error-output s)
                                                (setq status (or code (list :signal signal)))))))
                                 (format t "~&BB ~S ~S ~S~%" (cons program arguments) status text))))
-                          ;; orphans are released by threads of their own: a moment for them
-                          (sleep 1/2)
+                          ;; orphans are released by threads of their own
+                          (wait-until (lambda () (= *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))))
                           (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (djos-system::unmount))
                         :timeout timeout :memory memory
@@ -396,11 +396,8 @@ host, which answers each line reversed: the close sends nothing and signals noth
           (unwind-protect
                (let ((root (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"))))
                  (dolist (port ports)
-                   (push (uiop:launch-program (list openssl "s_server" "-accept" (princ-to-string port) "-rev" "-quiet"
-                                                    "-cert" "leaf-rsa.pem" "-key" "leaf-rsa.key")
-                                              :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
-                         servers))
-                 (sleep 1)
+                   (push (launch-tls-server openssl directory port "rsa" "-rev") servers))
+                 (wait-for-tls-servers directory ports)
                  (let ((output
                          (run-in-root
                           (list* (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar root))

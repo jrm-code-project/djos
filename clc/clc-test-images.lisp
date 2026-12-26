@@ -162,8 +162,7 @@ again, and that image boots too."
              (has first "FIRST-CLOSURE 1")
              (has first "FIRST-LATER (:LATER 4)")
              (has first "DJOS: saved image /djos/test.core")
-             (sleep 1)
-             (let ((image (disk-file "test.core")))
+             (let ((image (wait-until (lambda () (ignore-errors (disk-file "test.core"))))))
                (is (and image (> (length image) 100000)) "no image on the disk")
                (when image
                  (multiple-value-bind (second second-seconds) (boot-image image "DJOS: saved image")
@@ -176,8 +175,7 @@ again, and that image boots too."
                    (has second "DJOS: saved image /djos/second.core")
                    (format t "~&;; image: ~D bytes; genesis boot to the save ~,1F s, image boot to the second save ~,1F s~%"
                            (length image) first-seconds second-seconds)
-                   (sleep 1)
-                   (let ((again (disk-file "second.core")))
+                   (let ((again (wait-until (lambda () (ignore-errors (disk-file "second.core"))))))
                      (is (and again (> (length again) 100000)) "no second image on the disk")
                      (when again
                        (let ((third (boot-image again "DJOS: compiled code returned")))

@@ -17,5 +17,5 @@
     (when octets
       (format t "~&MVAR ~A~{ ~D~}~%" name
               (mapcar #'djos-system::tt-face/x-height (djos-system::w-read-font-file key octets))))))
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&FONTS-END ~D ~D~%" (length (win32-windows)) (- (djos-system::pool-frames-used) *frames-before*))

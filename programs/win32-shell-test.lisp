@@ -106,6 +106,6 @@
       ;; the close box
       (win32-click (- x2 10) (+ (djos-system::w-window/y window) djos-system::+w-border+ 8)))))
 (djos-system::process-wait *program*)
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&SHELL-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

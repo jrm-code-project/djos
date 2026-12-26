@@ -197,10 +197,13 @@ several units, each of a part of FORMS in order, when it has more relocations th
 (/boot/NAME.fasl, in load order), EXTRA-FILES (a list of (name . contents)) and last, when
 UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl, or several, numbered, when one cannot
 hold them all: UNIT-FORMS-OBJECTS).  QEMU-ARGUMENTS are added
-to QEMU's command line; POLL, a function, is called a few times a second while the guest runs.
+to QEMU's command line; POLL, a function, is called a few times a second while the guest runs.  UNIT-FORMS may call
+WAIT-UNTIL.
 Returns the serial output."
   (multiple-value-bind (genesis modules) (split-runtime)
-    (let* ((units (and unit-forms (unit-forms-objects unit-forms unit-name)))
+    (let* ((units (and unit-forms
+                       (unit-forms-objects (if (mentions? 'wait-until unit-forms) (cons *wait-until-form* unit-forms) unit-forms)
+                                           unit-name)))
            (initrd (initrd-bytes
                     (append (mapcar (lambda (module)
                                       (destructuring-bind (name . bytes) module
@@ -216,6 +219,27 @@ Returns the serial output."
       (boot-bundle (member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *wait-until-form*
+    '(defun wait-until (test &optional (seconds 10))
+      "Wait until TEST, a function of no arguments, returns true, SECONDS at most, and say so if it does not; its last value."
+      (let ((end (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+        (let next ()
+          (let ((value (funcall test)))
+            (cond (value)
+                  ((> (get-internal-real-time) end) (format t "~&;; waited ~D s in vain~%" seconds) nil)
+                  (t (sleep 1/100) (next)))))))
+    "WAIT-UNTIL's definition, for the host, for the units of BOOT-SPLIT that call it and for WIN32-SCRIPT's scripts."))
+
+(macrolet ((define-wait-until () *wait-until-form*))
+  (define-wait-until))
+
+(defun mentions? (symbol form)
+  "Whether SYMBOL is somewhere in FORM."
+  (if (consp form)
+      (or (mentions? symbol (car form)) (mentions? symbol (cdr form)))
+      (eq symbol form)))
 
 (defun read-octets-file (pathname)
   "The contents of the file PATHNAME, a fresh vector of (UNSIGNED-BYTE 8)."

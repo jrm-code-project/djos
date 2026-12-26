@@ -59,7 +59,7 @@
     (move (list (+ (first bin) 40) (second bin)) :up))
   ;; the Help button's tip, after its initial delay, and its link
   (move (middle (control 91)))
-  (sleep 0.7) (settle)
+  (wait-until #'win32-tooltip) (settle)
   (let ((tip (win32-tooltip)))
     (format t "~&EXPLORER-TIP ~S~%" (first tip))
     (when tip
@@ -80,6 +80,6 @@
       (declare (ignore x1 y1 y2))
       (win32-click (- x2 10) (+ (djos-system::w-window/y window) djos-system::+w-border+ 8)))))
 (djos-system::process-wait *program*)
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&EXPLORER-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

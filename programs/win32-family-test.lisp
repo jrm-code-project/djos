@@ -54,6 +54,6 @@
 (win32-key 27)                          ; IDCANCEL to the main window, which goes
 (djos-system::process-wait *program*)
 (format t "~&FAMILY-EXIT ~S~%" (djos-system::process/exit-code *program*))
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&FAMILY-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

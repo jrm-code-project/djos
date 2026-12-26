@@ -68,5 +68,5 @@
           (djos-system::w-clipboard-get-text)))
 (win32-key 81 :process *target*)
 (djos-system::process-wait *target*)
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&CLIP-END ~D ~D~%" (length (win32-windows)) (- (djos-system::pool-frames-used) *frames-before*))

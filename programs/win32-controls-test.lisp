@@ -33,6 +33,6 @@
 (win32-key 13)                          ; the default button, Go
 (djos-system::process-wait *program*)
 (format t "~&CONTROLS-EXIT ~S~%" (djos-system::process/exit-code *program*))
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&CONTROLS-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

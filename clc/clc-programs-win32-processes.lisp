@@ -182,10 +182,13 @@ exit codes 0 for a match and 1 for none.  1 GiB, since LOAD-WARM-MODULES keeps t
 ;;; ---- threads, exceptions and sockets (D151): the programs of clc-tests/win32/, whose build.bat makes them
 
 (defun win32-script (path name)
-  "The initrd file PATH that is the script programs/NAME.lisp after what the scripts share, win32-prelude.lisp."
+  "The initrd file PATH that is the script programs/NAME.lisp after what the scripts share, WAIT-UNTIL and
+win32-prelude.lisp."
   (flet ((text (name) (uiop:read-file-string
                        (asdf:system-relative-pathname "djos-clc" (format nil "programs/~A.lisp" name)))))
-    (cons path (concatenate 'string (text "win32-prelude") (string #\Newline) (text name)))))
+    (cons path (concatenate 'string
+                            (let ((*package* (find-package "DJOS-CLC-TEST"))) (format nil "~S~%" *wait-until-form*))
+                            (text "win32-prelude") (string #\Newline) (text name)))))
 
 (defun win32-fixture-files (names &optional library?)
   "The programs NAMES of clc-tests/win32/ in /w/, for BOOT-SPLIT's :EXTRA-FILES; with LIBRARY? Microsoft's C++ library's
@@ -225,7 +228,8 @@ Then a program that ends, and is interrupted, while its other threads run, wait,
                                         (djos-system::process-kill p 2)
                                         (djos-system::process-wait p)
                                         (format t "~&KILLED ~S ~S~%" (djos-system::process-status p) (djos-system::process/signal p)))
-                                      (sleep 1/2)
+                                      (wait-until (lambda () (and (zerop (djos-system::pool-frames-used)) (null djos-system::*w-ports*)
+                                                                  (= 1 (length (djos-system::list-all-threads))))))
                                       (format t "~&LEFT ~D ~S ~D~%" (djos-system::pool-frames-used) djos-system::*w-ports*
                                               (length (djos-system::list-all-threads)))))
                             :extra-files (list* (cons "/w/rg.exe" (ripgrep-octets))
@@ -332,6 +336,23 @@ semaphores shared with a child process.  Each check prints ok, as on Windows."
   (or (find-if #'probe-file '("C:/Program Files/Git/mingw64/bin/openssl.exe" "C:/Program Files/Git/usr/bin/openssl.exe"))
       (ignore-errors (string-trim '(#\Return #\Newline) (uiop:run-program '("where" "openssl") :output :string)))))
 
+(defun tls-server-log (directory port)
+  "The file in DIRECTORY that the TLS server at PORT writes to."
+  (merge-pathnames (format nil "server-~D.txt" port) directory))
+
+(defun launch-tls-server (openssl directory port kind &rest options)
+  "OPENSSL's s_server on the host at PORT, with the certificate leaf-KIND.pem of DIRECTORY (MAKE-TEST-PKI) and OPTIONS."
+  (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port)
+                              "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
+                       :directory (uiop:native-namestring directory) :output (tls-server-log directory port)
+                       :error-output nil :input :stream))
+
+(defun wait-for-tls-servers (directory ports)
+  "Wait until each of LAUNCH-TLS-SERVER's at PORTS has said that it accepts connections."
+  (dolist (port ports)
+    (is (wait-until (lambda () (search "ACCEPT" (or (ignore-errors (read-file-string (tls-server-log directory port))) ""))) 30)
+        "the TLS server at port ~D did not start" port)))
+
 (defun w-after-warm-load (forms run-forms)
   "RUN-FORMS, GUEST-RUN-FORMS' result, with FORMS after its warm load, where the initrd's files are installed."
   (destructuring-bind (in-package warm-load &rest rest) run-forms
@@ -371,12 +392,9 @@ CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
                (progn
                  (mapc (lambda (port server)
                          (destructuring-bind (kind . options) server
-                           (push (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port) "-www"
-                                                             "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
-                                                      :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
-                                 servers)))
+                           (push (apply #'launch-tls-server openssl directory port kind "-www" options) servers)))
                        ports '(("rsa") ("ec" "-tls1_2")))
-                 (sleep 1)
+                 (wait-for-tls-servers directory ports)
                  (let* ((curl (probe-file "C:/Windows/System32/curl.exe"))
                         (output (boot-split
                                  ;; after GUEST-RUN-FORMS' first two, which install the initrd's files

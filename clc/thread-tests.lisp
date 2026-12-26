@@ -13,7 +13,7 @@ self-delivery until the outer unlock, before the next user expression."
                    (worker (djos-system::make-thread (lambda () (loop (sleep 1))))))
                (sleep 0.05)
                (djos-system::interrupt-thread worker (lambda () (setf flag t)))
-               (sleep 0.1)
+               (wait-until (lambda () flag))
                (format t "~&SLEEP-FLAG ~S~%" flag)
                (djos-system::destroy-thread worker)
                (djos-system::join-thread worker))

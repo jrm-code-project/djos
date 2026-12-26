@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Tests wait for what they need instead of for a fixed time (2026-12-26): `wait-until` (clc-test.lisp) calls a test until it is
+  true, 10 s at most by default, and says `;; waited N s in vain` when it gives up.  The host has it, `boot-split` puts it in
+  units that call it, and `win32-script` before its scripts.  40 of 135 sleeps are gone: threads that must have started or been
+  interrupted, page frames and windows that ended programs give back (`wait-for-cleanup`), tips, whole screendumps
+  (`wait-for-screendump`), and OpenSSL's servers, which one function launches and whose `ACCEPT` is waited for
+  (`launch-tls-server`, `wait-for-tls-servers`).  The sleeps left poll, test time itself, show that something does not happen,
+  or give the host time the guest cannot see.  36 tests (729 checks) pass with no wait in vain.
 - Host tests keep rules about the runtime's sources (clc/clc-source-rules.lisp, 2026-12-26; CLAUDE.md, "Rules for new
   code"): no two functions with the same body, no unused function, macro or variable, one docstring for each definition, no
   new `ignore-errors` without raising `*most-ignored-errors*`, and constants for the styles of controls and the results of

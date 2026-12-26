@@ -16,8 +16,10 @@
   "The screen point of X, Y in the main window's client area."
   (list (+ (first *origin*) x) (+ (second *origin*) y)))
 
-;; a tip shows after its initial delay (500 ms, D160)
-(defun hover (point) (win32-mouse (first point) (second point)) (settle) (sleep 0.7) (settle))
+(defun hover (point)
+  "Move the pointer to POINT and wait for a tip, which shows after its initial delay (500 ms, D160)."
+  (win32-mouse (first point) (second point)) (settle) (wait-until #'win32-tooltip) (settle))
+
 (defun focus-id ()
   "The ID of the control with the program's focus, or NIL."
   (let ((c (djos-system::w-control-of (djos-system::w-focus-handle (djos-system::w-window/gui (djos-system::lookup-w-window (first *main*)))))))
@@ -44,7 +46,8 @@
 (click (middle (control 61)))
 (hover (middle (control 63)))
 (format t "~&COMMON-TIP ~S~%" (first (win32-tooltip)))
-(hover (main-point 450 360))
+(destructuring-bind (x y) (main-point 450 360) (win32-mouse x y))
+(settle) (sleep 0.7) (settle)           ; longer than a tip's delay, and still none
 (format t "~&COMMON-TIP ~S~%" (win32-tooltip))
 ;; the tree view: Fruits' button, Pear, Left twice, a double click on Veg
 (let* ((tree (first (control 63))) (fruits (win32-common-row tree 0)))
@@ -80,6 +83,6 @@
 (win32-key 27)                          ; IDCANCEL to the main window, which goes
 (djos-system::process-wait *program*)
 (format t "~&COMMON-EXIT ~S~%" (djos-system::process/exit-code *program*))
-(sleep 1/2)
+(wait-for-cleanup *frames-before*)
 (format t "~&COMMON-END ~D ~D ~D ~D~%" (length (win32-windows)) (hash-table-count djos-system::*w-dialogs*)
         (hash-table-count djos-system::*w-controls*) (- (djos-system::pool-frames-used) *frames-before*))

@@ -98,8 +98,9 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                      ;; once would interleave on the serial line
                      (let* ((loop-thread (djos-system::%user-thread-create space #x400000 #x800000 0))
                             (pf (djos-system::%user-thread-create space #x400800 #x800000 0))
-                            (gp (progn (sleep 1/10) (djos-system::%user-thread-create space #x400900 #x800000 0))))
-                       (sleep 1/5)
+                            (gp (progn (wait-until (lambda () (= 5 (djos-system::%mem-ref32 (+ pf #xEC)))))
+                                       (djos-system::%user-thread-create space #x400900 #x800000 0))))
+                       (wait-until (lambda () (and (= 5 (djos-system::%mem-ref32 (+ gp #xEC))) (plusp (djos-system::%mem-ref32 data)))))
                        (format t "~&RING3-FAULTS ~D ~D~%"
                                (djos-system::%mem-ref32 (+ pf #xEC)) (djos-system::%mem-ref32 (+ gp #xEC)))
                        (let ((start (djos-system::%mem-ref32 data))
@@ -114,13 +115,13 @@ ring-3 threads end those threads only, and so does the loop's own HLT when told 
                                                 (dotimes (j 20000) (push (vector j j) l))
                                                 (length l))))))
                                        '(1 2)))
-                         (sleep 1/5)
+                         (wait-until (lambda () (> (djos-system::%mem-ref32 data) start)))
                          (format t "~&RING3-COUNTED ~S~%RING3-GCS ~D~%"
                                  (> (djos-system::%mem-ref32 data) start)
                                  (- (djos-system::gc-count) gc0))
                          (format t "~&RING3-STARTED ~S~%" (plusp start)))
                        (djos-system::%mem-set32 (+ data 8) 1)
-                       (sleep 1/5)
+                       (wait-until (lambda () (= 5 (djos-system::%mem-ref32 (+ loop-thread #xEC)))))
                        (format t "~&RING3-BAD ~D~%RING3-LOOP-STATE ~D~%"
                                (djos-system::%mem-ref32 (+ data 16))
                                (djos-system::%mem-ref32 (+ loop-thread #xEC))))))

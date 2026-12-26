@@ -212,12 +212,9 @@ name, an untrusted root and a TLS 1.2-only client with a TLS 1.3 server."
                  (mapc (lambda (case port)
                          (destructuring-bind (kind options &rest expected) case
                            (declare (ignore expected))
-                           (push (uiop:launch-program (list* openssl "s_server" "-accept" (princ-to-string port) "-www"
-                                                             "-cert" (format nil "leaf-~A.pem" kind) "-key" (format nil "leaf-~A.key" kind) options)
-                                                      :directory (uiop:native-namestring directory) :output nil :error-output nil :input :stream)
-                                 servers)))
+                           (push (apply #'launch-tls-server openssl directory port kind "-www" options) servers)))
                        cases ports)
-                 (sleep 1)
+                 (wait-for-tls-servers directory ports)
                  (mapc (lambda (case port)
                          (destructuring-bind (version suite group) (cddr case)
                            (multiple-value-bind (answer tls) (tls-fetch port "localhost" roots)

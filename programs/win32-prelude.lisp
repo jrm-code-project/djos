@@ -12,6 +12,12 @@
   (dolist (program (or programs (list *program*)))
     (unless (win32-wait-idle program :timeout 60) (format t "~&SCRIPT-TIMEOUT~%"))))
 
+(defun wait-for-cleanup (frames)
+  "Wait until what ended programs leave behind is gone: their windows, dialogs and controls, and page frames over FRAMES."
+  (wait-until (lambda ()
+                (and (null (win32-windows)) (zerop (hash-table-count djos-system::*w-dialogs*))
+                     (zerop (hash-table-count djos-system::*w-controls*)) (= frames (djos-system::pool-frames-used))))))
+
 ;;; ---- the main window's controls
 
 (defun control (id)

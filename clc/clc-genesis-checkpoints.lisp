@@ -120,8 +120,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
            (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large
                     :machine "q35,max-ram-below-4g=1536M" :high t)
            (session 45967 '("(quit)") "DJOS listener:" :machine "q35,max-ram-below-4g=1536M"))
-      #+win32 (sleep 0.4) ; Windows can hold the VHDX briefly after QEMU exits.
-      (delete-file file))))
+      (delete-file-patiently file))))
 
 (defun peer-listener (port)
   "A host TCP socket listening on 127.0.0.1:PORT, whose backlog completes a guest's connections to 10.0.2.2."
@@ -173,8 +172,7 @@ fails at once and closes, and a new one opens."
              (dolist (line '("RESUMED" "SAME ID T" "HOLDER NIL" "MUTEX T" "is lost." "CLOSE T" "NEW ESTABLISHED"))
                (is (search (format nil "~A~%" line) log) "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
       (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-CLOSE" peer)
-      #+win32 (sleep 0.4)               ; Windows can hold the VHDX briefly after QEMU exits
-      (ignore-errors (delete-file file)))))
+      (delete-file-patiently file))))
 
 (test checkpoint-full-heap
   "A checkpoint of a heap between generation 3's trigger (2.5U a half) and the exhaustion limit (3U) is restored
@@ -220,5 +218,4 @@ leaves the previous one in place (D207)."
                              "(cl-user::quit)"))
                   "RESUMED" "INTACT T 11" "CHURNED 11 0" "EXHAUSTED" "The heap is too full for a checkpoint:")
            (check (session 45985 '("(format t \"~&STILL ~D~%\" (quarters))" "(cl-user::quit)")) "RESUMED" "STILL 11"))
-      #+win32 (sleep 0.4)               ; Windows can hold the VHDX briefly after QEMU exits
-      (ignore-errors (delete-file file)))))
+      (delete-file-patiently file))))

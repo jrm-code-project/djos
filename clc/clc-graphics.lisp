@@ -33,7 +33,7 @@
         ;; a thread flushes at 60 Hz
         (djos-system::start-canvas-flusher canvas)
         (djos-system::draw-string canvas 400 432 "flushed" :foreground (djos-system::rgb 255 255 255))
-        (sleep 1/2)
+        (wait-until (lambda () (null (djos-system::canvas/dirty canvas))))
         (format t "~&BACKGROUND ~S~%" (djos-system::canvas/dirty canvas))
         (djos-system::stop-canvas-flusher canvas)
         ;; the runlight (D83): U while this thread runs, I inside a request, and counts of
@@ -73,6 +73,11 @@
   "Guest program for GRAPHICS-BOCHS.  Exercise canvas updates, terminal
 scrolling and the runlight, then print DRAWN and hold the display steady
 while the host requests a QEMU screendump.")
+
+(defun wait-for-screendump (pathname)
+  "Wait until QEMU has written all of the screendump PATHNAME; true if it has."
+  (wait-until (lambda () (ignore-errors (multiple-value-bind (width height rgb) (ppm-pixels pathname)
+                                          (= (length rgb) (* 3 width height)))))))
 
 (defun ppm-pixels (pathname)
   "Return width, height and packed RGB octets as three values from PATHNAME.
@@ -151,8 +156,7 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
         (has "RUNLIGHT (T (T NIL T T))")
         (has "DRAWN")
         (has "DJOS: compiled code returned"))
-      (sleep 0.5)
-      (is (probe-file ppm) "no screendump")
+      (is (wait-for-screendump ppm) "no screendump")
       (when (probe-file ppm)
         (multiple-value-bind (width height rgb) (ppm-pixels ppm)
           (is (= 640 width))

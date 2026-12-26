@@ -449,8 +449,7 @@ saves its settings in the registry.  The screendump shows the title and the same
         (is (not (search "WINEMINE-ERROR" output)))
         (is (not (search "DJOS lacks" output)))
         ;; the screen
-        (sleep 0.5)
-        (is (probe-file ppm) "no screendump")
+        (is (wait-for-screendump ppm) "no screendump")
         (when (probe-file ppm)
           (multiple-value-bind (width height rgb) (ppm-pixels ppm)
             (is (= 640 width))
@@ -607,8 +606,7 @@ click on the close box ends the program.  The screendump shows the pointer."
         (has "WINDOWS-AFTER NIL")
         (is (not (search "WINEMINE-ERROR" output)))
         ;; the pointer on the screen: its black tip and the white inside of its third row
-        (sleep 0.5)
-        (is (probe-file ppm) "no screendump")
+        (is (wait-for-screendump ppm) "no screendump")
         (let ((at (search "POINTER " output)))
           (when (and at (probe-file ppm))
             (destructuring-bind (x y) (read-from-string (format nil "(~A)" (subseq output (+ at 8) (position #\Newline output :start at))))

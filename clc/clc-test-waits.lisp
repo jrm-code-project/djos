@@ -31,7 +31,7 @@ CPU meanwhile; device vectors are handed out from 49."
                    (let* ((stop (list nil)) (count (list 0))
                           (spinner (djos-system::make-thread
                                     (lambda () (do () ((car stop)) (incf (car count)))))))
-                     (sleep 1/5)
+                     (wait-until (lambda () (> (car count) 1000)))
                      (setf (car stop) t)
                      (djos-system::join-thread spinner)
                      (format t "~&SPUN ~A~%" (if (> (car count) 1000) "YES" "NO")))
