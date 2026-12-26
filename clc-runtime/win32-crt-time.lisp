@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Dates and times of the C runtime and KERNEL32 (D150; split from win32-crt.lisp).
+;;;; Dates and times of the C runtime and KERNEL32 (D150).
 
 (in-package "DJOS-SYSTEM")
 

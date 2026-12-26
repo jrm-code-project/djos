@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; ROOM (split from environment.lisp): the heap, code, and what the kernel allocates outside the heap.
+;;; ROOM: the heap, code, and what the kernel allocates outside the heap.
 
 (in-package "DJOS-SYSTEM")
 

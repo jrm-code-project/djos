@@ -363,7 +363,6 @@
 
 (defun cons-type-symbols (type)
   "Extract the symbol keys of a CONS type restricted by EQL or MEMBER on its car."
-  ;; the symbols of a (CONS (EQL s)) or (CONS (MEMBER s ...)) type, else NIL
   (and (consp type) (eq (car type) 'cons) (consp (cdr type)) (null (cddr type))
        (let ((car-type (second type)))
          (and (consp car-type)

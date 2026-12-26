@@ -44,13 +44,11 @@
 
 (defun mag-length (m)
   "Count significant base-2^30 digits of M, ignoring leading zeros."
-  ;; digits without leading zeros
   (let ((n (%vector-length m)))
     (do () ((or (= n 0) (/= (svref m (- n 1)) 0)) n) (setq n (- n 1)))))
 
 (defun fixnum-mag (n)
   "Split the magnitude of fixnum N into three low-first digits, handling MOST-NEGATIVE-FIXNUM specially."
-  ;; magnitude of the fixnum N (|N| < 2^62: three digits)
   (let ((m (%make-vector 3)) (a (if (or (>= n 0) (eq n most-negative-fixnum)) n (- 0 n))))
     (if (< a 0)
         ;; most-negative-fixnum, whose negation is no fixnum (generic - would come back here):
@@ -134,7 +132,6 @@
 
 (defun mag-div-small (a d)
   "Divide magnitude A by a positive 30-bit digit D; return a quotient vector and a fixnum remainder."
-  ;; quotient magnitude and remainder of A / D, 0 < D < 2^30
   (let* ((n (mag-length a)) (q (%make-vector (max n 1))) (r 0))
     (do ((i (- n 1) (- i 1))) ((< i 0) (values q r))
       (let ((cur (+ (%fx-ash r 30) (svref a i))))
@@ -303,7 +300,6 @@
 
 (defun contagion (a b)
   "Validate A and B and select their common arithmetic domain: :INTEGER, :RATIONAL, :FLOAT or :COMPLEX."
-  ;; :integer :rational :float :complex
   (flet ((kind (x) (cond ((integerp x) 0) ((ratio? x) 1) ((floatp x) 2) ((complexp x) 3) (t (number-type-error x)))))
     (let ((k (max (kind a) (kind b))))
       (case k (0 :integer) (1 :rational) (2 :float) (t :complex)))))

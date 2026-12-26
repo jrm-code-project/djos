@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Mounting (DECISIONS.md D50; split from fat.lisp): MOUNT, UNMOUNT and MOUNT-DISKS for FAT32 volumes, and for LFS and
+;;; Mounting (DECISIONS.md D50): MOUNT, UNMOUNT and MOUNT-DISKS for FAT32 volumes, and for LFS and
 ;;; NTFS ones, which they hand to lfs-mount.lisp and ntfs-mount.lisp; DELETE-DIRECTORY and DISKS.
 
 (in-package "DJOS-SYSTEM")

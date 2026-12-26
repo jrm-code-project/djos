@@ -71,7 +71,6 @@ half holds already, what the image adds to it and the unit U; a half may hold 3.
 
 (defun %genesis-bytes= (address string)
   "Test whether the bytes at ADDRESS match STRING exactly over the length of STRING."
-  ;; true when the bytes at ADDRESS are the characters of STRING
   (let ((n (%string-length string)) (i 0) (same t))
     (tagbody
      next
@@ -249,7 +248,6 @@ half holds already, what the image adds to it and the unit U; a half may hold 3.
 
 (defun genesis-load-module (data length scratch)
   "Link and run the LFB1 members in the LENGTH bytes starting at DATA, in file order."
-  ;; links and runs each member of the native FASL (LFB1 frames) at DATA
   (let ((p data) (end (%fx+ data length)) (index 0))
     (tagbody
      member

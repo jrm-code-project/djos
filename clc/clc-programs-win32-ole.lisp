@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 storages, property sets and the clipboard on the target (split from clc-programs-win32.lisp).
+;;; Win32 storages, property sets and the clipboard on the target.
 
 (in-package "DJOS-CLC-TEST")
 

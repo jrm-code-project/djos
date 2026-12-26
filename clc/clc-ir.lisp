@@ -126,7 +126,6 @@ and eventual machine label."
 (defstruct (ltv-cell (:conc-name ltv-cell/) (:predicate ltv-cell?) (:copier nil))
   "Shared identity of a LOAD-TIME-VALUE initializer and its uses. The unit assigns its
 constant-vector index before code generation."
-  ;; the constant slot of a LOAD-TIME-VALUE, assigned by the unit before code generation
   (index nil))
 
 ;;; ------------------------------------------------------------------------------------------

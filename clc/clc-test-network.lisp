@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The network on the target (D44; split from clc-test.lisp): virtio-net, UDP, DHCP, DNS, and TCP's client side and timers.
+;;; The network on the target (D44): virtio-net, UDP, DHCP, DNS, and TCP's client side and timers.
 
 (in-package "DJOS-CLC-TEST")
 

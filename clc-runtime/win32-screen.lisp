@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The screen of Win32 programs (D123; split from win32-gui.lisp, which has the state): the canvas and its
+;;;; The screen of Win32 programs (D123; win32-gui.lisp has the state): the canvas and its
 ;;;; desktop, the mouse's hook, windows' rectangles and the pieces of them that show, frames, top-level windows'
 ;;;; surfaces, composing the screen of these, and the windows' order.
 

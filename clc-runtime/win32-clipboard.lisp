@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The clipboard of Win32 programs (D163, D164, D165; split from win32-images.lisp): user32's, one for every
+;;;; The clipboard of Win32 programs (D163, D164, D165): user32's, one for every
 ;;;; program (*W-CLIPBOARD*), bytes kept in Lisp and an HGLOBAL made for each reader, text formats made from each
 ;;;; other, registered formats and atoms, delayed rendering and clipboard viewers; and OLE's clipboard over it.
 

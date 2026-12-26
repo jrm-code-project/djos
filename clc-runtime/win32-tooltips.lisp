@@ -1,6 +1,6 @@
 ;;; -*- mode: lisp; -*-
-;;;; comctl32's tooltips (tooltips_class32) and SysLink controls for Win32 programs (D159, D161; split from
-;;;; win32-common.lisp, which has their state, W-TIPS, W-TOOL and W-LINK).  A tooltip is a popup of its owner
+;;;; comctl32's tooltips (tooltips_class32) and SysLink controls for Win32 programs (D159, D161;
+;;;; win32-common.lisp has their state, W-TIPS, W-TOOL and W-LINK).  A tooltip is a popup of its owner
 ;;;; window: tools are rectangles or controls and windows (TTF_IDISHWND), their text given or asked for
 ;;;; (TTN_GETDISPINFO); mouse moves in the owner and its child windows reach it as messages posted to it
 ;;;; (W-TOOLTIPS-SEE), and it draws its tip over the screen until the mouse leaves the tool or is pressed.  D160

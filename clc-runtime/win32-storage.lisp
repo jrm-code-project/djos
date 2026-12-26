@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Structured storage and media for Win32 programs (D165; split from win32-images.lisp): IStorage, IEnumSTATSTG and
+;;;; Structured storage and media for Win32 programs (D165): IStorage, IEnumSTATSTG and
 ;;;; ILockBytes in memory (W-STORAGE over W-STORAGE-NODEs), and media as values: what a STGMEDIUM holds, taken from
 ;;;; one program (W-MEDIUM-TAKE) and made again in another (W-FILL-MEDIUM), and ReleaseStgMedium.
 

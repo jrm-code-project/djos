@@ -289,7 +289,6 @@ into COMMON-LISP-USER that serve the target."
 (defun read-file-string (pathname)
   "Read PATHNAME as UTF-8, returning an empty string before QEMU creates the serial log.
 Replace invalid or incomplete sequences with question marks so polling can race with writes."
-  ;; the console writes UTF-8; a sequence cut off by a read while QEMU writes becomes #\?
   (with-open-file (stream pathname :if-does-not-exist nil :external-format '(:utf-8 :replacement #\?))
     (if stream
         (let ((s (make-string (file-length stream))))

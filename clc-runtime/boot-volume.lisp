@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; What a listener disk keeps beside its initrd (split from fat.lisp): the runtime's later modules (D98) and the
+;;; What a listener disk keeps beside its initrd: the runtime's later modules (D98) and the
 ;;; console's font (D188), read from the boot volume.
 
 (in-package "DJOS-SYSTEM")

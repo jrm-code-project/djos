@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Images saved to and booted from disks (split from clc-genesis.lisp), with M8's exit: save, reboot, restore elsewhere,
+;;; Images saved to and booted from disks, with M8's exit: save, reboot, restore elsewhere,
 ;;; run the corpora.
 
 (in-package "DJOS-CLC-TEST")

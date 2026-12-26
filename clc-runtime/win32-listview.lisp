@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; comctl32's list views (SysListView32) for Win32 programs (D159; split from win32-common.lisp, which has their
+;;;; comctl32's list views (SysListView32) for Win32 programs (D159; win32-common.lisp has their
 ;;;; state, W-LISTVIEW, and what all the common controls share): report view's columns, header and grid lines; the
 ;;;; icon, small-icon, list and tile views, item images, state images and checkboxes (D160); virtual lists
 ;;;; (LVS_OWNERDATA); groups (D161, D162, D163), work areas and drag images.

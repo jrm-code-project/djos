@@ -302,7 +302,6 @@ out of the wait takes nothing: a packet it had been given goes to another worker
 
 (defun start-io-thread (port)
   "Start and record PORT's request thread.  The caller holds the I/O lock."
-  ;; under the I/O lock
   (setf (completion-port/io-thread port)
         (make-thread (lambda () (io-thread-loop port))
                      :name (format nil "I/O for ~A" (or (completion-port/name port) "a completion port")))))
@@ -335,7 +334,6 @@ out of the wait takes nothing: a packet it had been given goes to another worker
 
 (defun io-request (port request)
   "Queue REQUEST on PORT and wake its I/O thread, creating the thread and wake word as needed."
-  ;; appends REQUEST to the I/O thread's requests, making the thread first if needed
   (check-io-thread port)
   (call-with-masked-mutex (completion-port/io-lock port)
     (lambda ()

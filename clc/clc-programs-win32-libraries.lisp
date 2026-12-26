@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Windows DLLs on the target (D153; split from clc-programs-win32.lisp): called through CFFI, with forwarded exports,
+;;; Windows DLLs on the target (D153): called through CFFI, with forwarded exports,
 ;;; and with windows.
 
 (in-package "DJOS-CLC-TEST")

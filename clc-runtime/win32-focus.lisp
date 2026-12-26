@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Which thread and program Win32 input goes to (split from win32-gui.lisp): AttachThreadInput's attachments, the
+;;;; Which thread and program Win32 input goes to: AttachThreadInput's attachments, the
 ;;;; foreground, the program that has the keyboard (D198), and taking away the windows of ended programs and threads.
 
 (in-package "DJOS-SYSTEM")

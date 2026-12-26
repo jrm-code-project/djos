@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Threads on the target (split from clc-test.lisp): futures, interrupts, several CPUs, hash tables shared by threads,
+;;; Threads on the target: futures, interrupts, several CPUs, hash tables shared by threads,
 ;;; and the kernel lock under contention.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; TCP for its users (D44, D102; split from net.lisp), over net-tcp.lisp: TCP-CONNECT, TCP-WRITE, TCP-READ, TCP-CLOSE,
+;;; TCP for its users (D44, D102), over net-tcp.lisp: TCP-CONNECT, TCP-WRITE, TCP-READ, TCP-CLOSE,
 ;;; TCP-LISTEN and TCP-ACCEPT, what becomes of connections in a saved image, and binary streams over connections.
 
 (in-package "DJOS-SYSTEM")

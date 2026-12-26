@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The virtio 1.x PCI transport (split from net.lisp) of virtio-net.lisp and block.lisp: the structures a
+;;; The virtio 1.x PCI transport of virtio-net.lisp and block.lisp: the structures a
 ;;; device's vendor capabilities point at, and split virtqueues.
 
 (in-package "DJOS-SYSTEM")

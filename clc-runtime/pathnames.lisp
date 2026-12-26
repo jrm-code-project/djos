@@ -92,7 +92,6 @@ version, so for one no version and :NEWEST are the same: its namestring cannot t
 
 (defun logical-host-prefix (string)
   "Return the uppercase host before a colon if it has registered translations."
-  ;; the logical host named before a colon, if it is defined
   (let ((colon (position #\: string)))
     (and colon
          (let ((host (string-upcase (subseq string 0 colon))))

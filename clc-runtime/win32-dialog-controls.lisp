@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; What a dialog's edit fields, list and combo boxes and ranges do (D155; split from win32-dialogs.lisp): an edit
+;;;; What a dialog's edit fields, list and combo boxes and ranges do (D155): an edit
 ;;;; field's typing, selection, copying and pasting (D163); list items inserted, found, sorted and selected, a combo
 ;;;; box's list dropped and closed; trackbar positions and up-down controls with their buddies.  The messages that
 ;;;; ask for these are in win32-dialog-items.lisp.

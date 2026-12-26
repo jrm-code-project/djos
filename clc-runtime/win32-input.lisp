@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Input to Win32 programs (split from win32-gui.lisp): mouse and key events for their queues (WIN32-MOUSE,
+;;;; Input to Win32 programs: mouse and key events for their queues (WIN32-MOUSE,
 ;;;; WIN32-CLICK, WIN32-KEY), the keyboards' hook (D198), and WIN32-WINDOWS, WIN32-CHILD-WINDOWS and WIN32-WAIT-IDLE.
 
 (in-package "DJOS-SYSTEM")

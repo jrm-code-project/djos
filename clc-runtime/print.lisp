@@ -567,7 +567,6 @@
 
 (defun print-function-object (f stream)
   "Delegate funcallable instances to PRINT-OBJECT and describe other functions by name if known."
-  ;; a funcallable instance (a generic function) is a standard object: PRINT-OBJECT prints it
   (when (and (funcallable-instance? f) (fboundp 'print-object))
     (return-from print-function-object (print-object f stream)))
   (let ((name (printed-function-name f)))
@@ -646,8 +645,6 @@
 
 (defun report-guarded (id thunk)
   "Run THUNK and report its result or an error message without aborting the test run."
-  ;; an error in the test form is reported as "ERROR message", as the host side does, and the run
-  ;; goes on
   (let ((result (handler-case (cons :ok (funcall thunk))
                   (error (e) (cons :error (handler-case (princ-to-string e)
                                             (error () "<unprintable condition>")))))))

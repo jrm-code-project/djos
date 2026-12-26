@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; FAT32's directories (DATA-DISK.md 6; split from fat.lisp): reading entries and long names, looking names up, and
+;;; FAT32's directories (DATA-DISK.md 6): reading entries and long names, looking names up, and
 ;;; adding and removing entries.
 
 (in-package "DJOS-SYSTEM")

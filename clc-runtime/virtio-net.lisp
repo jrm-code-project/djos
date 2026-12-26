@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The virtio-net driver (DECISIONS.md D44, DRIVERS.md 11; split from net.lisp), and the NIC, which is what every
+;;; The virtio-net driver (DECISIONS.md D44, DRIVERS.md 11), and the NIC, which is what every
 ;;; network driver (e1000.lisp, netvsc.lisp too) hands net.lisp.
 ;;;
 ;;; The driver is the modern (virtio 1.x) PCI transport only (virtio.lisp), VIRTIO_F_VERSION_1 required: the

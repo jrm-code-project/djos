@@ -1,6 +1,6 @@
 ;;; -*- mode: lisp; -*-
 ;;; The environment (CLHS 25), package and hash-table iteration support, bit arrays (CLHS 15.2),
-;;; and the remaining standard variables and constants.  Split from this file, in this order:
+;;; and the remaining standard variables and constants.  The files loaded next have the rest:
 ;;;   kernel-interface  the kernel lock, the kernel's state block, words of memory, interrupt counters
 ;;;   time              universal and internal time, SLEEP and TIME
 ;;;   address-spaces    ring 3's page tables, and copying to and from its memory

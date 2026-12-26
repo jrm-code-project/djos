@@ -74,7 +74,6 @@
 
 (defun string-from-list (list element-type)
   "Copy the characters of LIST into a simple string with base or full character storage."
-  ;; a simple string of ELEMENT-TYPE (BASE-CHAR or CHARACTER) holding the characters of LIST
   (let ((r (new-string (length list) (if (eq element-type 'base-char) 'base-char 'character))) (i 0))
     (dolist (c list r) (%set-schar r i c) (setq i (+ i 1)))))
 

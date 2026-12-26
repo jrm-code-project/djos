@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; PostScript outlines for Win32 programs' fonts (D161; split from win32-fonts.lisp): the CFF table and CFF2's
+;;;; PostScript outlines for Win32 programs' fonts (D161): the CFF table and CFF2's
 ;;;; (D163), their INDEXes and dictionaries, and Type 2 charstrings, giving cubic contours.
 
 (in-package "DJOS-SYSTEM")

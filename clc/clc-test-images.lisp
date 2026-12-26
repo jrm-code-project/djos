@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Saved images and the single-level store on the target (split from clc-test.lisp).
+;;; Saved images and the single-level store on the target.
 
 (in-package "DJOS-CLC-TEST")
 

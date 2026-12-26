@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Sessions with a listener disk (split from clc-genesis.lisp): LISTENER-SESSION types at it over COM1 or as keys, and
+;;; Sessions with a listener disk: LISTENER-SESSION types at it over COM1 or as keys, and
 ;;; the screen is read back from QEMU's dumps.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,7 +1,6 @@
 ;;; -*- mode: lisp; -*-
 ;;; Physical frame pool (D89, D90, D118). All changes, including the thread
 ;;; allocator's claims at the other end of a region, hold the kernel lock.
-;;; (Split from environment.lisp.)
 
 (in-package "DJOS-SYSTEM")
 

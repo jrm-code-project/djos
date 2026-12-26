@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; comctl32's tree views (SysTreeView32) for Win32 programs (D159; split from win32-common.lisp, which has their
+;;;; comctl32's tree views (SysTreeView32) for Win32 programs (D159; win32-common.lisp has their
 ;;;; state, W-TREE and W-TVITEM): items under items, expanded and collapsed by their buttons, double clicks and keys;
 ;;;; their parts, lines, checkboxes and callbacks (D160) and the drop highlight (D161).
 

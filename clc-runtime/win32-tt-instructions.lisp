@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; TrueType instructions for Win32 programs' fonts (D162; split from win32-fonts.lisp): the interpreter that runs
+;;;; TrueType instructions for Win32 programs' fonts (D162): the interpreter that runs
 ;;;; a font's fpgm and prep per size and a glyph's own program, the graphics state, zones, rounding, the moves and
 ;;;; IUP, with GDI's arithmetic where it differs (D165).
 

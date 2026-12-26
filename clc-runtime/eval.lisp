@@ -44,7 +44,6 @@ use the global definition.")
 
 (defun environment-macro (environment symbol)
   "Return the local macro expander, :SHADOWED for a function binding, or NIL if absent."
-  ;; a local macro's expander, :SHADOWED for a local function, NIL when not local
   (if (listp environment)
       (and *foreign-environment-macro* (funcall *foreign-environment-macro* environment symbol))
       (let ((entry (env-fun environment symbol)))
@@ -118,7 +117,6 @@ those assigned later must have."
 
 (defun body-parts (body &optional doc-allowed)
   "Return declarations and executable forms separately, skipping an allowed documentation string."
-  ;; (values declarations forms)
   (let ((decls '()))
     (do () (nil)
       (cond ((and (consp (first body)) (eq (car (first body)) 'declare)) (push (pop body) decls))
@@ -138,7 +136,6 @@ those assigned later must have."
 
 (defun free-special-env (env specials bound)
   "Mark declared specials not bound here as dynamic references in the body environment."
-  ;; references to names declared special (and not bound here) are dynamic in the body
   (let ((free (remove-if (lambda (n) (member n bound)) specials)))
     (if free (env-extend env :vars (mapcar (lambda (n) (cons n :special)) free)) env)))
 
@@ -408,7 +405,6 @@ check, SAFETY the quality declared for FORMS or NIL."
 
 (defun make-function (lambda-expression env name)
   "Close LAMBDA-EXPRESSION over ENV, using NAME for the implicit block when supplied."
-  ;; (lambda lambda-list . body) as a closure over ENV; NAME, when given, also names a block
   (let* ((lambda-list (second lambda-expression))
          (body (cddr lambda-expression)))
     (multiple-value-bind (decls forms) (body-parts body t)
@@ -423,7 +419,6 @@ check, SAFETY the quality declared for FORMS or NIL."
 (defun bind-variable (name value env specials checked k)
   "Call K with the extended environment while NAME is bound lexically or dynamically to VALUE, whose type CHECKED, the
 declarations of types to check, may tell."
-  ;; calls K with ENV extended by NAME, bound dynamically if special
   (if (special-binding? name specials)
       (progv (list name) (cdr (lexical-entry name value checked))
         (funcall k (env-extend env :vars (list (cons name :special)))))

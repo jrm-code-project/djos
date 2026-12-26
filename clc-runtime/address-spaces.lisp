@@ -2,7 +2,6 @@
 ;;; Ring-3 address spaces (D85, D93; D95 stage 2: once kernel exports).  Page-table entries are
 ;;; 64-bit words in frames of the pool, read and written through their identity addresses, under the
 ;;; kernel lock.  An entry is written in one store, so that no CPU's page walk sees half of it.
-;;; (Split from environment.lisp.)
 
 (in-package "DJOS-SYSTEM")
 

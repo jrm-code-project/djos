@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Overlapped operations on Win32 programs' sockets (D152; split from win32-async.lisp): sending and receiving,
+;;;; Overlapped operations on Win32 programs' sockets (D152): sending and receiving,
 ;;;; AcceptEx, ConnectEx and their kind, WSAIoctl, the AFD poll of tokio and libuv, and the network pump.
 
 (in-package "DJOS-SYSTEM")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The C runtime's streams (D150; split from win32-crt.lisp): characters and lines of FILEs, positions, opening,
+;;;; The C runtime's streams (D150): characters and lines of FILEs, positions, opening,
 ;;;; formatted input and output, and the console's keys.
 
 (in-package "DJOS-SYSTEM")

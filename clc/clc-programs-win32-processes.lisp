@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 console programs on the target (D150-D152; split from clc-programs-win32.lisp): subprograms, threads,
+;;; Win32 console programs on the target (D150-D152): subprograms, threads,
 ;;; exceptions, sockets, asynchronous I/O, Go programs and TLS; and the helpers that run them.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Servers on the target (split from clc-test.lisp): TCP's server side, HTTP, and the same over an e1000.
+;;; Servers on the target: TCP's server side, HTTP, and the same over an e1000.
 
 (in-package "DJOS-CLC-TEST")
 

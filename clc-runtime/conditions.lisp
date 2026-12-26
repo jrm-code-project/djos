@@ -357,7 +357,6 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
 
 (defun handle-runtime-error (code datum extra)
   "Dispatch a runtime error, halting with a primitive report on excessive recursion."
-  ;; an error while signalling errors: report it with primitives and stop
   (when (> *runtime-error-depth* 3)
     (bootstrap-write-string "Recursive runtime error ")
     (write-fixnum code)

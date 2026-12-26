@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Writing boot disks (D99; split from fat.lisp): FORMAT-BOOT-DISK and SAVE-IMAGE-DISK; and the import of the disk
+;;; Writing boot disks (D99): FORMAT-BOOT-DISK and SAVE-IMAGE-DISK; and the import of the disk
 ;;; functions' names into COMMON-LISP-USER.  A listener disk's initrd ends with this module (*INITRD-LAST-MODULE*).
 
 (in-package "DJOS-SYSTEM")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 window procedures and messages on the target (split from clc-programs-win32.lisp): callbacks, narrow and wide
+;;; Win32 window procedures and messages on the target: callbacks, narrow and wide
 ;;; text, and waiting for messages.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Memory on the target (split from clc-test.lisp): ROOM, object identity, memory regions, mapped files and page faults.
+;;; Memory on the target: ROOM, object identity, memory regions, mapped files and page faults.
 
 (in-package "DJOS-CLC-TEST")
 

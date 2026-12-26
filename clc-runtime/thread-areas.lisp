@@ -3,7 +3,6 @@
 ;;; a 2 MiB guard page (unmapped), the thread's control stack and its block, in that order, so the
 ;;; block's address is the stack's top.  Areas come from the boot heap above thread 0's stack, or
 ;;; from dead threads (the kernel's THREAD-EXIT puts them on :FREE-AREAS), under the kernel lock.
-;;; (Split from environment.lisp.)
 
 (in-package "DJOS-SYSTEM")
 

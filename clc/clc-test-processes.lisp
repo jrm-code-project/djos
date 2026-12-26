@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Processes on the target (D85, D90; split from clc-test.lisp): their memory and its end, the kernel's checks of their
+;;; Processes on the target (D85, D90): their memory and its end, the kernel's checks of their
 ;;; addresses, copy on write, threads and signals.
 
 (in-package "DJOS-CLC-TEST")

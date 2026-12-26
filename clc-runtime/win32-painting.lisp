@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; What is to be painted of Win32 windows (split from win32-gui.lisp): each window's region awaiting WM_PAINT,
+;;;; What is to be painted of Win32 windows: each window's region awaiting WM_PAINT,
 ;;;; and what showing, hiding, moving and sizing windows adds to it.
 
 (in-package "DJOS-SYSTEM")

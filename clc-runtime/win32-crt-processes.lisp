@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The C runtime's view of the process (D150; split from win32-crt.lisp): the environment, _spawn, system and _popen,
+;;;; The C runtime's view of the process (D150): the environment, _spawn, system and _popen,
 ;;;; start-up and exit, the variables of the data page, the locale, and aligned memory.
 
 (in-package "DJOS-SYSTEM")

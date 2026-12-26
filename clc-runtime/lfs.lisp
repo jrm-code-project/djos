@@ -540,7 +540,6 @@ live blocks; signals LFS-ERROR on damage."
 
 (defun lfs-file-entry (fs rest)
   "Resolve REST to a regular file entry in FS without reading its contents, or return NIL."
-  ;; the directory entry of the file REST, or NIL
   (let* ((parts (lfs-split rest))
          (nodes (and parts (lfs-walk fs (lfs-root-node fs) (butlast parts))))
          (e (and nodes (lfs-find (car (last nodes)) (car (last parts))))))

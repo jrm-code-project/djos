@@ -219,7 +219,6 @@ functions draw nothing (D159: a Win32 control drawn piece by piece).")
 (defun clip (canvas x y width height)
   "Intersect the requested rectangle with CANVAS and *CANVAS-CLIP*. Return (left top right bottom) with exclusive
 upper bounds, or NIL for an empty intersection."
-  ;; the part of the rectangle on CANVAS: X1 Y1 X2 Y2, or NIL
   (let* ((left (canvas/x canvas)) (top (canvas/y canvas))
          (x1 (max left x)) (y1 (max top y))
          (x2 (min (+ left (canvas/width canvas)) (+ x width))) (y2 (min (+ top (canvas/height canvas)) (+ y height)))

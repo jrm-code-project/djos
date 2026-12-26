@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The kernel itself, probed from CLC forms (split from clc-test.lisp): the timer, the collector, stops, stack guards,
+;;; The kernel itself, probed from CLC forms: the timer, the collector, stops, stack guards,
 ;;; heap exhaustion, the IOMMU, sections of the kernel lock, and ACPI's tables.
 
 (in-package "DJOS-CLC-TEST")

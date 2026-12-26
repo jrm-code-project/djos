@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The mouse and the keyboard in dialogs (D155; split from win32-dialogs.lisp): presses on controls, the focused
+;;;; The mouse and the keyboard in dialogs (D155): presses on controls, the focused
 ;;;; control's keys and characters, and the dialog manager before it (Tab, Enter, Escape, radio arrows, mnemonics).
 
 (in-package "DJOS-SYSTEM")

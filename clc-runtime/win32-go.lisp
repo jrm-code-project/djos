@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; What Go's runtime asks of the system besides asynchronous I/O (D152; split from win32-async.lisp).
+;;;; What Go's runtime asks of the system besides asynchronous I/O (D152).
 
 (in-package "DJOS-SYSTEM")
 

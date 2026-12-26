@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The C runtime's mathematics (D150; split from win32-crt.lisp).
+;;;; The C runtime's mathematics (D150).
 
 (in-package "DJOS-SYSTEM")
 

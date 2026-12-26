@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Shells and job control on the listener's console (split from clc-genesis.lisp).
+;;; Shells and job control on the listener's console.
 
 (in-package "DJOS-CLC-TEST")
 

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Resources of Win32 programs (D123; split from win32-gui.lisp), read from a module's laid-out image: finding
+;;;; Resources of Win32 programs (D123), read from a module's laid-out image: finding
 ;;;; them, bitmaps, menus, strings and accelerators, and USER32's functions for these.
 
 (in-package "DJOS-SYSTEM")

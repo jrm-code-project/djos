@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Partitions (DATA-DISK.md 4; DECISIONS.md D50; split from fat.lisp): GPT (or an MBR, or a whole-disk volume) over
+;;; Partitions (DATA-DISK.md 4; DECISIONS.md D50): GPT (or an MBR, or a whole-disk volume) over
 ;;; the block devices of block.lisp, and which file system a partition holds; with SIMPLE-FILE-ERROR and
 ;;; UTF-8, which the file systems share.
 

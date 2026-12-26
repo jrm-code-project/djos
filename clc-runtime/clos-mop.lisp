@@ -168,7 +168,6 @@
   (:documentation "Return the storage location assigned to an effective slot."))
 (defmethod slot-definition-location ((s standard-effective-slot-definition))
   "Read the instance vector index or the shared (name . value) cell for a class slot."
-  ;; a class slot's location is its cell (name . value)
   (%slotd-location s))
 
 (defgeneric eql-specializer-object (eql-specializer)

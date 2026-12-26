@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Icons and cursors for Win32 programs (D160, D161; split from win32-images.lisp).  An icon is a W-ICON, colors and
+;;;; Icons and cursors for Win32 programs (D160, D161).  An icon is a W-ICON, colors and
 ;;;; opacities: from a program's RT_GROUP_ICON and RT_ICON resources or an .ico file (BMP images with their AND masks
 ;;;; or 32-bit alpha; PNG images are passed over), the system's own IDI_ icons (drawn here), or CreateIconIndirect.
 ;;;; Cursors are icons with a hotspot, from resources, .cur and .ani files (W-ANI-CURSOR, D162) or the stock shapes;

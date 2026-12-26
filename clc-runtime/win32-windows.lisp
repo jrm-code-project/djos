@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; USER32's window classes and windows (D123; split from win32-gui.lisp): registering classes, calling window
+;;;; USER32's window classes and windows (D123): registering classes, calling window
 ;;;; procedures with wide or narrow text, making, showing, moving and destroying windows, DefWindowProc, metrics,
 ;;;; monitors, the capture and timers.
 

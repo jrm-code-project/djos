@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The thread pool of Win32 programs (D152; split from win32-async.lisp): work, timers, waits and I/O, whose callbacks
+;;;; The thread pool of Win32 programs (D152): work, timers, waits and I/O, whose callbacks
 ;;;; pool threads run, timer queues, and registered waits.
 
 (in-package "DJOS-SYSTEM")

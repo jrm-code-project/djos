@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The debugging tools on a listener disk (split from clc-genesis.lisp): the disassembler, the stepper, the debugger,
+;;; The debugging tools on a listener disk: the disassembler, the stepper, the debugger,
 ;;; the inspector and lexical environments.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,6 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; UDP over net.lisp's IP, and the two protocols above it that the network needs: DHCP and DNS (D44; split from
-;;; net.lisp).
+;;; UDP over net.lisp's IP, and the two protocols above it that the network needs: DHCP and DNS (D44).
 
 (in-package "DJOS-SYSTEM")
 

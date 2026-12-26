@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; OLE's drag and drop for Win32 programs (D162, D164; split from win32-images.lisp): OleInitialize and
+;;;; OLE's drag and drop for Win32 programs (D162, D164): OleInitialize and
 ;;;; CoInitialize, calls into a program's COM objects (W-COM-CALL), RegisterDragDrop (*W-DROP-TARGETS*) and DoDragDrop,
 ;;;; a modal loop calling the program's IDropSource and the IDropTarget under the mouse, across programs through
 ;;;; W-DROP-TARGET-CALL.

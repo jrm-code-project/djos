@@ -314,7 +314,6 @@
 
 (defun standard-metaclass? (class)
   "Test for an exact standard metaclass permitting direct slot access without MOP dispatch."
-  ;; the slots of CLASS's instances are read without the slot access protocol
   (let ((meta (%instance-class class)))
     (or (eq meta (gethash 'standard-class *classes*)) (eq meta (gethash 'funcallable-standard-class *classes*)))))
 

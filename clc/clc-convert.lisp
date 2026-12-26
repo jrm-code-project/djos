@@ -970,7 +970,6 @@ ordered tag objects."
 (define-special go (form env)
   "Resolve a lexical jump target by tag identity, including integer tags. Leave the local versus
 nonlocal decision to analysis."
-  ;; tags are compared with EQL: integers are tags too
   (let ((entry (lookup :tag (second form) env)))
     (if entry
         (make-go-node (third entry))

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Another program's IDataObject and COM's classes for Win32 programs (D163, D164; split from win32-images.lisp):
+;;;; Another program's IDataObject and COM's classes for Win32 programs (D163, D164):
 ;;;; a proxy whose calls the source program's Lisp thread makes (W-PROXY-FOR), CoCreateInstance, and the Shell's
 ;;;; drag and drop helper (IDragSourceHelper, IDropTargetHelper; *W-DRAG-IMAGES*).
 

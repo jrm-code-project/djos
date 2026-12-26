@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; What Lisp shares with the kernel, for the files after this one (split from environment.lisp): the interrupt state
+;;; What Lisp shares with the kernel, for the files after this one: the interrupt state
 ;;; block's fields, interrupt vectors and counters, the kernel lock (D96), and 64-bit words of memory.
 
 (in-package "DJOS-SYSTEM")

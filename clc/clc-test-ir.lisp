@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; CLC on the host (split from clc-test.lisp).  The IR (D74): conversion, analysis and the verifier; then the
+;;; CLC on the host.  The IR (D74): conversion, analysis and the verifier; then the
 ;;; optimizer (D75), lifting, and type inference.
 
 (in-package "DJOS-CLC-TEST")

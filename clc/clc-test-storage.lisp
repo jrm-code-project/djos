@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Disks and files on the target (split from clc-test.lisp): virtio-blk, NVMe and AHCI, partitions, FAT32, ranges of
+;;; Disks and files on the target: virtio-blk, NVMe and AHCI, partitions, FAT32, ranges of
 ;;; files, and pathnames.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; ADVAPI32's registry (D123; split from win32-gui.lisp), kept in *W-REGISTRY*: its functions, and
+;;;; ADVAPI32's registry (D123), kept in *W-REGISTRY*: its functions, and
 ;;;; WIN32-REGISTRY-SET and WIN32-REGISTRY-VALUE for Lisp.
 
 (in-package "DJOS-SYSTEM")

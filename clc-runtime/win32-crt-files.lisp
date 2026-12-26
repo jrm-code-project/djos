@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The C runtime's descriptors, files and directories (D150; split from win32-crt.lisp): _open and its kin, paths,
+;;;; The C runtime's descriptors, files and directories (D150): _open and its kin, paths,
 ;;;; file status, and _findfirst.
 
 (in-package "DJOS-SYSTEM")

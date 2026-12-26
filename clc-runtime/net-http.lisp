@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; HTTP over TCP (split from net.lisp), and the import of the network's names into COMMON-LISP-USER.
+;;; HTTP over TCP, and the import of the network's names into COMMON-LISP-USER.
 
 (in-package "DJOS-SYSTEM")
 

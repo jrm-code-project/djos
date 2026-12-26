@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Font variations for Win32 programs' fonts (D163, D164, D165; split from win32-fonts.lisp): fvar's named
+;;;; Font variations for Win32 programs' fonts (D163, D164, D165): fvar's named
 ;;;; instances and STAT's names, avar, gvar (GDI's order and rounding, D165), cvar, HVAR, MVAR and CFF2's item
 ;;;; variation store, and the faces of every named instance (TT-READ-FACES).
 

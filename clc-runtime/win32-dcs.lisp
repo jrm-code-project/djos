@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Device contexts of Win32 programs (D123; split from win32-gui.lisp): drawing on a window's client area or a
+;;;; Device contexts of Win32 programs (D123): drawing on a window's client area or a
 ;;;; memory DC's bitmap, and GDI32's first functions.  win32-gdi.lisp has the rest of GDI32.
 
 (in-package "DJOS-SYSTEM")

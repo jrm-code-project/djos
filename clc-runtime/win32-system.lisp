@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; What a console program asks Windows itself (D150; split from win32-crt.lisp): error messages, SHELL32, the machine,
+;;;; What a console program asks Windows itself (D150): error messages, SHELL32, the machine,
 ;;;; and the version of Windows.
 
 (in-package "DJOS-SYSTEM")

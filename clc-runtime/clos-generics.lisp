@@ -265,7 +265,6 @@
 
 (defun standard-method-lambda (lambda-expression)
   "Wrap LAMBDA-EXPRESSION in a method lambda accepting arguments and next methods."
-  ;; the standard MAKE-METHOD-LAMBDA: a lambda of the arguments and the next methods
   (let ((args (gensym "ARGS")) (next (gensym "NEXT")))
     `(lambda (,args ,next)
        (flet ((call-next-method (&rest arguments)
@@ -315,7 +314,6 @@
 
 (defun add-method-to-gf (gf method)
   "Attach METHOD to GF, bypassing ADD-METHOD for an entirely standard pair."
-  ;; ADD-METHOD, internally for a standard generic function and method
   (if (and (standard-generic-function? gf) (standard-method-class? (%instance-class method)))
       (install-method gf method)
       (add-method gf method)))

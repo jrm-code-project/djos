@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The self-host disk (split from clc-genesis.lisp): it runs with no input, and the target writes the same disk.
+;;; The self-host disk: it runs with no input, and the target writes the same disk.
 
 (in-package "DJOS-CLC-TEST")
 

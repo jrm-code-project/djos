@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; USB/IP on the target (D211-D213; split from clc-test.lisp), against a host this file plays: cameras, a capture card
+;;; USB/IP on the target (D211-D213), against a host this file plays: cameras, a capture card
 ;;; and the client.
 
 (in-package "DJOS-CLC-TEST")

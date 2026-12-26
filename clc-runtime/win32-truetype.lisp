@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; TrueType files for Win32 programs' fonts (D160; split from win32-fonts.lisp): the table directory, names, the
+;;;; TrueType files for Win32 programs' fonts (D160): the table directory, names, the
 ;;;; face (TT-FACE), cmap, hmtx, kern pairs (D161), glyph outlines simple and composite, and flattening them into
 ;;;; polygons.
 

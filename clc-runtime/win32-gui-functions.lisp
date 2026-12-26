@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; KERNEL32's and the C runtime's (ucrtbase's) functions that GUI programs want (D123; split from win32-gui.lisp),
+;;;; KERNEL32's and the C runtime's (ucrtbase's) functions that GUI programs want (D123),
 ;;;; and +W-GUI-FUNCTIONS+, the table of the win32-gui files' functions, with which *W-FUNCTIONS* is set.
 
 (in-package "DJOS-SYSTEM")

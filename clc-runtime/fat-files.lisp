@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The operations of a mounted FAT32 volume (split from fat.lisp): whole files, directories, files by range, and
+;;; The operations of a mounted FAT32 volume: whole files, directories, files by range, and
 ;;; VOLUME-HANDLER, which pathnames.lisp's mount table calls.
 
 (in-package "DJOS-SYSTEM")
@@ -21,7 +21,6 @@
 (defun vol-date (v rest)
   "Return file REST's universal write time from its directory entry without reading file data, or
 NIL if no file matches."
-  ;; the write date of the file REST, from its directory entry; NIL if there is no such file
   (multiple-value-bind (directory name e) (resolve-fat-entry v rest)
     (declare (ignore name))
     (and directory e (not (dirent-directory? e))

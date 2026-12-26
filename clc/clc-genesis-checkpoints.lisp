@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Checkpoints of a listener disk (split from clc-genesis.lisp): saved and restored, what holds one back, and a full heap.
+;;; Checkpoints of a listener disk: saved and restored, what holds one back, and a full heap.
 
 (in-package "DJOS-CLC-TEST")
 

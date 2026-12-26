@@ -260,7 +260,6 @@
 
   (defun loop-parse-clause-group (it)
     "Read AND-linked selectable clauses, making IT available only in the first."
-    ;; IT names the test's value in the first clause only
     (let ((forms (list (loop-parse-selectable it))))
       (loop while (loop-kw? (loop-peek) "AND")
             do (loop-pop) (setf forms (append forms (list (loop-parse-selectable)))))

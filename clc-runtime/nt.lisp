@@ -745,7 +745,6 @@ goes to RAX.")
 
 (defun nt-export-stub-bytes (index stub common)
   "Encode a stub at STUB that loads INDEX into EAX and jumps to the shared handler at COMMON."
-  ;; mov eax, INDEX; jmp COMMON
   (let ((relative (logand (- common (+ stub 10)) #xFFFFFFFF)))
     (list #xB8 (ldb (byte 8 0) index) (ldb (byte 8 8) index) (ldb (byte 8 16) index) (ldb (byte 8 24) index)
           #xE9 (ldb (byte 8 0) relative) (ldb (byte 8 8) relative) (ldb (byte 8 16) relative)

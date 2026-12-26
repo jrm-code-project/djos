@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Hinting and rasterizing outlines for Win32 programs' fonts (D161, D162; split from win32-fonts.lisp): the
+;;;; Hinting and rasterizing outlines for Win32 programs' fonts (D161, D162): the
 ;;;; autohinter for outlines without instructions (TT-HINT: horizontal edges and stems on whole pixels), coverage
 ;;;; with antialiasing (TT-RASTERIZE), and pixels by their centers with dropout control and stubs for text without
 ;;;; antialiasing (TT-RASTERIZE-CENTERS).

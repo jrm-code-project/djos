@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 dialogs and controls on the target (split from clc-programs-win32.lisp): dialogs, child windows, the common
+;;; Win32 dialogs and controls on the target: dialogs, child windows, the common
 ;;; controls, and the programs made of them.
 
 (in-package "DJOS-CLC-TEST")

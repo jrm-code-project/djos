@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Drawing a dialog's controls (D155; split from win32-dialogs.lisp, which has their state): buttons, check boxes,
+;;;; Drawing a dialog's controls (D155; win32-dialogs.lisp has their state): buttons, check boxes,
 ;;;; radio buttons, group boxes, static text, edit fields, list and combo boxes (a dropped list over the dialog),
 ;;;; progress bars, trackbars and up-down controls, each on the rectangles of the screen it may draw on (D158,
 ;;;; *W-PIECES*, D160), with the colors WM_CTLCOLOR* answers on the paint path.

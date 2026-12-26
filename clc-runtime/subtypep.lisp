@@ -58,7 +58,6 @@
 
 (defun lo<= (a b)
   "Test whether lower bound A starts no later than B, accounting for openness."
-  ;; lower bound A starts no later than lower bound B
   (cond ((eq a :inf) t)
         ((eq b :inf) nil)
         ((< (car a) (car b)) t)
@@ -67,7 +66,6 @@
 
 (defun hi>= (a b)
   "Test whether upper bound A extends at least as far as B, including endpoint ties."
-  ;; upper bound A ends no earlier than upper bound B
   (cond ((eq a :inf) t)
         ((eq b :inf) nil)
         ((> (car a) (car b)) t)
@@ -83,14 +81,12 @@
 
 (defun integer-interval (i)
   "Replace finite bounds by inclusive integer limits preserving the integers in I."
-  ;; closed integer bounds
   (let ((lo (car i)) (hi (cdr i)))
     (cons (if (eq lo :inf) :inf (cons (if (cdr lo) (+ (floor (car lo)) 1) (ceiling (car lo))) nil))
           (if (eq hi :inf) :inf (cons (if (cdr hi) (- (ceiling (car hi)) 1) (floor (car hi))) nil)))))
 
 (defun touching? (a b integer)
   "Test whether ordered intervals overlap or adjoin, counting consecutive integers."
-  ;; whether interval B (starting no earlier than A) overlaps or adjoins A
   (let ((hi (cdr a)) (lo (car b)))
     (cond ((or (eq hi :inf) (eq lo :inf)) t)
           (integer (>= (+ (car hi) 1) (car lo)))
@@ -263,7 +259,6 @@
 
 (defun array-type-parts (simple args default-element)
   "Reduce array type arguments to upgraded element type, rank category and size constraints."
-  ;; (array element dimensions)
   (let* ((element (if (and args (not (eq (first args) '*))) (upgrade-element-type (first args)) default-element))
          (dims (if (cdr args) (second args) '*))
          (rank (cond ((eq dims '*) :any)
@@ -418,7 +413,6 @@
 
 (defun type-tree-equal (a b)
   "Compare type trees structurally but use EQL for EQL and MEMBER operands."
-  ;; EQUAL, except that objects in (EQL x) and (MEMBER ...) compare by EQL
   (cond ((and (consp a) (member (car a) '(eql member)))
          (and (consp b) (eq (car a) (car b)) (= (length a) (length b)) (every #'eql (cdr a) (cdr b))))
         ((consp a)
@@ -478,7 +472,6 @@
 
 (defun class-as-type (type)
   "Substitute a class name only when it still resolves to that class."
-  ;; a class with a proper name is the type its name names
   (if (class? type)
       (let ((name (%class-name type)))
         (if (and name (symbolp name) (eq (find-class name nil) type)) name type))
@@ -507,7 +500,6 @@
 
 (defun standard-class-names-subtype? (type1 type2)
   "Compare named classes by precedence when one is standard, returning :YES, :NO or NIL."
-  ;; :YES or :NO when both name classes and one is a standard class; NIL otherwise
   (when (and (symbolp type1) (symbolp type2) (fboundp 'standard-class?) (fboundp 'provisional-class-precedence-list))
     (let ((c1 (find-class type1 nil)) (c2 (find-class type2 nil)))
       (when (and c1 c2 (or (standard-class? c1) (standard-class? c2)))
@@ -550,7 +542,6 @@
 
 (defun class-in-type? (precedence type)
   "Evaluate a Boolean class type against a direct instance's class precedence list."
-  ;; whether the direct instances of the class with PRECEDENCE list are of TYPE
   (cond ((eq type t) t)
         ((null type) nil)
         ((symbolp type) (and (member (find-class type) precedence) t))

@@ -6,7 +6,6 @@
 ;;; A cell (D188) is a 32-bit word: a character's code, with +CELL-RIGHT+ in the right half of a character
 ;;; two cells wide, or a space with +CELL-PAD+ in a row's last cell that such a character did not fit.  Above
 ;;; those bits is its color (D216), a pen as in *CONSOLE-PEN*; 0, a blank cell's too, is the usual one.
-;;; (Split from environment.lisp.)
 
 (in-package "DJOS-SYSTEM")
 

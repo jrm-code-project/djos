@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; ReadFile and WriteFile, overlapped or not, and named pipes (D152; split from win32-async.lisp).
+;;;; ReadFile and WriteFile, overlapped or not, and named pipes (D152).
 
 (in-package "DJOS-SYSTEM")
 

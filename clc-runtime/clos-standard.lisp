@@ -102,7 +102,6 @@
   (apply #'make-instance (find-class class) initargs))
 (defmethod make-instance ((class class) &rest initargs)
   "Reject classes without a construction method, including built-in and structure classes."
-  ;; built-in and structure classes have no MAKE-INSTANCE
   (declare (ignore initargs))
   (error 'simple-error :format-control "Cannot make an instance of ~S with MAKE-INSTANCE." :format-arguments (list class)))
 (defun make-standard-instance (class initargs)
@@ -142,8 +141,6 @@
 
 (defun valid-initargs (class generics)
   "Collect slot and applicable method initargs, returning T for unrestricted keywords."
-  ;; slot initargs plus the keywords of the applicable methods of GENERICS; T if any of those
-  ;; accepts all keywords
   (let ((valid (mapcan (lambda (s) (copy-list (%slotd-initargs s))) (%class-slots (ensure-finalized class)))))
     (dolist (name generics valid)
       (let ((gf (function-generic-function (fdefinition name))))
@@ -249,7 +246,6 @@
   (:documentation "Return the documentation string for X and DOC-TYPE, or NIL if none is available."))
 (defun documentation-key (x doc-type)
   "Build a documentation key, treating T and FUNCTION alike for function objects."
-  ;; for a function object, doc types T and FUNCTION are one (CLHS DOCUMENTATION)
   (cons x (if (and (functionp x) (eq doc-type t)) 'function doc-type)))
 (defmethod documentation ((x t) doc-type)
   "Prefer an explicit entry, falling back to DEFGENERIC documentation for a function or its name."

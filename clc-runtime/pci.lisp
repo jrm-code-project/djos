@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; PCI (split from net.lisp): configuration space, finding functions by class, capabilities, base addresses, bus
+;;; PCI: configuration space, finding functions by class, capabilities, base addresses, bus
 ;;; mastering, and MSI and MSI-X.  Every PCI driver uses it.
 
 (in-package "DJOS-SYSTEM")

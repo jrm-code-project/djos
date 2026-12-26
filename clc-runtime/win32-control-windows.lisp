@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; Controls as windows (D156; split from win32-dialogs.lisp): CreateWindowEx of a system class (+W-SYSTEM-CLASSES+)
+;;;; Controls as windows (D156): CreateWindowEx of a system class (+W-SYSTEM-CLASSES+)
 ;;;; with WS_CHILD makes a control of its parent's host (W-HOST); DispatchMessage, ShowWindow, MoveWindow,
 ;;;; SetWindowPos, the rectangles, GetFocus and InvalidateRect for controls too; subclassing through GWLP_WNDPROC
 ;;;; (DjosWindowProc, CallWindowProc, DefDlgProc) and Get/SetWindowLong(Ptr).

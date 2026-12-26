@@ -48,7 +48,6 @@ on the warm printer or streams."
 (defun traced-file-forms (name forms)
   "Add load progress markers to FORMS according to *TRACE-LOAD*. A matching file name requests
 per-form tracing rather than just file completion."
-  ;; *TRACE-LOAD* naming a file reports each of its toplevel forms; T reports each file
   (append (if (equal *trace-load* name)
               (let ((i -1))
                 (mapcan (lambda (f)

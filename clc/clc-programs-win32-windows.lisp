@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 programs' windows on the target (split from clc-programs-win32.lisp): painting, attached input, stacking,
+;;; Win32 programs' windows on the target: painting, attached input, stacking,
 ;;; activation, the keyboard, the console under windows, and owned windows.
 
 (in-package "DJOS-CLC-TEST")

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The C runtime's strings (D150; split from win32-crt.lisp), with KERNEL32's: comparing, copying, searching,
+;;;; The C runtime's strings (D150), with KERNEL32's: comparing, copying, searching,
 ;;;; tokens, and numbers in text.
 
 (in-package "DJOS-SYSTEM")

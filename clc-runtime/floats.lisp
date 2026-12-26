@@ -164,7 +164,6 @@
 
 (defun simplest-rational (lo hi)
   "Find a rational with smallest denominator in the closed interval from positive LO to HI."
-  ;; the rational with the smallest denominator in [LO, HI], 0 < LO <= HI
   (let ((fl (floor lo)))
     (cond ((= fl lo) fl)
           ((< fl (floor hi)) (+ fl 1))
@@ -463,7 +462,6 @@
 
 (defun reduce-pi/2 (x)
   "Return the reduced angle R and integer K such that X is approximately R + K*pi/2 and |R| is at most about pi/4."
-  ;; (values r k): x = r + k*pi/2 with |r| <= pi/4 (roughly)
   (if (and (%d< x 1d6) (%d< -1d6 x))
       (let* ((k (round-double (%d/ x +pi/2+)))
              (kd (%fixnum-to-double k)))
@@ -531,7 +529,6 @@
 
 (defmacro with-real-result ((var x) &body body)
   "Bind VAR to X as a double, then convert the result of BODY to single precision unless X was double."
-  ;; BODY computes a double from the double VAR; the result has X's float format
   `(let ((,var (to-double ,x))) (float-like (progn ,@body) (result-float ,x))))
 
 (defun exp (z)
@@ -654,7 +651,6 @@
 
 (defun asinh (z)
   "Compute inverse hyperbolic sine, using odd symmetry to avoid cancellation for negative real parts."
-  ;; ASINH is odd; with a negative real part the sum below cancels
   (if (minusp (realpart z))
       (- (asinh (- z)))
       (log (+ z (sqrt (+ (* z z) 1))))))

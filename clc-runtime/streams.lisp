@@ -915,7 +915,6 @@ octets; else NIL."
 
 (defun binary-stream? (s)
   "Test whether S transfers integer elements rather than characters."
-  ;; whether S transfers integers (bytes) rather than characters
   (let ((type (stream-element-type s)))
     (and type (not (eq type 'character)) (not (eq type t)) (subtypep type 'integer))))
 

@@ -4,6 +4,8 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Comments that only repeated a docstring, and the headers' "split from" history, are gone (2026-12-26): 63 lines and 89
+  headers, which keep where shared state is.  Only comments changed, and the runtime's 183 units compile to the same bytes.
 - Tests wait for what they need instead of for a fixed time (2026-12-26): `wait-until` (clc-test.lisp) calls a test until it is
   true, 10 s at most by default, and says `;; waited N s in vain` when it gives up.  The host has it, `boot-split` puts it in
   units that call it, and `win32-script` before its scripts.  40 of 135 sleeps are gone: threads that must have started or been

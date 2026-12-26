@@ -20,8 +20,6 @@
 
 (defun more-specific? (gf a b classes)
   "Decide whether A precedes B using argument order, EQL priority and class precedence."
-  ;; whether method A precedes method B for arguments of CLASSES: left to right, or in the
-  ;; argument precedence order
   (let ((sas (%method-specializers a)) (sbs (%method-specializers b)))
     (dolist (i (precedence-positions gf a b) nil)
       (let ((sa (nth i sas)) (sb (nth i sbs)))

@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; TCP's protocol machine (D44, D102; split from net.lisp); what programs call is in net-tcp-connections.lisp.
+;;; TCP's protocol machine (D44, D102); what programs call is in net-tcp-connections.lisp.
 
 (in-package "DJOS-SYSTEM")
 

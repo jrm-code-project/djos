@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; DJOS's own COM objects for Win32 programs (D163, D164; split from win32-images.lisp): W-COM, vtables of
+;;;; DJOS's own COM objects for Win32 programs (D163, D164): W-COM, vtables of
 ;;;; Djos... system functions (+W-COM-METHODS+, +W-COM-INTERFACES+), OleGetClipboard's IDataObject and
 ;;;; IEnumFORMATETC, and CreateStreamOnHGlobal's IStream (W-STREAM, TYMED_ISTREAM).
 

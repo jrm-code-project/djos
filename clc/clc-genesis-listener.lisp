@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; The listener disk (split from clc-genesis.lisp): what it loads, its init file, its console and keyboards; and
+;;; The listener disk: what it loads, its init file, its console and keyboards; and
 ;;; SB-THREAD and zlib as programs find them.
 
 (in-package "DJOS-CLC-TEST")

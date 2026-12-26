@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Waiting on the target (split from clc-test.lisp): device interrupts and blocking, completion ports, hangs, and drivers
+;;; Waiting on the target: device interrupts and blocking, completion ports, hangs, and drivers
 ;;; that fail.
 
 (in-package "DJOS-CLC-TEST")

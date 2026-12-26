@@ -73,7 +73,6 @@
 
 (defun pair-partner (table code)
   "Binary-search alternating key and partner codes in TABLE for CODE and return its partner or NIL."
-  ;; binary search of a (key partner ...) vector: the partner of CODE, or NIL
   (let ((low 0) (high (1- (floor (length table) 2))))
     (do () ((> low high) nil)
       (let* ((mid (floor (+ low high) 2)) (key (svref table (* 2 mid))))
@@ -122,7 +121,6 @@
 
 (defun upcase-code (n)
   "Return the uppercase partner code of lowercase N, or NIL when there is no such mapping."
-  ;; the upper-case partner of code N, or NIL when N is not lower case
   (cond ((<= 97 n 122) (- n 32))
         ((and (<= 224 n 254) (/= n 247)) (- n 32))
         ((< n 255) nil)
@@ -379,7 +377,6 @@ first mismatch index in STRING1, or its range end when the ranges match."
   "Test whether the selected ranges of STRING1 and STRING2 match after uppercasing."
   (= (string-compare string1 string2 start1 end1 start2 end2 t) 0))
 
-;;; EQUAL on non-simple strings and bit vectors
 (defun equal-hook (x y)
   "Extend EQUAL to strings, bit vectors and pathnames, returning NIL for other pairs."
   (cond ((and (stringp x) (stringp y)) (string= x y))

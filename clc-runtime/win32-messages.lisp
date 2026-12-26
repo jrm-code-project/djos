@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; USER32's message queues (D123; split from win32-gui.lisp): input events as messages, the next message, GetMessage,
+;;;; USER32's message queues (D123): input events as messages, the next message, GetMessage,
 ;;;; TranslateMessage, DispatchMessage and TranslateAccelerator.
 
 (in-package "DJOS-SYSTEM")

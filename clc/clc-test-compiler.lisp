@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; What compiled code does on the target (split from clc-test.lisp): inlining and advice, continuations, checked
+;;; What compiled code does on the target: inlining and advice, continuations, checked
 ;;; arithmetic, binding, %LAP, linking, and restricted units.
 
 (in-package "DJOS-CLC-TEST")

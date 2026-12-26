@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; The dialog item functions of Win32 programs (D155; split from win32-dialogs.lisp): GetDlgItem and its kin,
+;;;; The dialog item functions of Win32 programs (D155): GetDlgItem and its kin,
 ;;;; item texts and numbers, check and radio buttons, and messages to controls (SendDlgItemMessage, SendMessage and
 ;;;; PostMessage: the BM_, EM_, LB_, CB_ and range messages); window texts, EnableWindow, the focus (SetFocus), parents
 ;;;; and ancestors (SetParent, D158), and mapping points between windows (ScreenToClient, MapWindowPoints,

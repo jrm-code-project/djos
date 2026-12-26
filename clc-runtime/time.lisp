@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Time (split from environment.lisp): universal time, internal time, SLEEP, and TIME's report.
+;;; Time: universal time, internal time, SLEEP, and TIME's report.
 
 (in-package "DJOS-SYSTEM")
 
@@ -64,7 +64,6 @@ saving and the zone in hours west of UTC (default zero)."
 (defun read-rtc ()
   "Wait for two matching CMOS readings and return second, minute, hour, date, month and year,
 assuming the century starts in 2000."
-  ;; (values second minute hour date month year), read twice until two readings agree
   (flet ((read-once ()
            (do () ((zerop (logand (%cmos-read #x0A) #x80))))
            (let* ((status (%cmos-read #x0B)) (binary (logbitp 2 status)) (hour (%cmos-read 4)))

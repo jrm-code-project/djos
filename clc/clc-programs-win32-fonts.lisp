@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Win32 drawing and fonts on the target (split from clc-programs-win32.lisp), and the font files, pinned or made here,
+;;; Win32 drawing and fonts on the target, and the font files, pinned or made here,
 ;;; which other tests' programs use too.
 
 (in-package "DJOS-CLC-TEST")

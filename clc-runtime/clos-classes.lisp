@@ -237,14 +237,12 @@
 
 (defun slot-location (object name)
   "Refresh OBJECT and find NAME's slot index, shared cell or NIL if missing."
-  ;; the index of an instance slot NAME in the slot vector, or the cell of a class slot, or NIL
   (check-wrapper object)
   (let ((slot (find-slot (%instance-class object) name)))
     (and slot (%slotd-location slot))))
 
 (defun protocol-slot (object name)
   "Return OBJECT's finalized class and the effective slot named NAME for protocol dispatch."
-  ;; the class and effective slot of NAME in an object whose metaclass is not standard
   (let ((class (ensure-finalized (%instance-class object))))
     (check-wrapper object)
     (values class (find-slot class name))))
@@ -283,7 +281,6 @@
 
 (defun structure-slot-position (object name)
   "Find NAME's zero-based position among structure slots, or NIL if unavailable."
-  ;; the slot NAME of a structure; NIL for other objects (built-in ones have no slots)
   (and (instance? object) (simple-vector-p (%object-ref object 0))
        (let ((names (svref (%object-ref object 0) 4))) (and (listp names) (position name names)))))
 

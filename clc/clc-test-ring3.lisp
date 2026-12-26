@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;; Ring 3 on the target (D85; split from clc-test.lisp): the first threads there, CFFI's cages, system calls, a static
+;;; Ring 3 on the target (D85): the first threads there, CFFI's cages, system calls, a static
 ;;; ELF, the framebuffer device, saved state, and what a system call costs.
 
 (in-package "DJOS-CLC-TEST")

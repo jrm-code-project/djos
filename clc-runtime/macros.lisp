@@ -36,11 +36,9 @@
     (intern (apply #'concatenate 'string (mapcar #'string parts))))
   (defun literal-key-clauses (clauses)
     "Protect T and OTHERWISE as literal keys when lowering exhaustive cases to CASE."
-    ;; ECASE and CCASE clauses for CASE: a key T or OTHERWISE is a key
     (mapcar (lambda (c) (if (member (first c) '(t otherwise)) (cons (list (first c)) (rest c)) c)) clauses))
   (defun body-in-block (name body)
     "Leave declarations outside a named block enclosing the executable body forms."
-    ;; BODY's declarations, then its forms in a block NAME
     (multiple-value-bind (decls forms) (split-body body)
       `(,@decls (block ,name ,@forms)))))
 
@@ -842,7 +840,6 @@ the accessing form."
                                                 (block ,name ,@(nth-value 1 (split-body body t))))))))
   (defun deftype-lambda-list (lambda-list)
     "Supply wildcard defaults for bare optional and keyword parameters in a type definition."
-    ;; optional and key parameters default to * in DEFTYPE
     (let ((state nil))
       (mapcar (lambda (item)
                 (cond ((member item lambda-list-keywords) (setf state item) item)

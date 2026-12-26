@@ -1,5 +1,5 @@
 ;;; -*- mode: lisp; -*-
-;;;; comctl32's tab controls (SysTabControl32) for Win32 programs (D159; split from win32-common.lisp, which has
+;;;; comctl32's tab controls (SysTabControl32) for Win32 programs (D159; win32-common.lisp has
 ;;;; their state, W-TABS): a row of tabs over its page, often the parent of the page's controls (controls inside
 ;;;; controls, D159), drawn by their owners when they ask (D160).
 
