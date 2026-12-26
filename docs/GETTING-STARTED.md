@@ -701,8 +701,14 @@ Install [usbipd-win](https://github.com/dorssel/usbipd-win) once (`winget instal
 .\run-hyperv.ps1 -Facecam     # the same under Hyper-V; the terminal types (usbip-attach ...) for you
 ```
 
-`(usb-devices)` then lists the camera. **There is no picture yet:** DJOS has no camera driver. While DJOS has the
-camera, Windows' programs do not; they get it back after `(quit)`, or when the script has turned the VM off. If
+`(usb-devices)` then lists the camera, and `(camera-snapshot)` takes a picture: the octets of a JPEG file, 1280x720
+unless `:width` and `:height` say otherwise (DECISIONS.md D212). It takes about 3 seconds.
+
+`-Facecam` is not needed for a picture. If the camera is shared but not attached, `(camera-snapshot :name "0fd9:0094")`
+borrows it and gives it back; the chatbot's `bossPeek` does the same. Under Hyper-V that needs `-Network`.
+`go-qemu.ps1` and `go-hyperv.ps1` share the camera at each start; otherwise run `.\share-usb.ps1` once.
+
+While DJOS has the camera attached, Windows' programs do not have it; they get it back after `(quit)`, or when the script has turned the VM off. If
 you turned it off some other way, run `.\share-usb.ps1 -Release`.
 
 The first time, Windows asks for administrator rights to share the camera, which then stays shared: Windows uses it

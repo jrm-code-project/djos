@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A picture from the PC's camera, on QEMU and Hyper-V (D212, 2026-12-25).
+  - CLC-QEMU `usbip-camera` (6/6): the host thread of `usbip-client` plays a camera. The stream begins in the middle of a
+    picture, then has one with an error; the third, which spans two transfers and is padded, is the one returned. The setting with
+    16384-byte packets is not chosen, the stream is stopped, a borrowed camera is given back and an attached one stays, and a
+    size the camera lacks is an error that names those it has.
+  - The real Facecam MK.2, 1280x720: whole JPEGs of 117-126 KB in 2.6-3.3 s, borrowed and given back under both, and attached
+    under QEMU.
+  - From Windows with a prototype of the driver: 6144- and 9216-byte packets gave whole pictures; with 12288, 15360 and 33792
+    every packet came back as full and zero, without an error. The mean brightness fell from 90 to 64 in the first 1.5 s, then held.
+  - The chatbot's `bossPeek`, called in the listener with the chatbot loaded from a copy of the data disk: a JPEG each time,
+    twice under QEMU (3.4 s) and twice under Hyper-V (2.9 s), the camera back on Windows after each. Its suite passes under SBCL
+    (2595 checks), with the `ffmpeg` command unchanged.
+  - `usbip-client`, `usb-keyboard`, `network-threads`, `tcp-connections`, `genesis-disk-listener`, `ir-verifies-runtime`,
+    `runtime-build-fixed-point` (139/139) and smoke pass. The full suite was not run.
 - The PC's camera in DJOS over USB/IP, from both launchers (D211, 2026-12-25).
   - CLC-QEMU `usbip-client` (17/17): a host thread plays usbipd. The list, QEMU's setting, attaching and detaching, a control
     stall, an isochronous transfer, two bulk answers out of order, 100000 bytes out, a silent endpoint cancelled, and an

@@ -523,5 +523,27 @@ network it already has on both.
 - *QEMU's `usb-host` with WinUSB.* No client to write, but no Hyper-V, and Windows loses the camera until its driver is put back.
 - *Sending frames from a Windows program.* A picture sooner, but not the device.
 
-**Not yet.** A camera driver (USB video class): the device is attached and its transfers work, but there is no picture. A device
-that disappears is noticed at the next transfer only.
+**Not yet.** A device that disappears is noticed at the next transfer only. (The camera's driver is D212.)
+
+## D212. A picture from the PC's camera (DRIVERS.md 8; D211)
+
+**Problem.** The chatbot's `bossPeek` tool shows the model one picture from the PC's Facecam. Under SBCL it runs `ffmpeg` with
+DirectShow; DJOS has neither.
+
+**Decision.** `camera-snapshot` (`clc-runtime/camera.lisp`), a USB video class driver over D211's transfers that takes one
+picture. The chatbot calls it when `:djos` is in `*features*`, and is otherwise unchanged.
+- **Motion JPEG only.** Each of its pictures is a JPEG file, so nothing is decoded or encoded.
+- **The camera is borrowed.** If it is not attached, it is attached for the picture and given back, so Windows' programs, and
+  the chatbot under SBCL, can use it the rest of the time. One that `-Facecam` attached stays attached. This is the same on
+  QEMU and Hyper-V: the host is the gateway. Hyper-V needs `-Network`.
+- **120 ms of the stream at once.** Ten transfers wait on the host, so the network's speed and DJOS's scheduling do not decide
+  whether a picture arrives whole. The first whole one is taken, after 1.5 s for the exposure.
+- **Packets of at most 8191 bytes.** The camera asks for 33792, but usbipd-win passes packets on by eights only while the
+  eighth's offset fits in 16 bits. With larger ones every packet comes back as full and holds zeros, with no error.
+- **`go-qemu.ps1` and `go-hyperv.ps1`** share the camera but do not attach it; without a camera they warn and go on.
+
+**Alternatives.**
+- *A Windows program that runs `ffmpeg` and serves the picture.* No driver, but one more thing to start on the PC.
+- *Keeping the camera attached.* It saves half a second for each picture and takes the camera from Windows for the whole session.
+
+**Not yet.** Moving pictures, uncompressed formats, and the camera's controls (exposure, zoom).

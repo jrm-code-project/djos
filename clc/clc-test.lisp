@@ -5106,9 +5106,13 @@ including binary bodies and error statuses, and verify the guest can ping the ga
 
 (defparameter *usbip-test-descriptors*
   (let ((configuration (append '(9 2 0 0 2 7 0 #x80 50)
-                               '(9 4 0 0 1 14 1 0 0) '(7 5 #x84 3 64 0 8)
+                               '(9 4 0 0 1 14 1 0 0) '(13 #x24 1 0 1 13 0 0 0 0 0 1 1) '(7 5 #x84 3 64 0 8)
                                '(9 4 1 0 0 14 2 0 0)
-                               '(9 4 1 1 1 14 2 0 0) '(7 5 #x81 1 0 4 1))))
+                               '(11 #x24 6 2 1 0 1 0 0 0 0)                       ; motion JPEG, one size: 1280 by 720
+                               '(30 #x24 7 4 0 0 5 #xD0 2 0 0 0 0 0 0 0 0 0 0 0 0 #x0A #x8B 2 0 1 #x15 #x16 5 0)
+                               '(9 4 1 1 1 14 2 0 0) '(7 5 #x81 1 0 4 1) '(6 #x30 0 0 0 4)
+                               ;; 16384 bytes in a packet: more than a host's driver passes on
+                               '(9 4 1 2 1 14 2 0 0) '(7 5 #x81 1 0 4 1) '(6 #x30 3 3 0 64))))
     (setf (nth 2 configuration) (length configuration))
     (flet ((text (string) (list* (+ 2 (* 2 (length string))) 3 (mapcan (lambda (c) (list (char-code c) 0)) (coerce string 'list)))))
       (list (cons #x100 '(18 1 0 3 239 2 1 9 9 18 1 0 0 1 1 2 3 1))
@@ -5116,7 +5120,17 @@ including binary bodies and error statuses, and verify the guest can ping the ga
             (cons #x300 '(4 3 9 4))
             (cons #x302 (text "Test Camera")))))
   "The descriptors of USBIP-TEST-SERVE's device: (value . octets), VALUE being GET_DESCRIPTOR's.  Its video
-interface (number 1) has an alternate setting with an isochronous endpoint, as a camera's has.")
+interface (number 1) has alternate settings with an isochronous endpoint, as a camera's has.")
+
+(defparameter *usbip-test-stream*
+  '(((2 0 9 9) (2 2 #xFF #xD9)                                    ; the end of a picture: it began before
+     (2 1 #xFF #xD8 1) (2 #x41 2) (2 3 #xFF #xD9)                 ; a picture with an error in it
+     (2 0 #xFF #xD8 #xFF) () (2 0) (2 0 5 6))                     ; a whole one, with an empty packet,
+    ((2 0 7) (2 2 #xFF #xD9 0 0)))                                ; over two transfers, and padded
+  "The payloads that USBIP-TEST-SERVE's camera sends in its transfers, by turns: a header of 2 bytes (its length and
+flags: 1 alternates by picture, 2 ends one, #x40 is an error), then a piece of a JPEG.")
+
+(defvar *usbip-test-settings* '() "The alternate settings of its video interface the test device was told, the last first.")
 
 (defun usbip-test-answer (stream number status data &key (length (length data)) (packets '()) (command 3))
   "Write a USB/IP answer to the transfer NUMBER on STREAM: its header, DATA and isochronous PACKETS' lengths."
@@ -5134,8 +5148,9 @@ interface (number 1) has an alternate setting with an isochronous endpoint, as a
   "Answer the transfers that arrive on STREAM for the test device, until its end.  Endpoint 1 IN is isochronous
 (packet K holds K+1 bytes K); 2 IN answers its second transfer before its first; 2 OUT answers with the sum
 of the bytes as the count taken; 4 IN never answers, but lets a transfer be taken back; 5 IN breaks off in
-the middle of an answer.  The control request #x99 stalls."
-  (let ((held nil))
+the middle of an answer.  The control request #x99 stalls.  A camera's probe is answered with the wish for
+packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*."
+  (let ((held nil) (pictures 0))
     (let next ()
       (let ((header (make-array 48 :element-type '(unsigned-byte 8))))
         (when (= (read-sequence header stream) 48)
@@ -5146,9 +5161,17 @@ the middle of an answer.  The control request #x99 stalls."
               (unless (or (= (word 0) 2) (= count #xFFFFFFFF)) (take (* 16 count)))
               (cond ((= (word 0) 2) (usbip-test-answer stream number -104 #() :command 4))
                     ((and (= endpoint 0) (= (aref header 41) #x99)) (usbip-test-answer stream number -32 #()))
+                    ((and (= endpoint 0) (= (aref header 40) #xA1))
+                     (usbip-test-answer stream number 0 (append (make-list 22 :initial-element 0) '(0 64 0 0))))
                     ((= endpoint 0)
+                     (when (and (= (aref header 40) 1) (= (aref header 41) 11)) (push (aref header 42) *usbip-test-settings*))
                      (let ((descriptor (cdr (assoc (+ (aref header 42) (* 256 (aref header 43))) *usbip-test-descriptors*))))
                        (usbip-test-answer stream number 0 (if in? (subseq descriptor 0 (min length (length descriptor))) #()))))
+                    ((and (= endpoint 1) (= count 96))
+                     (let ((payloads (nth (mod pictures 2) *usbip-test-stream*)))
+                       (incf pictures)
+                       (usbip-test-answer stream number 0 (apply #'append payloads)
+                                          :packets (replace (make-list count :initial-element 0) (mapcar #'length payloads)))))
                     ((= endpoint 1)
                      (usbip-test-answer stream number 0
                                         (apply #'append (mapcar (lambda (k) (make-list (+ k 1) :initial-element k)) (alexandria:iota count)))
@@ -5201,6 +5224,37 @@ the middle of an answer.  The control request #x99 stalls."
                   (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))))
           (next))))
     imports))
+
+(test usbip-camera
+  "D212: CAMERA-SNAPSHOT from a host thread that plays a camera (USBIP-TEST-SERVE).  It takes the first picture that
+is whole, not the one the stream was joined in nor one with an error, over a transfer's end and without its
+padding, at the setting whose packets a host can pass on; it stops the stream.  A camera that is attached
+stays so, one that is not is given back; a size the camera lacks is an error that names those it has."
+  (require :sb-bsd-sockets)
+  (setq *usbip-test-settings* '())
+  (multiple-value-bind (listener port) (tcp-server-socket)
+    (let* ((finished nil)
+           (host (sb-thread:make-thread (lambda () (usbip-test-serve listener (lambda () finished))) :name "USB/IP host"))
+           (output
+             (unwind-protect
+                  (boot-split
+                   `((in-package "DJOS-CL-USER")
+                     (djos-system::network-start)
+                     (format t "~&BORROWED ~S ~S~%" (djos-system::camera-snapshot :name "0fd9:0094" :port ,port) (djos-system::usb-devices))
+                     (djos-system::usbip-attach "0fd9:0094" :port ,port)
+                     (format t "~&ATTACHED ~S ~D~%" (djos-system::camera-snapshot) (length (djos-system::usb-devices)))
+                     (format t "~&SIZE ~A~%" (handler-case (djos-system::camera-snapshot :width 640 :height 480) (error (e) (princ-to-string e))))
+                     (format t "~&FREE ~S~%" (djos-system::holding-mutex? djos-system::*camera-lock*)))
+                   :timeout 60 :qemu-arguments *qemu-network-arguments*)
+               (setq finished t))))
+      (is (eql 2 (sb-thread:join-thread host :default :timeout :timeout 70)))
+      (funcall (sock "SOCKET-CLOSE") listener)
+      (is (equal '(0 1 0 1) *usbip-test-settings*))
+      (check-guest-lines output
+                         "BORROWED #(255 216 255 5 6 7 255 217) NIL"
+                         "ATTACHED #(255 216 255 5 6 7 255 217) 1"
+                         "SIZE USB device Test Camera sends no motion JPEG of 640x480; it has 1280x720."
+                         "FREE NIL"))))
 
 (test usbip-client
   "D211: USB devices of the host over USB/IP, from a host thread that plays one (USBIP-TEST-SERVE).  The guest

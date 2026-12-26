@@ -26,8 +26,8 @@
 #                               terminal, for scripts: QEMU's stdio on Windows drops each carriage return
 #                               it reads from a pipe, and any input the guest is not ready to take
 #   .\run-qemu.ps1 -Facecam     give DJOS this PC's Elgato Facecam MK.2 over USB/IP (share-usb.ps1, usbipd-win;
-#                               D211): it is in (usb-devices), and Windows has it back after (quit).  DJOS has
-#                               no camera driver yet, so no picture
+#                               D211) until (quit).  (camera-snapshot) takes a picture; without this option it
+#                               borrows the camera for just that long, if it is shared (D212)
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is

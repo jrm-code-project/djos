@@ -17,7 +17,8 @@
 ;;; knows its size without knowing who asked.  A message left half read or half written (an error, or
 ;;; Ctrl-C) ends the connection, since nothing after it could be understood.
 ;;;
-;;; There is no class driver here: nothing types on the console or takes pictures through these devices yet.
+;;; There is no class driver here: camera.lisp takes pictures through these devices, and nothing types on the
+;;; console yet.
 
 (defconstant +usbip-port+ 3240 "The TCP port of a USB/IP host.")
 (defconstant +usbip-version+ #x0111 "The version of the USB/IP protocol, in the header of each request before the import.")
@@ -253,19 +254,20 @@ count of the bytes of DATA taken.  An error if it fails, or is not answered in T
 
 ;;; ---- devices
 
+(defun usb-descriptors (configuration)
+  "The descriptors in CONFIGURATION, a configuration's octets, in order, each the octets of one; one that
+CONFIGURATION cuts short is left out."
+  (let next ((i 0) (descriptors '()))
+    (let ((end (and (< (+ i 1) (length configuration)) (+ i (max 2 (aref configuration i))))))
+      (if (and end (<= end (length configuration)))
+          (next end (cons (subseq configuration i end) descriptors))
+          (nreverse descriptors)))))
+
 (defun usbip-interfaces (configuration)
   "The interfaces in CONFIGURATION, a configuration's descriptors: (class subclass protocol number) for each,
 without its alternate settings."
-  (let next ((i 0) (interfaces '()))
-    (if (>= (+ i 1) (length configuration))
-        (nreverse interfaces)
-        (next (+ i (max 2 (aref configuration i)))
-              (if (and (= (aref configuration (+ i 1)) 4) (<= (+ i 9) (length configuration))
-                       (zerop (aref configuration (+ i 3))))
-                  (cons (list (aref configuration (+ i 5)) (aref configuration (+ i 6))
-                              (aref configuration (+ i 7)) (aref configuration (+ i 2)))
-                        interfaces)
-                  interfaces)))))
+  (mapcar (lambda (d) (list (aref d 5) (aref d 6) (aref d 7) (aref d 2)))
+          (remove-if-not (lambda (d) (and (= (aref d 1) 4) (zerop (aref d 3)))) (usb-descriptors configuration))))
 
 (defun usbip-device-plist (device)
   "DEVICE as USB-DEVICES describes it."
@@ -328,27 +330,35 @@ without its alternate settings."
                              (usbip-hardware-id (getf device :vendor) (getf device :product))
                              (getf device :bus-id)))))
 
-(defun usbip-attach (&optional name &key (host (usbip-default-host)) (port +usbip-port+))
-  "Attaches the USB device NAME that HOST shares: its bus ID there (\"1-6\"), its vendor and product
-(\"0fd9:0094\"), or NIL for the only one shared.  The device's plist, as USB-DEVICES then lists it.  Until
-USBIP-DETACH, or the end of the connection, the host itself cannot use it."
+(defun usbip-connect (name host port)
+  "Attaches the one USB device that HOST shares and NAME fits, as for USBIP-ATTACH, silently; the USBIP-DEVICE."
   (let ((found (remove name (usbip-list :host host :port port) :test-not #'usbip-names?)))
     (cond ((null found) (error "USB/IP: the host shares no USB device~@[ ~A~]." name))
           ((rest found) (error "USB/IP: the host shares several USB devices; name one of ~{~A~^, ~}."
                                (mapcar (lambda (d) (getf d :bus-id)) found))))
-    (let ((device (usbip-import (first found) host port)))
-      (format t "~&DJOS: USB: attached ~@[~A ~](~A) from ~A~%" (usbip-device/name device)
-              (usbip-hardware-id (usbip-device/vendor device) (usbip-device/product device)) (usbip-device/host device))
-      (usbip-device-plist device))))
+    (usbip-import (first found) host port)))
+
+(defun usbip-disconnect (device)
+  "Gives DEVICE back to its host."
+  (call-with-mutex *usbip-lock* (lambda () (setq *usbip-devices* (remove device *usbip-devices*))))
+  (tcp-close (usbip-device/connection device)))
+
+(defun usbip-attach (&optional name &key (host (usbip-default-host)) (port +usbip-port+))
+  "Attaches the USB device NAME that HOST shares: its bus ID there (\"1-6\"), its vendor and product
+(\"0fd9:0094\"), or NIL for the only one shared.  The device's plist, as USB-DEVICES then lists it.  Until
+USBIP-DETACH, or the end of the connection, the host itself cannot use it."
+  (let ((device (usbip-connect name host port)))
+    (format t "~&DJOS: USB: attached ~@[~A ~](~A) from ~A~%" (usbip-device/name device)
+            (usbip-hardware-id (usbip-device/vendor device) (usbip-device/product device)) (usbip-device/host device))
+    (usbip-device-plist device)))
 
 (defun usbip-detach (&optional name)
   "Gives the attached USB devices called NAME (as for USBIP-ATTACH; NIL: all of them) back to their hosts; how
 many there were."
   (let ((devices (remove name *usbip-devices*
                          :test-not (lambda (name device) (usbip-names? name (usbip-device-plist device))))))
-    (dolist (device devices (length devices))
-      (call-with-mutex *usbip-lock* (lambda () (setq *usbip-devices* (remove device *usbip-devices*))))
-      (tcp-close (usbip-device/connection device)))))
+    (mapc #'usbip-disconnect devices)
+    (length devices)))
 
 ;;; ---- the device a launcher asks for (run-qemu.ps1 -Facecam)
 

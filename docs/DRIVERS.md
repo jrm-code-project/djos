@@ -345,8 +345,15 @@ one connection per device. No controller is involved and nothing is shared with 
 - Transfers: `usbip-submit` (control, bulk, interrupt, isochronous), `usbip-wait`, `usbip-cancel`
   (USBIP_CMD_UNLINK), and `usbip-control`. Several may be under way, from several threads; answers are kept
   by number until their waiter takes them. A driver finds the endpoints in `usbip-device/configuration`.
-- Not yet: a class driver of any kind (so no keyboard and no camera picture through it), and any
-  authentication or encryption: the protocol has none.
+- Not yet: a keyboard through it, and any authentication or encryption: the protocol has none.
+
+**Cameras** (`clc-runtime/camera.lisp`, DECISIONS.md D212): USB video class, one motion JPEG picture at a time.
+- `camera-snapshot` returns a JPEG file's octets, 1280x720 by default. It attaches a camera that is not
+  attached for the picture only.
+- Probe and commit (26, 34 or 48 bytes by the class version), the largest alternate setting that is needed and
+  has packets of at most 8191 bytes (usbipd-win's limit), 1.5 s for the exposure, then ten transfers of 96
+  packets at once. A picture is whole if its payloads have no error flag and it has a JPEG's start and end.
+- Not yet: moving pictures, uncompressed formats, camera controls, cameras on the xHCI driver.
 
 ---
 

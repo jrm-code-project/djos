@@ -20,7 +20,9 @@
 #   .\run-hyperv.ps1 -Facecam     give DJOS this PC's Elgato Facecam MK.2 over USB/IP (share-usb.ps1,
 #                                 usbipd-win; D211), with -Network: this terminal types (usbip-attach ...)
 #                                 at the first prompt, and Windows has the camera back when the VM is
-#                                 turned off.  DJOS has no camera driver yet, so no picture
+#                                 turned off.  (camera-snapshot) takes a picture; without this option,
+#                                 with -Network, it borrows the camera for just that long, if it is
+#                                 shared (D212)
 #   .\run-hyperv.ps1 -SelfHost    boot the self-host disk instead: no input; the target compiles the
 #                                 compiler twice and compares the results, then the VM is turned off
 #   -Genesis                      still accepted: the listener disk is the default (D97)
