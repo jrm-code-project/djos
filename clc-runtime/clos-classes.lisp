@@ -339,12 +339,19 @@
 
 ;;; ---- defining classes
 
-(eval-when (:compile-toplevel)
+
+(defun signal-program-error (control &rest arguments)
+  "Signal a SIMPLE-PROGRAM-ERROR with the supplied format control and arguments."
+  (error 'simple-program-error :format-control control :format-arguments arguments))
+
+;; DEFCLASS's expander calls it: on the host at compile time, and on the target
+(eval-when (:compile-toplevel :load-toplevel :execute)
   (defun check-defclass (slots options)
-    "Check host DEFCLASS expansions for duplicate slot names, malformed options and repeated keys."
-    ;; CLHS DEFCLASS: errors detected when the form is processed (signalled as PROGRAM-ERRORs)
+    "Refuse the malformed or repeated slots, slot options and class options of a DEFCLASS form.  The error becomes a
+PROGRAM-ERROR, as those of all expanders do (D223)."
     (let ((names (mapcar (lambda (s) (if (consp s) (car s) s)) slots)))
-      (mapl (lambda (tail) (when (member (car tail) (cdr tail)) (error "Slot ~S appears twice." (car tail))))
+      (mapl (lambda (tail)
+              (when (member (car tail) (cdr tail)) (error "Slot ~S appears twice." (car tail))))
             names))
     (dolist (spec slots)
       (when (consp spec)
@@ -366,39 +373,6 @@
             (when (do ((more (cddr tail) (cddr more))) ((atom more) nil)
                     (when (eq (car tail) (car more)) (return t)))
               (error "Initarg ~S appears twice in :DEFAULT-INITARGS." (car tail)))))))))
-
-;; DEFCLASS's expander uses it on the target too
-(defun signal-program-error (control &rest arguments)
-  "Signal a SIMPLE-PROGRAM-ERROR with the supplied format control and arguments."
-  (error 'simple-program-error :format-control control :format-arguments arguments))
-
-(defun check-defclass (slots options)
-  "Validate target DEFCLASS slot and class options, reporting malformed or duplicate entries."
-  ;; CLHS DEFCLASS: errors detected when the form is processed (signalled as PROGRAM-ERRORs)
-  (let ((names (mapcar (lambda (s) (if (consp s) (car s) s)) slots)))
-    (mapl (lambda (tail)
-            (when (member (car tail) (cdr tail)) (signal-program-error "Slot ~S appears twice." (car tail))))
-          names))
-  (dolist (spec slots)
-    (when (consp spec)
-      (let ((seen '()))
-        (unless (evenp (length (cdr spec))) (signal-program-error "Malformed slot specifier ~S." spec))
-        (do ((tail (cdr spec) (cddr tail))) ((atom tail))
-          (let ((key (car tail)))
-            (when (and (member key '(:initform :allocation :type :documentation)) (member key seen))
-              (signal-program-error "Slot option ~S appears twice." key))
-            (push key seen))))))
-  (let ((seen '()))
-    (dolist (option options)
-      (unless (consp option) (signal-program-error "Malformed class option ~S." option))
-      (when (and (member (car option) '(:metaclass :documentation :default-initargs)) (member (car option) seen))
-        (signal-program-error "Class option ~S appears twice." (car option)))
-      (push (car option) seen)
-      (when (eq (car option) :default-initargs)
-        (do ((tail (cdr option) (cddr tail))) ((atom tail))
-          (when (do ((more (cddr tail) (cddr more))) ((atom more) nil)
-                  (when (eq (car tail) (car more)) (return t)))
-            (signal-program-error "Initarg ~S appears twice in :DEFAULT-INITARGS." (car tail))))))))
 
 ;;; DEFCLASS expands into ENSURE-CLASS with the canonicalized slot specifications and class
 ;;; options of AMOP 5.4.2: an option the standard does not name is passed on as a keyword whose

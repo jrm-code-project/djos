@@ -12,19 +12,7 @@ keystate.lisp, ps2-keyboard.lisp), kept apart from the target's API."))
 
 (defvar djos-keyboard::*scancode-prefix*)   ; ps2-keyboard.lisp's, for the code below to be compiled before it is loaded
 
-(defun load-keyboard-core ()
-  "Evaluates the forms of the three keyboard files in DJOS-KEYBOARD (their IN-PACKAGE and IMPORT
-forms skipped)."
-  (let ((*package* (find-package "DJOS-KEYBOARD")))
-    (dolist (file '("clc-runtime/keyboard-events.lisp" "clc-runtime/keystate.lisp"
-                    "clc-runtime/ps2-keyboard.lisp"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
-            (eval form)))))))
-
-(load-keyboard-core)
+(load-runtime-files "DJOS-KEYBOARD" '("keyboard-events" "keystate" "ps2-keyboard"))
 
 (in-suite clc)
 

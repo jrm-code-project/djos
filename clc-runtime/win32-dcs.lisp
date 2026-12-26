@@ -151,29 +151,6 @@ draw on."
   "Fill RECT (x1 y1 x2 y2 in DC's coordinates) with PIXEL, within the pieces DC may draw on (D158)."
   (w-call-with-painter dc (lambda (paint) (funcall paint (first rect) (second rect) (third rect) (fourth rect) pixel))))
 
-(defun w-surface-text (dc x y string foreground background &optional (scale 1))
-  "Draw STRING at X, Y of DC in the 8 by 16 font, each font pixel SCALE pixels square (D159), FOREGROUND on
-BACKGROUND (NIL: transparent), within the pieces DC may draw on (D158)."
-  (let ((font (console-font-address)))
-    (w-call-with-painter
-     dc (lambda (paint)
-          (when background
-            (funcall paint x y (+ x (* 8 scale (length string))) (+ y (* 16 scale)) background))
-          (dotimes (k (length string))
-            (let ((code (char-code (char string k))))
-              (dotimes (row 16)
-                (let ((bits (%mem-ref8 (+ font (* 16 (- (if (<= 32 code 126) code 63) 32)) row))))
-                  (unless (zerop bits)
-                    ;; runs of set bits, each one rectangle
-                    (let next ((column 0))
-                      (when (< column 8)
-                        (if (logbitp (- 7 column) bits)
-                            (let ((end (or (position-if-not (lambda (c) (logbitp (- 7 c) bits)) '(0 1 2 3 4 5 6 7) :start column) 8)))
-                              (funcall paint (+ x (* scale (+ (* 8 k) column))) (+ y (* scale row))
-                                       (+ x (* scale (+ (* 8 k) end))) (+ y (* scale (1+ row))) foreground)
-                              (next end))
-                            (next (1+ column))))))))))))))
-
 (defun w-surface-width (dc)
   "Return the width in pixels of the surface underlying DC."
   (multiple-value-bind (p w) (w-dc-surface dc) (declare (ignore p)) w))

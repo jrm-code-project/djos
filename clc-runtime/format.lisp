@@ -400,15 +400,19 @@ the directive formats, so callers must take that one afterwards."
                     ((>= k (length digits)) (concatenate 'string digits (make-string (- k (length digits)) :initial-element #\0) ".0"))
                     (t (concatenate 'string (subseq digits 0 k) "." (subseq digits k)))))))))
 
+(defun format-float (stream d defaults receiver)
+  "Print the next argument for the directive D, whose parameters default to DEFAULTS: call RECEIVER with it as a float and
+the parameters' values.  What is no real number is printed as ~wD does, w being the first parameter."
+  (let* ((parameters (let ((index -1)) (mapcar (lambda (default) (format-parameter-value d (incf index) default)) defaults)))
+         (x (next-argument d)))
+    (cond ((not (realp x)) (format-write stream (make-directive #\D (list (first parameters)) nil nil 0 0) x nil))
+          (t (apply receiver (if (floatp x) x (to-single x)) parameters)))))
+
 (defun format-fixed (stream d)
   "Format the next argument according to the fixed-point ~F parameters."
-  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (k (format-parameter-value d 2 0))
-         (overflow (format-parameter-value d 3 nil)) (pad (format-parameter-value d 4 #\Space))
-         (x (next-argument d)))
-    (if (not (realp x))
-        (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
-        (let ((x (if (floatp x) x (to-single x))))
-          (write-string (fixed-string x w digits k overflow pad (format-directive/at d)) stream)))))
+  (format-float stream d '(nil nil 0 nil #\Space)
+                (lambda (x w digits k overflow pad)
+                  (write-string (fixed-string x w digits k overflow pad (format-directive/at d)) stream))))
 
 (defun decimal-rational (x)
   "The rational of a float's shortest printed digits (the value format rounds), else X."
@@ -442,14 +446,9 @@ the directive formats, so callers must take that one afterwards."
 
 (defun format-exponential (stream d)
   "Interpret ~E field and exponent parameters and emit exponential notation."
-  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
-         (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
-         (marker (format-parameter-value d 6 nil))
-         (x (next-argument d)))
-    (if (not (realp x))
-        (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
-        (let ((x (if (floatp x) x (to-single x))))
-          (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d)) stream)))))
+  (format-float stream d '(nil nil nil 1 nil #\Space nil)
+                (lambda (x w digits e k overflow pad marker)
+                  (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d)) stream))))
 
 (defun exponential-string (x w d e k overflow pad marker plus)
   "Build a scaled mantissa and exponent string with the specified marker and field constraints."
@@ -483,22 +482,18 @@ the directive formats, so callers must take that one afterwards."
 
 (defun format-general (stream d)
   "Select fixed or exponential output for ~G based on the decimal exponent and precision."
-  (let* ((w (format-parameter-value d 0 nil)) (digits (format-parameter-value d 1 nil)) (e (format-parameter-value d 2 nil))
-         (k (format-parameter-value d 3 1)) (overflow (format-parameter-value d 4 nil)) (pad (format-parameter-value d 5 #\Space))
-         (marker (format-parameter-value d 6 nil))
-         (x (next-argument d)))
-    (if (not (realp x))
-        (format-write stream (make-directive #\D (list w) nil nil 0 0) x nil)
-        (let* ((x (if (floatp x) x (to-single x)))
-               (n (if (zerop x) 0 (nth-value 1 (decimal-float-digits (abs x)))))
-               (ee (if e (+ e 2) 4))
-               (ww (if w (- w ee) nil))
-               (dd (or digits (max (length (float-digits-or-zero x)) (min n 7))))
-               (dd2 (- dd n)))
-          (if (<= 0 dd2 dd)
-              (progn (write-string (fixed-string x ww dd2 0 overflow pad (format-directive/at d)) stream)
-                     (dotimes (i ee) (write-char #\Space stream)))
-              (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d)) stream))))))
+  (format-float stream d '(nil nil nil 1 nil #\Space nil)
+                (lambda (x w digits e k overflow pad marker)
+                  (let* ((n (if (zerop x) 0 (nth-value 1 (decimal-float-digits (abs x)))))
+                         (ee (if e (+ e 2) 4))
+                         (ww (if w (- w ee) nil))
+                         (dd (or digits (max (length (float-digits-or-zero x)) (min n 7))))
+                         (dd2 (- dd n)))
+                    (cond ((<= 0 dd2 dd)
+                           (write-string (fixed-string x ww dd2 0 overflow pad (format-directive/at d)) stream)
+                           (dotimes (i ee) (write-char #\Space stream)))
+                          (t (write-string (exponential-string x w digits e k overflow pad marker (format-directive/at d))
+                                           stream)))))))
 
 (defun float-digits-or-zero (x)
   "Return a single zero digit for zero or the shortest digits and decimal position of the magnitude."

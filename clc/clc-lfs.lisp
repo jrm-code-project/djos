@@ -13,17 +13,7 @@ check recovery without booting the target.")
 
 (in-package "DJOS-CLC-TEST")
 
-(defun load-lfs-core ()
-  "Evaluates the forms of clc-runtime/bytes.lisp and lfs.lisp in DJOS-LFS (their IN-PACKAGE skipped)."
-  (let ((*package* (find-package "DJOS-LFS")))
-    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/lfs.lisp"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
-            (eval form)))))))
-
-(load-lfs-core)
+(load-runtime-files "DJOS-LFS" '("bytes" "lfs"))
 
 ;;; ---- a disk in memory, which can record its writes
 

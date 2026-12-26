@@ -14,23 +14,12 @@
 fonts D160's Win32 programs draw text with: name, size and SHA-256 of each.")
 
 (defun inconsolata-files ()
-  "The pathnames of *INCONSOLATA*'s files, fetched into build/inconsolata/VERSION/ with the host's curl when
-missing, and checked against their sizes and SHA-256 every time."
+  "The pathnames of *INCONSOLATA*'s files, in build/inconsolata/VERSION/ (FETCH-PINNED-FILE)."
   (let ((version (getf *inconsolata* :version)))
     (mapcar (lambda (pin)
               (destructuring-bind (name size sha) pin
-                (let ((path (djos-build-file (format nil "build/inconsolata/~A/~A" version name))))
-                  (unless (probe-file path)
-                    (ensure-directories-exist path)
-                    (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring path)
-                                            (format nil "https://github.com/googlefonts/Inconsolata/releases/download/v~A/~A"
-                                                    version name))
-                                      :error-output t))
-                  (let* ((bytes (read-octets-file path)) (found (sha256-hex bytes)))
-                    (unless (and (= (length bytes) size) (string= found sha))
-                      (delete-file path)
-                      (error "~A has ~D bytes and SHA-256 ~A; the pin says ~D and ~A." path (length bytes) found size sha)))
-                  path)))
+                (fetch-pinned-file (format nil "https://github.com/googlefonts/Inconsolata/releases/download/v~A/~A" version name)
+                                   sha (djos-build-file (format nil "build/inconsolata/~A/~A" version name)) size)))
             (getf *inconsolata* :files))))
 
 (defun inconsolata-extra-files (directory)
@@ -65,18 +54,8 @@ from Google Fonts (axes wght and wdth, 74 named instances; gvar, avar, HVAR) and
   (mapcar #'pinned-file *variable-fonts*))
 
 (defun pinned-file (pin)
-  "The pathname of the file PIN names, (url path size sha256), PATH under the repository: fetched with the host's
-curl when missing, checked against its size and SHA-256 every time."
-  (destructuring-bind (url name size sha) pin
-    (let ((path (djos-build-file name)))
-      (unless (probe-file path)
-        (ensure-directories-exist path)
-        (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring path) url) :error-output t))
-      (let* ((bytes (read-octets-file path)) (found (sha256-hex bytes)))
-        (unless (and (= (length bytes) size) (string= found sha))
-          (delete-file path)
-          (error "~A has ~D bytes and SHA-256 ~A; the pin says ~D and ~A." path (length bytes) found size sha)))
-      path)))
+  "The pathname of the file PIN names, (url path size sha256), PATH under the repository (FETCH-PINNED-FILE)."
+  (destructuring-bind (url name size sha) pin (fetch-pinned-file url sha (djos-build-file name) size)))
 
 (defun octets-builder ()
   "A function of (KIND VALUE) that appends to a byte buffer: KIND :u8 :u16 :u32 (little-endian), :b16 :b32

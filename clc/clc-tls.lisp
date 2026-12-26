@@ -19,17 +19,7 @@
 
 (in-package "DJOS-CLC-TEST")
 
-(defun load-tls-core ()
-  "Evaluate the forms of clc-runtime/bytes.lisp, sha256.lisp, crypto.lisp, x509.lisp and tls.lisp in DJOS-TLS."
-  (let ((*package* (find-package "DJOS-TLS")))
-    (dolist (file '("bytes" "sha256" "crypto" "x509" "tls"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" file)))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
-            (eval form)))))))
-
-(load-tls-core)
+(load-runtime-files "DJOS-TLS" '("bytes" "sha256" "crypto" "x509" "tls"))
 
 (in-suite clc)
 

@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Duplicates, pointless wrappers and dead code are gone (2026-12-26), 280 lines net.  In the runtime: the parameters of `~F`,
+  `~E` and `~G` are read in one place (`format-float`), a changed FAT entry is written by `vol-patch-dirent` alone,
+  KeSetTimer and KeSetTimerEx share `nt-arm-timer`, calls into ring 3 with any number of arguments go through
+  `w-call-words`, and the list and tree views share `w-call-with-custom-drawing` and `w-ask-display-info`.  The helpers of
+  DEFCLASS's, DEFMETHOD's and DEFINE-METHOD-COMBINATION's expanders are defined once, for the host and the target
+  (`eval-when` with all three situations), so the exception in `runtime-functions-defined-once` for one of them is gone.  In
+  the tests: one loader of portable runtime files (`load-runtime-files`), one fetcher of pinned files (`fetch-pinned-file`,
+  which now downloads beside the file and moves it in place), one Go build.  Host suites, the ANSI suite and 28 affected tests
+  pass.
 - Errors that work went on after are told of (2026-12-26).  New macro `reporting-errors` (macros.lisp): BODY's values, or NIL
   after an error, which `report-failure` tells of once a boot for its site and type.  It replaces `ignore-errors` where nobody
   else would hear of the error: reading a file's date and listing a volume (process-files.lisp), closing what a process left

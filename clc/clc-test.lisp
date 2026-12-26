@@ -222,6 +222,18 @@ Returns the serial output."
   (with-open-file (in pathname :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
 
+(defun load-runtime-files (package names)
+  "Evaluate on the host, in PACKAGE, the forms of the portable runtime files NAMES, but for their IN-PACKAGE, and IMPORTs
+into COMMON-LISP-USER that serve the target."
+  (let ((*package* (find-package package)))
+    (dolist (name names)
+      (with-open-file (in (asdf:system-relative-pathname "djos-clc" (format nil "clc-runtime/~A.lisp" name)))
+        (let next ()
+          (let ((form (read in nil in)))
+            (unless (eq form in)
+              (unless (and (consp form) (member (car form) '("IN-PACKAGE" "IMPORT") :test #'string=)) (eval form))
+              (next))))))))
+
 (defun text-octets (string)
   "STRING's character codes, all below 256, as octets."
   (map '(vector (unsigned-byte 8)) #'char-code string))

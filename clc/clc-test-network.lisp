@@ -46,12 +46,13 @@ address with ARP and gets replies to ICMP echo requests from it; received frames
 ;;; UDP servers on the host's 127.0.0.1, which the guest reaches as 10.0.2.2: an echo, and a DNS
 ;;; server that knows one name
 
-(defun udp-server-socket ()
-  "A non-blocking UDP socket bound to an ephemeral port of 127.0.0.1; the socket and its port."
-  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :datagram :protocol :udp)))
-    (funcall (find-symbol "SOCKET-BIND" "SB-BSD-SOCKETS") socket #(127 0 0 1) 0)
-    (funcall (fdefinition (list 'setf (find-symbol "NON-BLOCKING-MODE" "SB-BSD-SOCKETS"))) t socket)
-    (values socket (nth-value 1 (funcall (find-symbol "SOCKET-NAME" "SB-BSD-SOCKETS") socket)))))
+(defun udp-server-socket (&key ipv6?)
+  "A non-blocking UDP socket bound to an ephemeral port of 127.0.0.1, or of ::1 if IPV6?; the socket and its port."
+  (flet ((sockets (name) (find-symbol name "SB-BSD-SOCKETS")))
+    (let ((socket (make-instance (sockets (if ipv6? "INET6-SOCKET" "INET-SOCKET")) :type :datagram :protocol :udp)))
+      (funcall (sockets "SOCKET-BIND") socket (if ipv6? #(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1) #(127 0 0 1)) 0)
+      (funcall (fdefinition (list 'setf (sockets "NON-BLOCKING-MODE"))) t socket)
+      (values socket (nth-value 1 (funcall (sockets "SOCKET-NAME") socket))))))
 
 (defun udp-serve (socket reply)
   "Answers every datagram waiting on SOCKET with (funcall REPLY bytes), unless that is NIL."

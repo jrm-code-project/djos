@@ -220,37 +220,21 @@
 
 ;;; ---- methods
 
-;; DEFMETHOD's expander uses it: once for the host (compile time), once for the target
-(eval-when (:compile-toplevel)
-(defun method-lambda-list-parts (lambda-list)
-  "Split a specialized lambda list into plain parameters and specializer forms at host compile time."
-  ;; (values plain-lambda-list specializer-forms)
-  (let ((plain '()) (specializers '()) (required t))
-    (dolist (item lambda-list)
-      (cond ((member item lambda-list-keywords) (setq required nil) (push item plain))
-            ((and required (consp item))
-             (push (first item) plain)
-             (push (let ((s (second item)))
-                     (if (and (consp s) (eq (car s) 'eql)) `(list 'eql ,(second s)) `',s))
-                   specializers))
-            (required (push item plain) (push ''t specializers))
-            (t (push item plain))))
-    (values (nreverse plain) (nreverse specializers)))))
-
-(defun method-lambda-list-parts (lambda-list)
-  "Return the plain lambda list and specializer forms for target method expansion."
-  ;; (values plain-lambda-list specializer-forms)
-  (let ((plain '()) (specializers '()) (required t))
-    (dolist (item lambda-list)
-      (cond ((member item lambda-list-keywords) (setq required nil) (push item plain))
-            ((and required (consp item))
-             (push (first item) plain)
-             (push (let ((s (second item)))
-                     (if (and (consp s) (eq (car s) 'eql)) `(list 'eql ,(second s)) `',s))
-                   specializers))
-            (required (push item plain) (push ''t specializers))
-            (t (push item plain))))
-    (values (nreverse plain) (nreverse specializers))))
+;; DEFMETHOD's expander calls it: on the host at compile time, and on the target
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun method-lambda-list-parts (lambda-list)
+    "The plain lambda list of a specialized LAMBDA-LIST, and the forms of its specializers."
+    (let ((plain '()) (specializers '()) (required t))
+      (dolist (item lambda-list)
+        (cond ((member item lambda-list-keywords) (setq required nil) (push item plain))
+              ((and required (consp item))
+               (push (first item) plain)
+               (push (let ((s (second item)))
+                       (if (and (consp s) (eq (car s) 'eql)) `(list 'eql ,(second s)) `',s))
+                     specializers))
+              (required (push item plain) (push ''t specializers))
+              (t (push item plain))))
+      (values (nreverse plain) (nreverse specializers)))))
 
 ;;; A method function (AMOP 5.4.5 and RUNTIME.md 2.1) takes the list of arguments and the list of
 ;;; next methods.  DEFMETHOD compiles the function the standard MAKE-METHOD-LAMBDA would make, and

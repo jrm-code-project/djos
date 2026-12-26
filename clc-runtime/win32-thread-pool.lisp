@@ -51,7 +51,7 @@
                (destructuring-bind (work function arguments) (pop (w-pool/queue pool))
                  (let ((instance (w-allocate 64 t)))
                    (setf (gethash instance (win32/works *w*)) (list :instance))
-                   (unwind-protect (apply (if (> (length arguments) 4) #'w-call-back-more #'%w-call-back) function
+                   (unwind-protect (w-call-words function
                                           (mapcar (lambda (a) (if (eq a :instance) instance a)) arguments))
                      (w-instance-done instance)
                      (when work (decf (w-work/pending work)) (w-notify work)))))

@@ -108,67 +108,61 @@ collapsible group's (STATE's LVGS_COLLAPSIBLE, D163) with a chevron at its end, 
         (t nil)))
 
 (defun w-paint-listview (control canvas x y width height ink field focus?)
-  "Draw the list view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160) and, for an LVS_OWNERDATA
-list, LVN_ODCACHEHINT first; its items as its view shows them."
+  "Draw the list view CONTROL, its items as its view shows them, after LVN_ODCACHEHINT for an LVS_OWNERDATA list."
   (let* ((view (w-listview-of control))
          (count (w-listview-count control)) (first (w-listview-first control))
          (last (min count (+ first (w-listview-page control))))
          (rows-top (w-listview-rows-top control)) (gray (w-color 192 192 192))
          (report? (eq (w-listview-view control) :report))
-         (grid? (and report? (logtest (w-listview/extended view) 1)))
-         (dc (and *w-painting* (w-control-dc control)))
-         (whole (list 0 0 (w-control/width control) (w-control/height control)))
-         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
-    (unwind-protect
-         (let ((answer (if dc (w-custom-draw control 1 dc whole 0 0 0 colors) 0)))
-           (when (and dc (w-style? control #x1000) (< first last))
-             (w-control-notify control -113 32 (lambda (block)                       ; LVN_ODCACHEHINT
-                                                 (w-put-u32 (+ block 24) first) (w-put-u32 (+ block 28) (1- last)))))
-           (multiple-value-bind (lefts columns) (w-listview-columns-x control)
-             (w-each-piece
-              (lambda ()
-                (fill-rectangle canvas x y width height field)
-                (when (w-listview-header? control)
-                  (fill-rectangle canvas (+ x 2) (+ y 2) (- width 4) 20 gray)
-                  (mapc (lambda (left column)
-                          (w-draw-bevel canvas (+ x left) (+ y 2) (second column) 20 t)
-                          (w-draw-label canvas (+ x left 4) (+ y 4) (min (+ x width -2) (+ x left (second column) -2))
-                                        (first column) nil ink gray))
-                        lefts columns))))
-             (unless (logtest answer 4)                                               ; CDRF_SKIPDEFAULT
-               (if (w-listview-grouped? control)
-                   ;; D161: a header before each group's items
-                   (mapc (lambda (line row)
-                           (if (integerp line)
-                               (w-paint-lvitem control canvas x y line ink field focus? dc answer)
-                               (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field
-                                                     (w-listview-group-state control (second line)))))
-                         (nthcdr (w-listview/top view) (w-listview-lines control))
-                         (map-range 0 (w-listview-page control) #'identity))
-                   (if (w-listview-icon-groups? control)
-                       ;; D162: the icon views in groups, a header across the view above each
-                       (dolist (place (w-listview-group-layout control))
-                         (let* ((entry (first place)) (rect (w-listview-group-place control entry)))
-                           (when rect
-                             (if (integerp entry)
-                                 (w-paint-lvitem control canvas x y entry ink field focus? dc answer)
-                                 (w-paint-group-header canvas (+ x (first rect)) (+ y (second rect) 2)
-                                                       (+ x (third rect)) (third entry) field
-                                                       (w-listview-group-state control (second entry)))))))
-                       (do ((k first (1+ k))) ((>= k last))
-                         (w-paint-lvitem control canvas x y k ink field focus? dc answer)))))
-             (w-each-piece
-              (lambda ()
-                (when grid?
-                  (dotimes (row (w-listview-rows control))
-                    (fill-rectangle canvas (+ x 2) (+ y rows-top (* (1+ row) +w-row+) -1) (- width 4) 1 gray))
-                  (mapc (lambda (left column)
-                          (fill-rectangle canvas (+ x left (second column) -1) (+ y rows-top) 1 (- height rows-top 2) gray))
-                        lefts columns))
-                (w-draw-bevel canvas x y width height nil))))
-           (when (and dc (logtest answer #x10))                                       ; CDRF_NOTIFYPOSTPAINT
-             (w-custom-draw control 2 dc whole 0 0 0 colors)))
-      (when dc (w-forget-dc dc)))))
+         (grid? (and report? (logtest (w-listview/extended view) 1))))
+    (w-call-with-custom-drawing
+     control ink field
+     (lambda (dc answer)
+       (when (and dc (w-style? control #x1000) (< first last))
+         (w-control-notify control -113 32 (lambda (block)                       ; LVN_ODCACHEHINT
+                                             (w-put-u32 (+ block 24) first) (w-put-u32 (+ block 28) (1- last)))))
+       (multiple-value-bind (lefts columns) (w-listview-columns-x control)
+         (w-each-piece
+          (lambda ()
+            (fill-rectangle canvas x y width height field)
+            (when (w-listview-header? control)
+              (fill-rectangle canvas (+ x 2) (+ y 2) (- width 4) 20 gray)
+              (mapc (lambda (left column)
+                      (w-draw-bevel canvas (+ x left) (+ y 2) (second column) 20 t)
+                      (w-draw-label canvas (+ x left 4) (+ y 4) (min (+ x width -2) (+ x left (second column) -2))
+                                    (first column) nil ink gray))
+                    lefts columns))))
+         (unless (logtest answer 4)                                               ; CDRF_SKIPDEFAULT
+           (if (w-listview-grouped? control)
+               ;; D161: a header before each group's items
+               (mapc (lambda (line row)
+                       (if (integerp line)
+                           (w-paint-lvitem control canvas x y line ink field focus? dc answer)
+                           (w-paint-group-header canvas (+ x 2) (+ y rows-top (* row +w-row+)) (+ x width -2) (third line) field
+                                                 (w-listview-group-state control (second line)))))
+                     (nthcdr (w-listview/top view) (w-listview-lines control))
+                     (map-range 0 (w-listview-page control) #'identity))
+               (if (w-listview-icon-groups? control)
+                   ;; D162: the icon views in groups, a header across the view above each
+                   (dolist (place (w-listview-group-layout control))
+                     (let* ((entry (first place)) (rect (w-listview-group-place control entry)))
+                       (when rect
+                         (if (integerp entry)
+                             (w-paint-lvitem control canvas x y entry ink field focus? dc answer)
+                             (w-paint-group-header canvas (+ x (first rect)) (+ y (second rect) 2)
+                                                   (+ x (third rect)) (third entry) field
+                                                   (w-listview-group-state control (second entry)))))))
+                   (do ((k first (1+ k))) ((>= k last))
+                     (w-paint-lvitem control canvas x y k ink field focus? dc answer)))))
+         (w-each-piece
+          (lambda ()
+            (when grid?
+              (dotimes (row (w-listview-rows control))
+                (fill-rectangle canvas (+ x 2) (+ y rows-top (* (1+ row) +w-row+) -1) (- width 4) 1 gray))
+              (mapc (lambda (left column)
+                      (fill-rectangle canvas (+ x left (second column) -1) (+ y rows-top) 1 (- height rows-top 2) gray))
+                    lefts columns))
+            (w-draw-bevel canvas x y width height nil))))))))
 
 (defun w-listview-changed (control k old new)
   "Tell CONTROL's parent that item K's state went from OLD to NEW (LVN_ITEMCHANGED); first ask it
@@ -945,25 +939,15 @@ else a checkbox's (1 unchecked, 2 checked)."
 (defun w-listview-dispinfo (control k subitem want-text? want-image? param)
   "Ask CONTROL's parent for item K's text in the column SUBITEM (WANT-TEXT?) and image (WANT-IMAGE?) by
 LVN_GETDISPINFO, on the paint path; the text and the image."
-  (let* ((wide? (w-control/wide control)) (size 260)
-         (buffer (if want-text? (w-allocate (* 2 size) t) 0)) (text "") (image -2))
-    (unwind-protect
-         (w-control-notify control (if wide? -177 -150) 112
-                           (lambda (block)
-                             (w-put-u32 (+ block 24) (logior (if want-text? 1 0) (if want-image? 2 0)))
-                             (w-put-u32 (+ block 28) k)
-                             (w-put-u32 (+ block 32) subitem)
-                             (w-put-u64 (+ block 48) buffer)
-                             (w-put-u32 (+ block 56) (if want-text? size 0))
-                             (w-put-u64 (+ block 64) param))
-                           (w-notify-target control) (w-control/id control)
-                           (lambda (block)
-                             (when want-text?
-                               (let ((pointer (w-u64 (+ block 48))))
-                                 (setq text (if (or (zerop pointer) (= pointer #xFFFFFFFFFFFFFFFF)) "" (w-text-at pointer wide?)))))
-                             (when want-image? (setq image (w-s32 (w-u32 (+ block 60)))))))
-      (unless (zerop buffer) (w-free buffer)))
-    (values text image)))
+  (let ((image -2))
+    (values (w-ask-display-info control (if (w-control/wide control) -177 -150) 112
+                                (logior (if want-text? 1 0) (if want-image? 2 0)) want-text?
+                                (lambda (block)
+                                  (w-put-u32 (+ block 28) k)
+                                  (w-put-u32 (+ block 32) subitem)
+                                  (w-put-u64 (+ block 64) param))
+                                (lambda (block) (when want-image? (setq image (w-s32 (w-u32 (+ block 60)))))))
+            image)))
 
 (defun w-lvitem-shown (control k item subitem)
   "Item K's (ITEM's) text in the column SUBITEM and its image as they show: asked of the program on the paint path

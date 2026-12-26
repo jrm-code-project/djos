@@ -383,14 +383,10 @@ no value: :ZERO-DENOMINATOR or :FLOAT-OVERFLOW."
               (multiple-value-bind (number ok) (parse-float-token token)
                 (values number ok)))))))
 
-(defun digit-value (c base)
-  "Return the digit weight of C in BASE or NIL if C is not a digit in that base."
-  (digit-char-p c base))
-
 (defun digits? (token start end base)
   "True if the characters of TOKEN from START below END are all digits in BASE."
   (do ((k start (+ k 1))) ((>= k end) t)
-    (unless (digit-value (char token k) base) (return nil))))
+    (unless (digit-char-p (char token k) base) (return nil))))
 
 (defun parse-integer-or-ratio (token base)
   "Parse a signed rational, returning a second value of T or :ZERO-DENOMINATOR on recognition."

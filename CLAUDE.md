@@ -86,7 +86,7 @@ The `clc*.lisp` sources and `lap-target.lisp` are in `clc/`, including the host 
   - Conversion must not decide closure or exit questions; analysis must not call `gensym`. Check a compiler refactor by comparing COFF bytes before and after.
   - Host packages shadow `LET` with `DJOS-LET:LET`: write `cl:let` where CLC means the symbol itself. `*host-to-target-packages*` must stay one-to-one.
   - Runtime toplevel forms run in `*runtime-files*` order: load-time code must not call functions from later files (guard with `fboundp`). Genesis code must not call a function a warm module defines.
-  - A helper function a macro expander calls must be defined twice: in `(eval-when (:compile-toplevel) ...)` and as a plain `defun`.
+  - A helper function a macro expander calls must exist on the host and on the target: define it once, in `(eval-when (:compile-toplevel :load-toplevel :execute) ...)`.
   - Corpora share package `DJOS-CL-USER`: don't reuse a name another corpus defines differently.
   - A `defun` named like a `defstruct` accessor silently replaces the accessor.
 - **Images** (`save-lisp-and-die`, image and executable disks): before changing them, read `docs/notes/images.md`. Always: a runtime file whose variables hold per-boot machine state (DMA addresses, devices, mounts) must list them in `*boot-state*`.

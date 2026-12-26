@@ -82,15 +82,9 @@ old chain freed, flush."
         (link-chain v new)
         (fat-write v)
         (vflush v)
-        (if e
-            (multiple-value-bind (date time) (fat-now)
-              (let ((o (dirent/offset e)))
-                (put-u16 bytes (+ o 20) (ash cluster -16)) (put-u16 bytes (+ o 26) (logand cluster #xFFFF))
-                (put-u32 bytes (+ o 28) size)
-                (put-u16 bytes (+ o 22) time) (put-u16 bytes (+ o 24) date)
-                (write-directory-range v bytes chain o (+ o #.djos-constants:+fat-dirent-bytes+))))
-            (insert-entries v directory (name-entries name (taken-short-names v directory) #x20 cluster size)))
-        (vflush v)
+        (cond (e (vol-patch-dirent v bytes chain e cluster size))
+              (t (insert-entries v directory (name-entries name (taken-short-names v directory) #x20 cluster size))
+                 (vflush v)))
         (when old
           (free-chain v old)
           (fat-write v)

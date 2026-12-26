@@ -203,9 +203,10 @@
 ;;; order (supplied-p variables after theirs), and the forms they name for a generic function:
 ;;; arguments the generic function does not take read as NIL or the default
 
-(eval-when (:compile-toplevel)
+;; DEFINE-METHOD-COMBINATION's expander calls it: on the host at compile time, and on the target
+(eval-when (:compile-toplevel :load-toplevel :execute)
   (defun mc-argument-variables (lambda-list)
-    "Collect host expansion variables for :ARGUMENTS, including supplied-p parameters in order."
+    "The variables of an :ARGUMENTS LAMBDA-LIST in order, each supplied-p variable after its parameter."
     (let ((state :required) (variables '()))
       (dolist (p lambda-list (nreverse variables))
         (cond ((member p '(&optional &rest &body &key &whole &aux))
@@ -220,22 +221,6 @@
                  (when (and (consp p) (third p)) (push (third p) variables))))
               (t (push (if (consp p) (car p) p) variables)
                  (when (and (consp p) (eq state '&optional) (third p)) (push (third p) variables))))))))
-(defun mc-argument-variables (lambda-list)
-  "List target method combination variables with each supplied-p name after its parameter."
-  (let ((state :required) (variables '()))
-    (dolist (p lambda-list (nreverse variables))
-      (cond ((member p '(&optional &rest &body &key &whole &aux))
-             (setq state (if (eq p '&body) '&rest p)))
-            ((eq p '&allow-other-keys))
-            ((member state '(:required &rest &whole))
-             (push (if (consp p) (car p) p) variables)
-             (when (eq state '&whole) (setq state :required)))
-            ((eq state '&key)
-             (let ((spec (if (consp p) (car p) p)))
-               (push (if (consp spec) (second spec) spec) variables)
-               (when (and (consp p) (third p)) (push (third p) variables))))
-            (t (push (if (consp p) (car p) p) variables)
-               (when (and (consp p) (eq state '&optional) (third p)) (push (third p) variables)))))))
 
 (defun mc-argument-forms (gf lambda-list)
   "Build forms for reading :ARGUMENTS variables from GF's call arguments and defaults."

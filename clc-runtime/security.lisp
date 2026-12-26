@@ -77,9 +77,6 @@
   (make-generic-mapping :read #x120089 :write #x120116 :execute #x1200A0 :all #x1F01FF)
   "The generic mapping of files and directories, and the default.")
 
-(defparameter *device-generic-mapping* *file-generic-mapping*
-  "The generic mapping of devices: as for files.")
-
 (defparameter *access-rights*
   '((:delete . #x10000) (:read-control . #x20000) (:write-dac . #x40000) (:write-owner . #x80000)
     (:synchronize . #x100000) (:access-system-security . #x1000000) (:maximum-allowed . #x2000000)

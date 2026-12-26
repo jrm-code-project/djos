@@ -415,11 +415,6 @@
   "Return a unit float to select double precision for a double X and single precision otherwise."
   (if (double? x) 1d0 1.0))
 
-(eval-when (:compile-toplevel) (proclaim '(inline as-double)))
-(defun as-double (x)
-  "Convert X to double precision for the transcendental kernels."
-  (to-double x))
-
 (defconstant +ln2-fixed+ 235865763225513294137944142764154484399
   "Natural logarithm of two scaled by 2^128 for fixed-point exponential range reduction.") ; ln 2 * 2^128
 
@@ -537,7 +532,7 @@
 (defmacro with-real-result ((var x) &body body)
   "Bind VAR to X as a double, then convert the result of BODY to single precision unless X was double."
   ;; BODY computes a double from the double VAR; the result has X's float format
-  `(let ((,var (as-double ,x))) (float-like (progn ,@body) (result-float ,x))))
+  `(let ((,var (to-double ,x))) (float-like (progn ,@body) (result-float ,x))))
 
 (defun exp (z)
   "Compute e raised to Z, using the imaginary part as the angle for complex inputs."
@@ -575,7 +570,7 @@
          (if (zerop z)
             z
             ;; sqrt(x+iy) = sqrt((|z|+x)/2) + i sign(y) sqrt((|z|-x)/2), in double precision
-            (let* ((x (as-double (realpart z))) (y (as-double (imagpart z)))
+            (let* ((x (to-double (realpart z))) (y (to-double (imagpart z)))
                    (r (%dsqrt (%d+ (%d* x x) (%d* y y))))
                    (a (%dsqrt (%d* 0.5d0 (%d+ r (if (%d< x 0d0) (%d- 0d0 x) x)))))
                    (b (%d/ y (%d* 2d0 a)))
@@ -614,7 +609,7 @@
                (float-sign y (float pi prototype)))))
         (x-p
          (let ((prototype (if (or (double? y) (double? x)) 1d0 1.0)))
-           (float-like (datan2 (as-double y) (as-double x)) prototype)))
+           (float-like (datan2 (to-double y) (to-double x)) prototype)))
         ((complexp y)
          ;; atan z = (log(1+iz) - log(1-iz)) / 2i
          (let ((iz (* #c(0 1) y)))

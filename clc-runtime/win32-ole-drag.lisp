@@ -15,20 +15,6 @@
 (define-win32 w-ole-uninitialize ("ole32.dll" "OleUninitialize" "CoUninitialize") ()
   "The end of OLE or COM on this thread: nothing to do." 0)
 
-(defun w-call-words (address words)
-  "From the program's Lisp thread: call the program's function at ADDRESS with the argument WORDS, any after the
-fourth on the stack (Microsoft's convention); its result."
-  (destructuring-bind (&optional (a 0) (b 0) (c 0) (d 0) &rest more) words
-    (if (endp more)
-        (%w-call-back address a b c d)
-        ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end (as win32-library.lisp)
-        (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
-          (let next ((rest more) (at (- rsp 8)))
-            (unless (endp rest)
-              (w-put-u64 at (ldb (byte 64 0) (first rest)))
-              (next (rest rest) (+ at 8))))
-          (%w-call-back address a b c d nil rsp)))))
-
 (defun w-com-call (object slot &rest arguments)
   "Call method SLOT of the COM OBJECT (its vtable's SLOTth entry) with ARGUMENTS; the HRESULT, 32 bits.  The program's
 own object is called in ring 3; a DJOS object (W-COM-OF, win32-com.lisp), which a program may hand back as its own

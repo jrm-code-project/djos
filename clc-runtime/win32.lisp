@@ -383,12 +383,15 @@ process ends."
     (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
       (funcall 'w-gui-process-ended w))))
 
-(defun w-call-back-more (function a b c d &rest more)
-  "%W-CALL-BACK for a function of more than four arguments, the others on the program's stack (D152)."
-  (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
-    ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end
-    (for-each-from (- rsp 8) 8 more (lambda (at word) (w-put-u64 at word)))
-    (%w-call-back function a b c d nil rsp)))
+(defun w-call-words (function words &optional xmm)
+  "%W-CALL-BACK of FUNCTION with the argument WORDS, those after the fourth on the program's stack (D152), and XMM."
+  (destructuring-bind (&optional (a 0) (b 0) (c 0) (d 0) &rest more) words
+    (if (endp more)
+        (%w-call-back function a b c d nil nil xmm)
+        ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end
+        (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
+          (for-each-from (- rsp 8) 8 more (lambda (at word) (w-put-u64 at (ldb (byte 64 0) word))))
+          (%w-call-back function a b c d nil rsp xmm)))))
 
 (defvar *w-update* nil
   "While WM_PAINT is done, the rectangles of the screen the window's controls are drawn in again; NIL: everywhere.")

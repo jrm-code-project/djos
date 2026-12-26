@@ -291,13 +291,6 @@ MAKE-RANDOM-STATE T takes its seed from it."
       (is (search "RSTATE T" output)))))
 ;;; ---- IPv6 (net6.lisp)
 
-(defun ipv6-udp-server-socket ()
-  "A non-blocking UDP socket bound to an ephemeral port of ::1; the socket and its port."
-  (let ((socket (make-instance (find-symbol "INET6-SOCKET" "SB-BSD-SOCKETS") :type :datagram :protocol :udp)))
-    (funcall (find-symbol "SOCKET-BIND" "SB-BSD-SOCKETS") socket #(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1) 0)
-    (funcall (fdefinition (list 'setf (find-symbol "NON-BLOCKING-MODE" "SB-BSD-SOCKETS"))) t socket)
-    (values socket (nth-value 1 (funcall (find-symbol "SOCKET-NAME" "SB-BSD-SOCKETS") socket)))))
-
 (test ipv6-addresses
   "IPv6 addresses parse and print as RFC 4291 and RFC 5952 say; EUI-64 identifiers, solicited-node
 addresses and their Ethernet multicast addresses come out right; the IPv6 pseudo-header checksum
@@ -367,7 +360,7 @@ router by neighbor discovery and gets ICMPv6 echo replies from it; sends a UDP d
 an echo server on the host's ::1 (QEMU maps fec0::2 to it) and gets the answer; and still has its
 IPv4 configuration."
   (require :sb-bsd-sockets)
-  (multiple-value-bind (echo echo-port) (ipv6-udp-server-socket)
+  (multiple-value-bind (echo echo-port) (udp-server-socket :ipv6? t)
     (unwind-protect
          (let ((output
                  (boot-split

@@ -359,7 +359,7 @@ file's stand-ins, made to be replaced, and two older cases."
                                               (position #\Space line :start 7))))
                      (earlier (gethash name seen)))
                 (when (and earlier (string/= earlier "boot")
-                           (not (member name '("print-standard-object" "method-lambda-list-parts") :test #'string=)))
+                           (string/= name "print-standard-object"))
                   (push (list name earlier file) problems))
                 (setf (gethash name seen) file)))
             (next (read-line in nil))))))))

@@ -34,14 +34,6 @@ there; its status, the octets' count and an action that stores them, and a datag
                                       (let ((b (w-sockaddr (w-socket/family socket) address port)))
                                         (when (>= (w-u32 from-length) (length b)) (w-write from-address b) (w-put-u32 from-length (length b)))))))))))))))
 
-(defun w-scatter (parts octets)
-  "Write OCTETS into PARTS, (address . size) each, in order."
-  (let next ((parts parts) (at 0))
-    (when (and parts (< at (length octets)))
-      (let ((end (min (length octets) (+ at (cdr (first parts))))))
-        (when (< at end) (w-write (car (first parts)) octets at end))
-        (next (rest parts) end)))))
-
 (defun w-send-try (socket octets &optional address port)
   "A function that sends OCTETS on SOCKET, every one of a stream's, a datagram to PORT at ADDRESS or the peer's."
   (let ((sent 0))

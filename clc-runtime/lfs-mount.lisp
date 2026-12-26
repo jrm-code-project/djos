@@ -6,9 +6,6 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defparameter +lfs-partition-type+ "536D5247-8B45-4E2C-B20B-184B013C5A4A"
-  "The GPT partition type of an LFS volume.")
-
 (defstruct (lfs-mount (:conc-name lfs-mount/) (:predicate lfs-mount?)
                       (:constructor make-lfs-mount (fs partition point)) (:copier nil))
   "An open LFS volume bound to a partition and pathname prefix, with a mutex for volume operations."

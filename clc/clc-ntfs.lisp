@@ -15,18 +15,7 @@ of a Windows fixture and on disks modified by the guest.")
 
 (in-package "DJOS-CLC-TEST")
 
-(defun load-ntfs-core ()
-  "Evaluates the forms of clc-runtime/bytes.lisp, ntfs.lisp and ntfs-write.lisp in DJOS-NTFS (their
-IN-PACKAGE skipped)."
-  (let ((*package* (find-package "DJOS-NTFS")))
-    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/ntfs.lisp" "clc-runtime/ntfs-write.lisp"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
-            (eval form)))))))
-
-(load-ntfs-core)
+(load-runtime-files "DJOS-NTFS" '("bytes" "ntfs" "ntfs-write"))
 
 ;;; ---- the fixture: the disk as "DJOSNTF1", its length (u64), then pieces of (zeros u32, literal
 ;;; length u32, the literal bytes), the runs of 16 or more zeros left out.  Packing changes one thing
@@ -90,12 +79,17 @@ Check the signature and assert that zero runs and literals fill the declared siz
         (assert (= o (length disk)))
         disk))))
 
-(defun fixture-volume (disk)
-  "Opens the NTFS volume of the first GPT partition of DISK (octets)."
+(defun fixture-volume (disk &key writable?)
+  "The NTFS volume of the first GPT partition of DISK (octets), opened; WRITABLE? for changes, written into DISK."
   (let* ((entry 1024) (first (djos-ntfs::u64 disk (+ entry 32))) (last (djos-ntfs::u64 disk (+ entry 40))))
-    (djos-ntfs::ntfs-open (lambda (sector count)
-                            (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
-                          (+ (- last first) 1))))
+    (apply #'djos-ntfs::ntfs-open
+           (lambda (sector count) (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
+           (+ (- last first) 1)
+           (when writable?
+             (list :write (lambda (sector octets)
+                            (assert (zerop (mod (length octets) 512)))
+                            (replace disk octets :start1 (* 512 (+ first sector))))
+                   :flush (lambda () t))))))
 
 (defun ntfs-block? (octets k &optional (o (* k 4096)))
   "True if the 4 KiB at O of OCTETS (by default its K-th block) are the fixture's block K: its name,
@@ -190,17 +184,6 @@ data; a volume without an NTFS boot sector does not open."
 
 ;;; ---- writing (D71)
 
-(defun writable-fixture-volume (disk)
-  "Opens the NTFS volume of the first GPT partition of DISK (octets) for changes, written into DISK."
-  (let* ((entry 1024) (first (djos-ntfs::u64 disk (+ entry 32))) (last (djos-ntfs::u64 disk (+ entry 40))))
-    (djos-ntfs::ntfs-open (lambda (sector count)
-                            (subseq disk (* 512 (+ first sector)) (* 512 (+ first sector count))))
-                          (+ (- last first) 1)
-                          :write (lambda (sector octets)
-                                   (assert (zerop (mod (length octets) 512)))
-                                   (replace disk octets :start1 (* 512 (+ first sector))))
-                          :flush (lambda () t))))
-
 (defun ntfs-tree (fs)
   "Every file of the volume but those of System Volume Information: a hash table, path -> octets."
   (let ((tree (make-hash-table :test #'equal)))
@@ -224,7 +207,7 @@ against the volume bitmap, independently of the files visible in directories."
 (defun change-ntfs-fixture (disk)
   "Changes the fixture volume of DISK as a user would, then closes it: the tree of files expected,
 a hash table path -> octets."
-  (let* ((fs (writable-fixture-volume disk))
+  (let* ((fs (fixture-volume disk :writable? t))
          (tree (ntfs-tree fs)))
     (labels ((store (path octets &optional (prefix 0) (suffix 0))
                "Write OCTETS at PATH, PREFIX and SUFFIX bytes as they were, and record them in the expected tree."
@@ -317,9 +300,9 @@ what was deleted are free again."
         "readme.txt keeps its alternate data stream")
     (is (not (djos-ntfs::ntfs-volume-dirty? fs)))
     (is (equalp log (ntfs-log-octets disk)) "the $LogFile is untouched")
-    (is (null (djos-ntfs::ntfs-write-problem (writable-fixture-volume disk))) "it can be changed again")
+    (is (null (djos-ntfs::ntfs-write-problem (fixture-volume disk :writable? t))) "it can be changed again")
     ;; a file stored then deleted gives its clusters back
-    (let* ((fs (writable-fixture-volume disk)) (free (ntfs-free-clusters fs)))
+    (let* ((fs (fixture-volume disk :writable? t)) (free (ntfs-free-clusters fs)))
       (djos-ntfs::ntfs-store fs "transient.bin" (make-array 200000 :element-type '(unsigned-byte 8) :initial-element 1))
       (is (= (ntfs-free-clusters fs) (- free (ceiling 200000 4096))))
       (djos-ntfs::ntfs-delete fs "transient.bin")
@@ -330,12 +313,12 @@ what was deleted are free again."
         (is (= date (djos-ntfs::ntfs-file-date fs "readme.txt")))
         (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-set-date fs "no-such-file.txt" date))
         (djos-ntfs::ntfs-close fs)
-        (is (= date (djos-ntfs::ntfs-file-date (writable-fixture-volume disk) "readme.txt")))))))
+        (is (= date (djos-ntfs::ntfs-file-date (fixture-volume disk :writable? t) "readme.txt")))))))
 
 (test ntfs-changed-files
   "Three hundred random edits store only the clusters they change (D221): the file is right each time, also to a new
 session, and once it is deleted no cluster is missing.  A compressed, a sparse and a resident file are replaced."
-  (let* ((disk (unpack-ntfs-fixture)) (fs (writable-fixture-volume disk)) (state (sb-ext:seed-random-state 221))
+  (let* ((disk (unpack-ntfs-fixture)) (fs (fixture-volume disk :writable? t)) (state (sb-ext:seed-random-state 221))
          (contents (make-array 100000 :element-type '(unsigned-byte 8) :initial-element 9))
          (free (ntfs-free-clusters fs)) (bad 0))
     (djos-ntfs::ntfs-store fs "edited.bin" contents)
@@ -384,13 +367,13 @@ as it was."
     (is (search "read-only" (djos-ntfs::ntfs-write-problem (fixture-volume disk))))
     (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store (fixture-volume disk) "x.txt" (text-octets "x")))
     ;; dirty: $VOLUME_INFORMATION's flag set by hand
-    (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d)))
+    (let* ((d (copy-seq disk)) (fs (fixture-volume d :writable? t)))
       (djos-ntfs::ntfs-set-volume-dirty fs t)
-      (let ((fs (writable-fixture-volume d)))
+      (let ((fs (fixture-volume d :writable? t)))
         (is (search "dirty" (djos-ntfs::ntfs-write-problem fs)))
         (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "x.txt" (text-octets "x")))))
     ;; an unclean $LogFile: the restart areas' clean flag cleared
-    (let* ((d (copy-seq disk)) (fs (writable-fixture-volume d))
+    (let* ((d (copy-seq disk)) (fs (fixture-volume d :writable? t))
            (log (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs 2) #x80)))
       (dolist (o '(0 4096))
         (let ((page (djos-ntfs::ntfs-read-range fs log o 4096)))
@@ -398,8 +381,8 @@ as it was."
             (let ((area (djos-ntfs::u16 page 24)))
               (djos-ntfs::put-u16 page (+ area 14) 0)
               (djos-ntfs::ntfs-attr-write fs log o page)))))
-      (is (search "shut it down" (djos-ntfs::ntfs-write-problem (writable-fixture-volume d)))))
-    (let ((fs (writable-fixture-volume disk)))
+      (is (search "shut it down" (djos-ntfs::ntfs-write-problem (fixture-volume d :writable? t)))))
+    (let ((fs (fixture-volume disk :writable? t)))
       (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs "a/b/c.txt" (text-octets "x")))
       (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-make-directory fs "readme.txt/"))
       (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-delete-directory fs "many/"))

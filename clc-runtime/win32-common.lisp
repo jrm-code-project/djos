@@ -608,3 +608,39 @@ cell, from the first in sight, in a list view's other views), or of tab K of the
 (define-win32 w-get-key-state ("user32.dll" "GetKeyState" "GetAsyncKeyState") ((vk :int))
   "The state of the virtual key VK: bit 15 set while it is down (a negative SHORT)."
   (if (w-key-down? vk) #xFFFF8000 0))
+
+;;; ---- what the list and tree views share
+
+(defun w-call-with-custom-drawing (control ink field receiver)
+  "Paint CONTROL, whose text and background are the pixels INK and FIELD, by RECEIVER, between the first and the last stage of
+NM_CUSTOMDRAW (D160).  RECEIVER takes CONTROL's DC, NIL off the paint path, and the parent's CDRF_ answer to the first."
+  (let ((dc (and *w-painting* (w-control-dc control)))
+        (whole (list 0 0 (w-control/width control) (w-control/height control)))
+        (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
+    (unwind-protect
+         (let ((answer (if dc (w-custom-draw control 1 dc whole 0 0 0 colors) 0)))
+           (funcall receiver dc answer)
+           (when (and dc (logtest answer #x10))                                       ; CDRF_NOTIFYPOSTPAINT
+             (w-custom-draw control 2 dc whole 0 0 0 colors)))
+      (when dc (w-forget-dc dc)))))
+
+(defun w-ask-display-info (control code size mask want-text? writer reader)
+  "Ask CONTROL's parent by the notification CODE, LVN_ or TVN_GETDISPINFO, whose block has SIZE bytes, for what MASK says, on
+the paint path: the text, \"\" unless WANT-TEXT?.  WRITER names the item in the block; READER takes the rest of the answer."
+  (let* ((wide? (w-control/wide control)) (room 260) (text "")
+         (buffer (if want-text? (w-allocate (* 2 room) t) 0)))
+    (unwind-protect
+         (w-control-notify control code size
+                           (lambda (block)
+                             (w-put-u32 (+ block 24) mask)
+                             (funcall writer block)
+                             (w-put-u64 (+ block 48) buffer)
+                             (w-put-u32 (+ block 56) (if want-text? room 0)))
+                           (w-notify-target control) (w-control/id control)
+                           (lambda (block)
+                             (when want-text?
+                               (let ((pointer (w-u64 (+ block 48))))
+                                 (setq text (if (or (zerop pointer) (= pointer #xFFFFFFFFFFFFFFFF)) "" (w-text-at pointer wide?)))))
+                             (funcall reader block)))
+      (unless (zerop buffer) (w-free buffer)))
+    text))

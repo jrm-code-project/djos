@@ -176,14 +176,7 @@ its SHA-256 every time) and unpacked once with the host's tar."
   (let* ((dir (djos-build-file "build/tcc/"))
          (zip (merge-pathnames "tcc-0.9.27-win64-bin.zip" dir))
          (tree (merge-pathnames "extract/tcc/" dir)))
-    (unless (probe-file zip)
-      (ensure-directories-exist zip)
-      (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring zip) (getf *tcc* :url))
-                        :error-output t))
-    (let ((sha (sha256-hex (read-octets-file zip))))
-      (unless (string= sha (getf *tcc* :sha256))
-        (delete-file zip)
-        (error "~A has SHA-256 ~A; the pin says ~A." zip sha (getf *tcc* :sha256))))
+    (fetch-pinned-file (getf *tcc* :url) (getf *tcc* :sha256) zip)
     (unless (probe-file (merge-pathnames "tcc.exe" tree))
       (ensure-directories-exist (merge-pathnames "extract/" dir))
       (uiop:run-program (list "tar" "-xf" (uiop:native-namestring zip)
@@ -273,21 +266,6 @@ it; tcc -o writes a PE executable to the volume, which DJOS then runs as a Win32
   "Debian's libwine 8.0~repack-4 for amd64, whose Windows half holds Wine's PE builds; D123's test
 runs its winemine.exe (Wine's Minesweeper, a GUI program) as a Win32 program, and D150's its console
 programs.")
-
-(defun check-pinned-file (file sha)
-  "Delete FILE and signal an error if its SHA-256 differs from the pinned SHA; else return FILE."
-  (let ((actual (sha256-hex (read-octets-file file))))
-    (unless (string= actual sha)
-      (delete-file file)
-      (error "~A has SHA-256 ~A; the pin says ~A." file actual sha))
-    file))
-
-(defun fetch-pinned-file (url sha file)
-  "FILE, fetched from URL with the host's curl when it is not there, checked against its SHA-256."
-  (unless (probe-file file)
-    (ensure-directories-exist file)
-    (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring file) url) :error-output t))
-  (check-pinned-file file sha))
 
 (defun wine-file (name)
   "The program NAME (\"cmd.exe\") out of *WINE*'s package: the package fetched into

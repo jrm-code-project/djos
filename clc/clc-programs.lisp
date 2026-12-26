@@ -20,25 +20,43 @@ binary used by the process and volume tests.  BUSYBOX-OCTETS checks the pin befo
   "The SHA-256 of OCTETS (a vector of bytes) as 64 lower-case hex digits."
   (format nil "~(~{~2,'0X~}~)" (coerce (djos-system::sha256-octets octets) 'list)))
 
+;;; Files pinned by their SHA-256, fetched once into build/
+
+(defun publish-file (partial path)
+  "Move the complete file PARTIAL to PATH, unless another test process was first."
+  (handler-case (unless (probe-file path) (rename-file partial path))
+    (file-error (e) (unless (probe-file path) (error e)))))
+
+(defun check-pinned-file (file sha &optional size)
+  "FILE, whose SHA-256 must be SHA and whose length SIZE, if given; else it is deleted, and an error."
+  (let* ((octets (read-octets-file file)) (actual (sha256-hex octets)))
+    (unless (and (string= actual sha) (or (null size) (= (length octets) size)))
+      (delete-file file)
+      (error "~A has ~D bytes and SHA-256 ~A; the pin says ~@[~D bytes and ~]~A." file (length octets) actual size sha))
+    file))
+
+(defun fetch-pinned-file (url sha file &optional size)
+  "FILE, fetched from URL with the host's curl when it is not there, and checked every time (CHECK-PINNED-FILE)."
+  (unless (probe-file file)
+    (ensure-directories-exist file)
+    (uiop:with-temporary-file (:directory (uiop:pathname-directory-pathname file) :pathname partial :type "part")
+      (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring partial) url) :error-output t)
+      (check-pinned-file partial sha size)
+      (publish-file partial file)))
+  (check-pinned-file file sha size))
+
+(defun djos-build-file (name)
+  "Resolve NAME relative to the ASDF source directory of djos-clc, independent of the
+working directory from which the test suite was launched."
+  (merge-pathnames name (asdf:system-source-directory "djos-clc")))
+
 ;;; The pinned binary
 
 (defun busybox-octets ()
-  "The pinned busybox, from build/busybox/VERSION/ (fetched with the host's curl when missing, and
-checked against its size and SHA-256 every time)."
-  (let ((file (merge-pathnames (format nil "build/busybox/~A/busybox" (getf *busybox* :version))
-                               (asdf:system-source-directory "djos-clc"))))
-    (unless (probe-file file)
-      (ensure-directories-exist file)
-      ;; checked below, and deleted when it does not match the pin
-      (uiop:run-program (list "curl" "-sSfL" "--max-time" "120" "-o" (uiop:native-namestring file)
-                              (getf *busybox* :url))
-                        :error-output t))
-    (let* ((bytes (read-octets-file file)) (sha (sha256-hex bytes)))
-      (unless (and (= (length bytes) (getf *busybox* :size)) (string= sha (getf *busybox* :sha256)))
-        (delete-file file)
-        (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
-               file (length bytes) sha (getf *busybox* :size) (getf *busybox* :sha256)))
-      bytes)))
+  "The pinned busybox, from build/busybox/VERSION/ (FETCH-PINNED-FILE)."
+  (read-octets-file (fetch-pinned-file (getf *busybox* :url) (getf *busybox* :sha256)
+                                       (djos-build-file (format nil "build/busybox/~A/busybox" (getf *busybox* :version)))
+                                       (getf *busybox* :size))))
 
 ;;; The Go program (D87, STRATEGY.md M11 step 6): built from programs/go-test/ by a pinned Go
 ;;; toolchain, fetched once into build/go/ and checked against its SHA-256.  A Go build is
@@ -52,27 +70,13 @@ checked against its size and SHA-256 every time)."
   "Pinned Windows Go distribution for building the Linux guest program.  The version
 selects the local cache, and the URL and digest identify the archive to install there.")
 
-(defun djos-build-file (name)
-  "Resolve NAME relative to the ASDF source directory of djos-clc, independent of the
-working directory from which the test suite was launched."
-  (merge-pathnames name (asdf:system-source-directory "djos-clc")))
-
 (defun go-toolchain ()
   "The pinned toolchain's go.exe, under build/go/VERSION/ (fetched and unpacked when missing)."
   (let* ((root (djos-build-file (format nil "build/go/~A/" (getf *go-toolchain* :version))))
          (go (merge-pathnames "go/bin/go.exe" root))
          (zip (merge-pathnames "go.zip" root)))
     (unless (probe-file go)
-      (ensure-directories-exist zip)
-      (unless (probe-file zip)
-        (uiop:run-program (list "curl" "-sSfL" "--max-time" "900" "-o" (uiop:native-namestring zip)
-                                (getf *go-toolchain* :url))
-                          :error-output t))
-      (let* ((bytes (read-octets-file zip)) (sha (sha256-hex bytes)))
-        (unless (and (= (length bytes) (getf *go-toolchain* :size)) (string= sha (getf *go-toolchain* :sha256)))
-          (delete-file zip)
-          (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
-                 zip (length bytes) sha (getf *go-toolchain* :size) (getf *go-toolchain* :sha256))))
+      (fetch-pinned-file (getf *go-toolchain* :url) (getf *go-toolchain* :sha256) zip (getf *go-toolchain* :size))
       ;; Windows's own tar (bsdtar) reads zip archives
       (uiop:run-program (list "C:/Windows/System32/tar.exe" "-xf" (uiop:native-namestring zip)
                               "-C" (uiop:native-namestring root))
@@ -80,20 +84,20 @@ working directory from which the test suite was launched."
       (delete-file zip))
     go))
 
-(defun go-test-octets ()
-  "The Go test program, a static linux/amd64 executable, built into build/go/go-test when its
-source is newer."
-  (let ((source (djos-build-file "programs/go-test/main.go"))
-        (binary (djos-build-file "build/go/go-test")))
+(defun go-program-octets (name system &rest flags)
+  "The Go program programs/NAME/, a static executable for SYSTEM (\"linux\" or \"windows\") on amd64, built with FLAGS into
+build/go/ when its source is newer."
+  (let ((source (djos-build-file (format nil "programs/~A/main.go" name)))
+        (binary (djos-build-file (format nil "build/go/~A~:[~;.exe~]" name (string= system "windows")))))
     (unless (and (probe-file binary) (>= (file-write-date binary) (file-write-date source)))
       (let ((go (go-toolchain)) (cache (djos-build-file "build/go/cache/")))
         (ensure-directories-exist cache)
         (let ((process (sb-ext:run-program
                         (uiop:native-namestring go)
-                        (list "build" "-trimpath" "-buildvcs=false" "-o" (uiop:native-namestring binary) ".")
-                        :directory (uiop:native-namestring (djos-build-file "programs/go-test/"))
-                        :environment (append (list "GOOS=linux" "GOARCH=amd64" "CGO_ENABLED=0" "GOTOOLCHAIN=local"
-                                                   "GOFLAGS=" "GOWORK=off"
+                        `("build" "-trimpath" "-buildvcs=false" ,@flags "-o" ,(uiop:native-namestring binary) ".")
+                        :directory (uiop:native-namestring (djos-build-file (format nil "programs/~A/" name)))
+                        :environment (append (list (format nil "GOOS=~A" system) "GOARCH=amd64" "CGO_ENABLED=0"
+                                                   "GOTOOLCHAIN=local" "GOFLAGS=" "GOWORK=off"
                                                    (format nil "GOCACHE=~A" (uiop:native-namestring cache)))
                                              (remove-if (lambda (v) (and (> (length v) 2) (string-equal "GO" v :end2 2)))
                                                         (sb-ext:posix-environ)))
@@ -264,7 +268,7 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
                      (setq stop t)
                      (mapc #'djos-system::join-thread workers)
                      (format t "~&GO-LISP-COLLECTIONS ~S~%" (> (djos-system::gc-count) collections))))
-                 :extra-files (list (cons "/extra/go-test" (go-test-octets)))
+                 :extra-files (list (cons "/extra/go-test" (go-program-octets "go-test" "linux")))
                  :memory 2048 :qemu-arguments '("-smp" "4" "-cpu" "max") :timeout 900)))
     ;; what the program printed, from its start (a Go crash prints its goroutines' stacks)
     (flet ((tail ()

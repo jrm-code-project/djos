@@ -1060,15 +1060,12 @@ calling them."
         (setq *nt-timers* (remove entry *nt-timers*))
         (and entry t)))))
 
-(defun nt-ke-set-timer-ex (frame)
-  "Arm the timer with an optional DPC and millisecond period; return one if it was already set, else
-zero."
-  (let* ((timer (nt-argument frame 0))
-         (due (nt-due (nt-signed (nt-argument frame 1))))
-         (period (logand (nt-argument frame 2) #xFFFFFFFF))
-         (was-set (nt-cancel-timer timer)))
+(defun nt-arm-timer (timer due dpc period)
+  "Arm the KTIMER at TIMER for the LARGE_INTEGER DUE, with DPC (0: none), again every PERIOD milliseconds (0: once).  One if
+it was already set, else zero."
+  (let ((due (nt-due (nt-signed due))) (was-set (nt-cancel-timer timer)))
     (%mem-set32 (+ timer 4) 0)
-    (%mem-set64 (+ timer #x30) (nt-argument frame 3))
+    (%mem-set64 (+ timer #x30) dpc)
     (%mem-set32 (+ timer #x3C) period)
     (call-with-mutex *nt-lock*
       (lambda ()
@@ -1076,21 +1073,13 @@ zero."
     (nt-wake)
     (if was-set 1 0)))
 
+(defun nt-ke-set-timer-ex (frame)
+  "KeSetTimerEx (timer, due, period, dpc)."
+  (nt-arm-timer (nt-argument frame 0) (nt-argument frame 1) (nt-argument frame 3) (logand (nt-argument frame 2) #xFFFFFFFF)))
+
 (defun nt-ke-set-timer (frame)
-  "Schedule a one-shot timer with an optional DPC; return one if it replaced a pending timer, else
-zero."
-  ;; KeSetTimer (timer, due, dpc): KeSetTimerEx without a period
-  (let* ((timer (nt-argument frame 0))
-         (due (nt-due (nt-signed (nt-argument frame 1))))
-         (was-set (nt-cancel-timer timer)))
-    (%mem-set32 (+ timer 4) 0)
-    (%mem-set64 (+ timer #x30) (nt-argument frame 2))
-    (%mem-set32 (+ timer #x3C) 0)
-    (call-with-mutex *nt-lock*
-      (lambda ()
-        (setq *nt-timers* (merge 'list *nt-timers* (list (list due timer 0)) #'< :key #'first))))
-    (nt-wake)
-    (if was-set 1 0)))
+  "KeSetTimer (timer, due, dpc): KeSetTimerEx without a period."
+  (nt-arm-timer (nt-argument frame 0) (nt-argument frame 1) (nt-argument frame 2) 0))
 
 (defun nt-ke-cancel-timer (frame)
   "Cancel the timer specified in FRAME, returning one if it was pending or zero otherwise."

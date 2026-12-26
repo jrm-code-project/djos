@@ -13,18 +13,7 @@ without importing the target's API into the host user package.")
 
 (in-package "DJOS-CLC-TEST")
 
-(defun load-security-core ()
-  "Evaluates the forms of clc-runtime/bytes.lisp and security.lisp in DJOS-SECURITY (their
-IN-PACKAGE, and the IMPORT into COMMON-LISP-USER that serves the target, skipped)."
-  (let ((*package* (find-package "DJOS-SECURITY")))
-    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/security.lisp"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (member (symbol-name (car form)) '("IN-PACKAGE" "IMPORT") :test #'string=))
-            (eval form)))))))
-
-(load-security-core)
+(load-runtime-files "DJOS-SECURITY" '("bytes" "security"))
 
 (in-suite clc)
 

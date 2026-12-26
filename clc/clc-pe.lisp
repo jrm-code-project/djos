@@ -13,19 +13,7 @@ runtime's implementation directly on files made in memory.")
 
 (in-package "DJOS-CLC-TEST")
 
-(defun load-pe-core ()
-  "Evaluates the forms of clc-runtime/bytes.lisp, object-files.lisp, elf.lisp and pe.lisp in DJOS-PE (their
-IN-PACKAGE skipped)."
-  (let ((*package* (find-package "DJOS-PE")))
-    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/object-files.lisp" "clc-runtime/elf.lisp"
-                    "clc-runtime/pe.lisp"))
-      (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
-        (do ((form (read in nil in) (read in nil in)))
-            ((eq form in))
-          (unless (and (consp form) (string= (symbol-name (car form)) "IN-PACKAGE"))
-            (eval form)))))))
-
-(load-pe-core)
+(load-runtime-files "DJOS-PE" '("bytes" "object-files" "elf" "pe"))
 
 (in-suite clc)
 

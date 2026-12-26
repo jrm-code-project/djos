@@ -327,27 +327,6 @@ semaphores shared with a child process.  Each check prints ok, as on Windows."
   "How many times PATTERN occurs in TEXT."
   (do ((at (search pattern text) (search pattern text :start2 (1+ at))) (n 0 (1+ n))) ((null at) n)))
 
-(defun go-windows-octets (name)
-  "The Go program programs/NAME/ built for Windows (amd64) into build/go/NAME.exe, again when its source is newer."
-  (let ((source (djos-build-file (format nil "programs/~A/main.go" name)))
-        (binary (djos-build-file (format nil "build/go/~A.exe" name))))
-    (unless (and (probe-file binary) (>= (file-write-date binary) (file-write-date source)))
-      (let ((go (go-toolchain)) (cache (djos-build-file "build/go/cache/")))
-        (ensure-directories-exist cache)
-        (let ((process (sb-ext:run-program
-                        (uiop:native-namestring go)
-                        (list "build" "-trimpath" "-buildvcs=false" "-ldflags=-s" "-o" (uiop:native-namestring binary) ".")
-                        :directory (uiop:native-namestring (djos-build-file (format nil "programs/~A/" name)))
-                        :environment (append (list "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "GOTOOLCHAIN=local"
-                                                   "GOFLAGS=" "GOWORK=off"
-                                                   (format nil "GOCACHE=~A" (uiop:native-namestring cache)))
-                                             (remove-if (lambda (v) (and (> (length v) 2) (string-equal "GO" v :end2 2)))
-                                                        (sb-ext:posix-environ)))
-                        :output *standard-output* :error *standard-output* :search nil)))
-          (unless (eql 0 (sb-ext:process-exit-code process))
-            (error "go build failed (~S)." (sb-ext:process-exit-code process))))))
-    (read-octets-file binary)))
-
 (defun host-openssl ()
   "The host's openssl.exe (Git's, or one on the PATH), or NIL."
   (or (find-if #'probe-file '("C:/Program Files/Git/mingw64/bin/openssl.exe" "C:/Program Files/Git/usr/bin/openssl.exe"))
@@ -415,7 +394,7 @@ CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
                                                   ("CURL-NAME" "/curl.exe" :arguments '("-sS" "--resolve" ,(format nil "wrong:~D:10.0.2.2" (first ports))
                                                                                          ,(format nil "https://wrong:~D/" (first ports)))))))))
                                  :extra-files (append (win32-fixture-files '("tls"))
-                                                      (list (cons "/w/go-net.exe" (go-windows-octets "go-net"))
+                                                      (list (cons "/w/go-net.exe" (go-program-octets "go-net" "windows" "-ldflags=-s"))
                                                             (cons "/w/ca-rsa.pem" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
                                                             (cons "/w/ca-ec.pem" (read-octets-file (merge-pathnames "ca-ec.pem" directory))))
                                                       (when curl (list (cons "/w/curl.exe" (read-octets-file curl)))))

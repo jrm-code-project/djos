@@ -510,17 +510,21 @@ with the error set."
                           (call-with-sockets (lambda () (push (list octets address port) (w-socket/queue socket)))))
                         (values octets address port))))))))
 
+(defun w-scatter (parts octets)
+  "Write OCTETS into PARTS, (address . size) each, in order."
+  (let next ((parts parts) (at 0))
+    (when (and parts (< at (length octets)))
+      (let ((end (min (length octets) (+ at (cdr (first parts))))))
+        (when (< at end) (w-write (car (first parts)) octets at end))
+        (next (rest parts) end)))))
+
 (defun w-receive (socket parts flags address length)
   "Receive into PARTS, (address . size) each, with FLAGS, and store a datagram's sender: how many octets, or
 SOCKET_ERROR."
   (let ((size (fold-left (lambda (sum part) (+ sum (cdr part))) 0 parts)))
     (multiple-value-bind (octets from port) (w-receive-octets socket size flags)
       (cond ((null octets) +w-socket-error+)
-            (t (let next ((parts parts) (at 0))
-                 (when (and parts (< at (length octets)))
-                   (let ((end (min (length octets) (+ at (cdr (first parts))))))
-                     (when (< at end) (w-write (car (first parts)) octets at end))
-                     (next (rest parts) end))))
+            (t (w-scatter parts octets)
                (when (and from (/= address 0)) (w-store-sockaddr socket from port address length))
                (if (> (length octets) size) (w-socket-fail 10040) (length octets)))))))
 

@@ -26,11 +26,6 @@ binaries from a pinned distribution).")
     :sha256 "6bc2cde3930ad088b3bb46fa45279e96d25bc3810f209850ecbe4722711874f9")
   "Ubuntu's base root file system, whose glibc programs and libraries the tests run.")
 
-(defun publish-rootfs-file (partial path)
-  "Publish a complete cache entry, allowing another QEMU shard to finish first."
-  (handler-case (unless (probe-file path) (rename-file partial path))
-    (file-error (e) (unless (probe-file path) (error e)))))
-
 (defun rootfs-tarball (pin)
   "The pinned root file system PIN, gunzipped: build/NAME/VERSION/rootfs.tar (made once from the
 tarball fetched with the host's curl, which is checked against its size and SHA-256)."
@@ -38,22 +33,11 @@ tarball fetched with the host's curl, which is checked against its size and SHA-
          (gz (merge-pathnames "rootfs.tar.gz" directory))
          (tar (merge-pathnames "rootfs.tar" directory)))
     (unless (probe-file tar)
-      (ensure-directories-exist gz)
-      (unless (probe-file gz)
-        (uiop:with-temporary-file (:directory directory :pathname partial :type "gz")
-          (uiop:run-program (list "curl" "-sSfL" "--max-time" "300" "-o" (uiop:native-namestring partial)
-                                  (getf pin :url))
-                            :error-output t)
-          (publish-rootfs-file partial gz)))
-      (let* ((bytes (read-octets-file gz)) (sha (sha256-hex bytes)))
-        (unless (and (= (length bytes) (getf pin :size)) (string= sha (getf pin :sha256)))
-          (delete-file gz)
-          (error "~A is ~D bytes with SHA-256 ~A; the pin says ~D and ~A."
-                 gz (length bytes) sha (getf pin :size) (getf pin :sha256))))
+      (fetch-pinned-file (getf pin :url) (getf pin :sha256) gz (getf pin :size))
       (uiop:with-temporary-file (:directory directory :pathname partial :type "tar")
         (delete-file partial)
         (uiop:symbol-call "QL-GUNZIPPER" "GUNZIP" gz partial)
-        (publish-rootfs-file partial tar)))
+        (publish-file partial tar)))
     tar))
 
 (defun tar-string (octets start end)

@@ -59,19 +59,8 @@ bits.  A string argument is copied, as UTF-8 and a NUL, into the process's heap 
                          (if (or (endp rest) (= k 4))
                              out
                              (next (rest rest) (1+ k)
-                                   (if (member (car (first rest)) '(:float :double)) (cons (cons k (cdr (first rest))) out) out)))))
-                  (more (nthcdr 4 words)))
-             (destructuring-bind (&optional (a 0) (b 0) (c 0) (d 0) &rest ignore) words
-               (declare (ignore ignore))
-               (if (endp more)
-                   (%w-call-back address a b c d nil nil xmm)
-                   ;; CALLBACK-ENTRY takes #x28 for the shadow space: the fifth argument is at its end
-                   (let ((rsp (- (first (first *w-invokes*)) (* 16 (1+ (ceiling (length more) 2))))))
-                     (let next ((rest more) (at (- rsp 8)))
-                       (unless (endp rest)
-                         (w-put-u64 at (ldb (byte 64 0) (first rest)))
-                         (next (rest rest) (+ at 8))))
-                     (%w-call-back address a b c d nil rsp xmm)))))
+                                   (if (member (car (first rest)) '(:float :double)) (cons (cons k (cdr (first rest))) out) out))))))
+             (w-call-words address words xmm))
         (mapc #'w-free strings)))))
 
 (defun w-library-serve-request (server)

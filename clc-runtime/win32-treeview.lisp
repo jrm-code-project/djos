@@ -50,22 +50,16 @@
   (+ (w-tvitem-depth item) (if (w-style? control 4) 1 0)))
 
 (defun w-paint-tree (control canvas x y width height ink field focus?)
-  "Draw the tree view CONTROL: NM_CUSTOMDRAW's stages to its parent around it (D160); its rows in sight with their
-lines (TVS_HASLINES), buttons, state images and images."
-  (let* ((tree (w-tree-of control)) (rows (w-tree-visible control))
-         (dc (and *w-painting* (w-control-dc control)))
-         (whole (list 0 0 (w-control/width control) (w-control/height control)))
-         (colors (cons (w-pixel-colorref ink) (w-pixel-colorref field))))
-    (unwind-protect
-         (let ((answer (if dc (w-custom-draw control 1 dc whole 0 0 0 colors) 0)))
-           (w-each-piece (lambda () (fill-rectangle canvas x y width height field)))
-           (unless (logtest answer 4)
-             (mapc (lambda (item row) (w-paint-tvitem control canvas x y item row ink field focus? dc answer))
-                   (nthcdr (w-tree/top tree) rows)
-                   (map-range 0 (w-tree-rows control) #'identity)))
-           (w-each-piece (lambda () (w-draw-bevel canvas x y width height nil)))
-           (when (and dc (logtest answer #x10)) (w-custom-draw control 2 dc whole 0 0 0 colors)))
-      (when dc (w-forget-dc dc)))))
+  "Draw the tree view CONTROL: its rows in sight with their lines (TVS_HASLINES), buttons, state images and images."
+  (w-call-with-custom-drawing
+   control ink field
+   (lambda (dc answer)
+     (w-each-piece (lambda () (fill-rectangle canvas x y width height field)))
+     (unless (logtest answer 4)                                                       ; CDRF_SKIPDEFAULT
+       (mapc (lambda (item row) (w-paint-tvitem control canvas x y item row ink field focus? dc answer))
+             (nthcdr (w-tree/top (w-tree-of control)) (w-tree-visible control))
+             (map-range 0 (w-tree-rows control) #'identity)))
+     (w-each-piece (lambda () (w-draw-bevel canvas x y width height nil))))))
 
 (defun w-put-tvitem (address item)
   "Write the handle, state and lParam of ITEM (or zeros) into the TVITEM at ADDRESS, mask TVIF_HANDLE, TVIF_STATE
@@ -402,26 +396,17 @@ siblings, and on through the row for each ancestor that has a sibling below."
 (defun w-tree-dispinfo (control item want-text? want-image?)
   "Ask CONTROL's parent for ITEM's text (WANT-TEXT?) and images (WANT-IMAGE?) by TVN_GETDISPINFO, on the paint path;
 the text, the image and the selected image."
-  (let* ((wide? (w-control/wide control)) (size 260)
-         (buffer (if want-text? (w-allocate (* 2 size) t) 0)) (text "") (image -2) (selected -2))
-    (unwind-protect
-         (w-control-notify control (if wide? -452 -403) 80
-                           (lambda (block)
-                             (w-put-u32 (+ block 24) (logior (if want-text? 1 0) (if want-image? #x22 0)))
-                             (w-put-u64 (+ block 32) (w-tvitem/handle item))
-                             (w-put-u32 (+ block 40) (w-tvitem/state item))
-                             (w-put-u64 (+ block 48) buffer)
-                             (w-put-u32 (+ block 56) (if want-text? size 0))
-                             (w-put-u64 (+ block 72) (w-tvitem/param item)))
-                           (w-notify-target control) (w-control/id control)
-                           (lambda (block)
-                             (when want-text?
-                               (let ((pointer (w-u64 (+ block 48))))
-                                 (setq text (if (or (zerop pointer) (= pointer #xFFFFFFFFFFFFFFFF)) "" (w-text-at pointer wide?)))))
-                             (when want-image?
-                               (setq image (w-s32 (w-u32 (+ block 60))) selected (w-s32 (w-u32 (+ block 64)))))))
-      (unless (zerop buffer) (w-free buffer)))
-    (values text image selected)))
+  (let ((image -2) (selected -2))
+    (values (w-ask-display-info control (if (w-control/wide control) -452 -403) 80
+                                (logior (if want-text? 1 0) (if want-image? #x22 0)) want-text?
+                                (lambda (block)
+                                  (w-put-u64 (+ block 32) (w-tvitem/handle item))
+                                  (w-put-u32 (+ block 40) (w-tvitem/state item))
+                                  (w-put-u64 (+ block 72) (w-tvitem/param item)))
+                                (lambda (block)
+                                  (when want-image?
+                                    (setq image (w-s32 (w-u32 (+ block 60))) selected (w-s32 (w-u32 (+ block 64)))))))
+            image selected)))
 
 (defun w-tvitem-shown (control item selected?)
   "ITEM's text and its image (the selected one when SELECTED?) as they show: asked of the program on the paint path
