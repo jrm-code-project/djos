@@ -442,10 +442,45 @@ insertion sort, stable."
           (old (setf (aref columns k) column) (w-redraw-control control) 1)
           (t -1))))
 
-(defun w-listview-message (control message wparam lparam)
-  "MESSAGE sent to the list view CONTROL (LVM_*): its result, or NIL."
-  (let* ((view (w-listview-of control)) (columns (w-listview/columns view)) (k (w-s32 (ldb (byte 32 0) wparam)))
-         (wide? (member message '(#x104B #x104C #x104D #x1053 #x1061 #x105F #x1060 #x1073 #x1074 #x1076 #x1057))))
+(defun w-listview-wide? (message)
+  "Whether MESSAGE (LVM_*) is the wide one of a pair, its texts UTF-16."
+  (and (member message '(#x104B #x104C #x104D #x1053 #x1061 #x105F #x1060 #x1073 #x1074 #x1076 #x1057)) t))
+
+(defun w-listview-find (control k address wide?)
+  "LVM_FINDITEM: the first item of CONTROL after K that the LVFINDINFO at ADDRESS describes, by its parameter
+(LVFI_PARAM) or its text, whole or its beginning (LVFI_PARTIAL); -1 when there is none."
+  (let* ((b (w-read address 24)) (flags (little-endian-u32 b 0))
+         (text (and (logtest flags 2) (w-text-at (u64 b 8) wide?))))
+    (or (find-if (lambda (j)
+                   (let ((item (w-listview-item control j)))
+                     (if (logtest flags 1)
+                         (= (w-lvitem/param item) (u64 b 16))
+                         (let ((name (w-lvitem-text item 0)))
+                           (if (logtest flags 8)
+                               (and (<= (length text) (length name)) (string-equal text name :end2 (length text)))
+                               (string-equal text name))))))
+                 (remove-if (lambda (j) (<= j k)) (w-listview-indices control)))
+        -1)))
+
+(defun w-listview-set-extended-style (control style mask)
+  "Set the MASK bits (0: all) of CONTROL's LVS_EX_ style to STYLE's; the style it had."
+  (let ((view (w-listview-of control)))
+    (prog1 (w-listview/extended view)
+      (let ((mask (if (zerop mask) #xFFFFFFFF mask)) (checkboxes? (w-listview-checkboxes? control)))
+        (setf (w-listview/extended view) (logior (logandc2 (w-listview/extended view) mask) (logand style mask)))
+        ;; LVS_EX_CHECKBOXES: every item unchecked (state image 1)
+        (when (and (not checkboxes?) (w-listview-checkboxes? control))
+          (dolist (j (w-listview-indices control))
+            (let ((item (w-listview-item control j)))
+              (when (zerop (ldb (byte 4 12) (w-lvitem/state item)))
+                (setf (w-lvitem/state item) (logior (w-lvitem/state item) #x1000)))))))
+      (w-redraw-control control))))
+
+;;; The messages, by what they are about.  Each of these functions answers those it knows, and NIL to any other.
+
+(defun w-listview-item-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about its items, their texts and their states: its result, or NIL."
+  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
     (case message
       (#x1004 (w-listview-count control))                                         ; GETITEMCOUNT
       ((#x1005 #x104B) (or (w-listview-get control lparam wide?) 0))              ; GETITEM
@@ -458,21 +493,7 @@ insertion sort, stable."
               (clrhash (w-listview/virtual view))
               (w-redraw-control control) 1)
       (#x100C (w-listview-next control k lparam))                                 ; GETNEXTITEM
-      ((#x100D #x1053)                                                            ; FINDITEM
-       (let* ((b (w-read lparam 24)) (flags (little-endian-u32 b 0))
-              (text (and (logtest flags 2) (w-text-at (u64 b 8) wide?))))
-         (or (find-if (lambda (j)
-                        (let ((item (w-listview-item control j)))
-                          (if (logtest flags 1)
-                              (= (w-lvitem/param item) (u64 b 16))
-                              (let ((name (w-lvitem-text item 0)))
-                                (if (logtest flags 8)
-                                    (and (<= (length text) (length name)) (string-equal text name :end2 (length text)))
-                                    (string-equal text name))))))
-                      (remove-if (lambda (j) (<= j k)) (w-listview-indices control)))
-             -1)))
-      (#x1013 (w-listview-ensure-visible control k) (w-redraw-control control) 1) ; ENSUREVISIBLE
-      ((#x1014 #x1015 #x1016) (w-redraw-control control) 1)                       ; SCROLL, REDRAWITEMS, ARRANGE
+      ((#x100D #x1053) (w-listview-find control k lparam wide?))                  ; FINDITEM
       (#x102F (when (w-style? control +w-lvs-ownerdata+)                                     ; SETITEMCOUNT
                 (setf (w-listview/virtual-count view) (max 0 k))
                 (maphash (lambda (j item) (declare (ignore item)) (when (>= j k) (remhash j (w-listview/virtual view))))
@@ -480,6 +501,31 @@ insertion sort, stable."
                 (setf (w-listview/top view) (max 0 (min (w-listview/top view) (1- k))))
                 (w-redraw-control control))
               1)
+      (#x102B (let ((b (w-read lparam 20)))                                       ; SETITEMSTATE
+                (w-listview-set-state control k (little-endian-u32 b 12) (little-endian-u32 b 16)) 1))
+      (#x102C (let ((item (w-listview-item control k))) (if item (logand (w-lvitem/state item) lparam) 0))) ; GETITEMSTATE
+      ((#x102D #x1073) (let ((item (w-listview-item control k)))                  ; GETITEMTEXT
+                         (if item
+                             (let ((b (w-read lparam 48)))
+                               (w-control-text-out (w-lvitem-text item (w-s32 (little-endian-u32 b 8))) (u64 b 24)
+                                                   (w-s32 (little-endian-u32 b 32)) wide?))
+                             0)))
+      ((#x102E #x1074) (let ((item (w-listview-item control k)))                  ; SETITEMTEXT
+                         (if item
+                             (let ((b (w-read lparam 48)))
+                               (w-lvitem-set-text item (w-s32 (little-endian-u32 b 8))
+                                                  (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (w-text-at (u64 b 24) wide?)))
+                               (w-redraw-control control) 1)
+                             0)))
+      (#x1030 (w-listview-sort control lparam wparam))                            ; SORTITEMS
+      (#x1032 (length (w-listview-selected control)))                             ; GETSELECTEDCOUNT
+      (t nil))))
+
+(defun w-listview-column-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about its columns: its result, or NIL."
+  (let* ((view (w-listview-of control)) (columns (w-listview/columns view)) (k (w-s32 (ldb (byte 32 0) wparam)))
+         (wide? (w-listview-wide? message)))
+    (case message
       ((#x101B #x1061) (w-listview-column control lparam wide? k t))              ; INSERTCOLUMN
       ((#x101A #x1060) (w-listview-column control lparam wide? k nil))            ; SETCOLUMN
       ((#x1019 #x105F)                                                            ; GETCOLUMN
@@ -509,45 +555,38 @@ insertion sort, stable."
                        1))
                     (t 0)))
       (#x101F 0)                                                                  ; GETHEADER
+      (t nil))))
+
+(defun w-listview-look-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about its view, scrolling, styles, images and colors: its result, or NIL."
+  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))))
+    (case message
+      (#x108E (if (<= 0 k 4)                                                      ; SETVIEW (D161: LV_VIEW_TILE)
+                  (progn (setf (w-listview/view view) k (w-listview/top view) 0)
+                         (w-redraw-control control) 1)
+                  -1))
+      (#x108F (or (w-listview/view view) (logand (w-control/style control) 3)))   ; GETVIEW
+      (#x1013 (w-listview-ensure-visible control k) (w-redraw-control control) 1) ; ENSUREVISIBLE
+      ((#x1014 #x1015 #x1016) (w-redraw-control control) 1)                       ; SCROLL, REDRAWITEMS, ARRANGE
+      (#x1027 (w-listview-first control))                                         ; GETTOPINDEX
+      (#x1028 (w-listview-page control))                                          ; GETCOUNTPERPAGE
       (#x1002 (if (< -1 k 3) (aref (w-listview/images view) k) 0))               ; GETIMAGELIST
       (#x1003 (if (< -1 k 3)                                                      ; SETIMAGELIST
                   (prog1 (aref (w-listview/images view) k)
                     (setf (aref (w-listview/images view) k) lparam)
                     (w-redraw-control control))
                   0))
-      (#x1027 (w-listview-first control))                                         ; GETTOPINDEX
-      (#x1028 (w-listview-page control))                                          ; GETCOUNTPERPAGE
-      (#x102B (let ((b (w-read lparam 20)))                                       ; SETITEMSTATE
-                (w-listview-set-state control k (little-endian-u32 b 12) (little-endian-u32 b 16)) 1))
-      (#x102C (let ((item (w-listview-item control k))) (if item (logand (w-lvitem/state item) lparam) 0))) ; GETITEMSTATE
-      ((#x102D #x1073) (let ((item (w-listview-item control k)))                  ; GETITEMTEXT
-                         (if item
-                             (let ((b (w-read lparam 48)))
-                               (w-control-text-out (w-lvitem-text item (w-s32 (little-endian-u32 b 8))) (u64 b 24)
-                                                   (w-s32 (little-endian-u32 b 32)) wide?))
-                             0)))
-      ((#x102E #x1074) (let ((item (w-listview-item control k)))                  ; SETITEMTEXT
-                         (if item
-                             (let ((b (w-read lparam 48)))
-                               (w-lvitem-set-text item (w-s32 (little-endian-u32 b 8))
-                                                  (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (w-text-at (u64 b 24) wide?)))
-                               (w-redraw-control control) 1)
-                             0)))
-      (#x1030 (w-listview-sort control lparam wparam))                            ; SORTITEMS
-      (#x1032 (length (w-listview-selected control)))                             ; GETSELECTEDCOUNT
-      (#x1036 (prog1 (w-listview/extended view)                                   ; SETEXTENDEDLISTVIEWSTYLE
-                (let ((mask (if (zerop wparam) #xFFFFFFFF wparam)) (checkboxes? (w-listview-checkboxes? control)))
-                  (setf (w-listview/extended view) (logior (logandc2 (w-listview/extended view) mask) (logand lparam mask)))
-                  ;; LVS_EX_CHECKBOXES: every item unchecked (state image 1)
-                  (when (and (not checkboxes?) (w-listview-checkboxes? control))
-                    (dolist (j (w-listview-indices control))
-                      (let ((item (w-listview-item control j)))
-                        (when (zerop (ldb (byte 4 12) (w-lvitem/state item)))
-                          (setf (w-lvitem/state item) (logior (w-lvitem/state item) #x1000)))))))
-                (w-redraw-control control)))
+      (#x1036 (w-listview-set-extended-style control lparam wparam))              ; SETEXTENDEDLISTVIEWSTYLE
       (#x1037 (w-listview/extended view))                                         ; GETEXTENDEDLISTVIEWSTYLE
       ((#x1001 #x1024 #x1026) 1)                                                  ; SETBKCOLOR, SETTEXTCOLOR, SETTEXTBKCOLOR
       ((#x1000 #x1025) #xFFFFFF) (#x1023 0)                                       ; GETBKCOLOR, GETTEXTBKCOLOR, GETTEXTCOLOR
+      (t nil))))
+
+(defun w-listview-place-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about where its items are, what is at a point, and editing a label in its place:
+its result, or NIL."
+  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
+    (case message
       (#x100E (let ((rect (and (w-listview-item control k) (w-listview-item-rect control k)))) ; GETITEMRECT
                 (if rect (progn (w-put-rect lparam rect) 1) 0)))
       (#x1010 (let ((rect (and (w-listview-item control k) (w-listview-item-rect control k)))) ; GETITEMPOSITION
@@ -567,17 +606,11 @@ insertion sort, stable."
                            (if (w-listview-item control k) (w-label-edit-begin control k) 0)))
       (#x1018 (let ((edit (w-listview/edit view))) (if edit (w-control/handle edit) 0))) ; GETEDITCONTROL
       (#x10B3 (w-label-edit-end control nil t) 0)                                 ; CANCELEDITLABEL
-      (#x108E (if (<= 0 k 4)                                                      ; SETVIEW (D161: LV_VIEW_TILE)
-                  (progn (setf (w-listview/view view) k (w-listview/top view) 0)
-                         (w-redraw-control control) 1)
-                  -1))
-      (#x108F (or (w-listview/view view) (logand (w-control/style control) 3)))   ; GETVIEW
       (#x113 (when (= wparam 7) (w-listview-edit-timer control)) 0)               ; WM_TIMER: a click's label edit
-      (t (w-listview-message-d161 control message wparam lparam)))))
+      (t nil))))
 
-(defun w-listview-message-d161 (control message wparam lparam)
-  "MESSAGE sent to the list view CONTROL for its groups, tiles, work areas and drag image (D161): its result, or
-NIL."
+(defun w-listview-group-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about its groups (D161): its result, or NIL."
   (let* ((view (w-listview-of control)) (groups (w-listview/groups view)) (k (w-s32 (ldb (byte 32 0) wparam))))
     (flet ((changed (value) (w-redraw-control control) value))
       (case message
@@ -632,6 +665,13 @@ NIL."
         (#x109A (let ((item (w-listview-item control k)))                           ; MOVEITEMTOGROUP
                   (when item (setf (w-lvitem/group item) (w-s32 (ldb (byte 32 0) lparam))))
                   (changed 0)))
+        (t nil)))))
+
+(defun w-listview-tile-message (control message wparam lparam)
+  "MESSAGE to the list view CONTROL about its tiles, work areas and drag image (D161): its result, or NIL."
+  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))))
+    (flet ((changed (value) (w-redraw-control control) value))
+      (case message
         (#x10A2 (let ((b (w-read lparam 24)))                                       ; SETTILEVIEWINFO
                   (when (logtest (little-endian-u32 b 4) 1)                         ; LVTVIM_TILESIZE
                     (setf (w-listview/tile-size view)
@@ -653,6 +693,12 @@ NIL."
         (#x1049 (w-put-u32 lparam (length (w-listview/work-areas view))) 0)        ; GETNUMBEROFWORKAREAS
         (#x1021 (w-listview-drag-image control k lparam))                           ; CREATEDRAGIMAGE
         (t nil)))))
+
+(defun w-listview-message (control message wparam lparam)
+  "MESSAGE sent to the list view CONTROL (LVM_*): its result, or NIL."
+  (some (lambda (answer) (funcall answer control message wparam lparam))
+        '(w-listview-item-message w-listview-column-message w-listview-look-message w-listview-place-message
+          w-listview-group-message w-listview-tile-message)))
 
 (defun w-listview-drag-image (control k point)
   "LVM_CREATEDRAGIMAGE: a new image list holding item K of CONTROL as it is drawn, its image and its label in black

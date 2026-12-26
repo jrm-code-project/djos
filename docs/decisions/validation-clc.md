@@ -4,6 +4,9 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `w-listview-message` is six functions (2026-12-26), each answering the messages about one subject and NIL to any other: items,
+  columns, look, places, groups, tiles and work areas; LVM_FINDITEM and LVM_SETEXTENDEDLISTVIEWSTYLE have functions of their own.
+  Only `win32-listview` compiles to other bytes, and the Win32 window tests pass.
 - Comments that only repeated a docstring, and the headers' "split from" history, are gone (2026-12-26): 63 lines and 89
   headers, which keep where shared state is.  Only comments changed, and the runtime's 183 units compile to the same bytes.
 - Tests wait for what they need instead of for a fixed time (2026-12-26): `wait-until` (clc-test.lisp) calls a test until it is
