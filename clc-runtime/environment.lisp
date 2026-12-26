@@ -780,11 +780,25 @@ copied."
 ;;; only code that holds the kernel lock changes them.
 ;;;
 ;;; A cell (D188) is a 32-bit word: a character's code, with +CELL-RIGHT+ in the right half of a character
-;;; two cells wide, or a space with +CELL-PAD+ in a row's last cell that such a character did not fit.
+;;; two cells wide, or a space with +CELL-PAD+ in a row's last cell that such a character did not fit.  Above
+;;; those bits is its color (D216), a pen as in *CONSOLE-PEN*; 0, a blank cell's too, is the usual one.
 
 (defconstant +cell-code+ #x1FFFFF "The bits of a cell that are its character's code.")
 (defconstant +cell-right+ #x200000 "Set in the right half of a character two cells wide.")
 (defconstant +cell-pad+ #x400000 "Set in a blank last cell that a wide character skipped.")
+(defconstant +cell-color-shift+ 24 "Where a cell's color is, five bits.")
+
+(defun console-cell-ink (cell foreground)
+  "The pixel value of CELL's color, FOREGROUND if it has none of its own.  Allocates nothing."
+  (let* ((pen (logand (ash cell (- +cell-color-shift+)) 31)) (color (logand pen 15)))
+    (if (zerop pen)
+        foreground
+        (let ((rgb (svref '#(0        #x0C0C0C #xC50F1F #x13A10E #xC19C00 #x0037DA #x881798 #x3A96DD #xCCCCCC
+                             #xFFFFFF #x8A8A8A #xE74856 #x16C60C #xF9F1A5 #x3B78FF #xB4009E #x61D6D6 #xF2F2F2)
+                          (if (logtest pen 16) (+ color 9) color))))
+          (if (zerop (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :pixel-format))))
+              (logior (ash rgb -16) (logand rgb #xFF00) (ash (logand rgb 255) 16)) ; red is the low byte
+              rgb)))))
 
 (defun console-font-entry (code)
   "What *CONSOLE-FONT* (tools/mkfont.py) says of CODE: twice the offset of its glyph, plus 1 if that is
@@ -825,7 +839,7 @@ until the font is loaded.  Allocates nothing."
          (pitch (%mem-ref32 (+ block #.(djos-constants:console-offset :stride))))
          (base (+ (%word (+ block #.(djos-constants:console-offset :fb-base)))
                   (* row 16 pitch) (* column 32)))
-         (fg (%mem-ref32 (+ block #.(djos-constants:console-offset :foreground))))
+         (fg (console-cell-ink cell (%mem-ref32 (+ block #.(djos-constants:console-offset :foreground)))))
          (bg (%mem-ref32 (+ block #.(djos-constants:console-offset :background))))
          (ink (if inverse bg fg)) (paper (if inverse fg bg)))
     (multiple-value-bind (font glyph) (console-glyph (logand cell +cell-code+) (logtest cell +cell-right+))
@@ -841,12 +855,13 @@ until the font is loaded.  Allocates nothing."
   "Copy the shadow's top row, about to be lost, over the ring's oldest.  Under the kernel lock."
   (let ((ring *scrollback*))
     (when ring
-      (let ((base (* 3 cols *scrollback-next*)))
+      (let ((base (* 4 cols *scrollback-next*)))
         (dotimes (x cols)
-          (let ((cell (%mem-ref32 (+ shadow (* 4 x)))) (at (+ base (* 3 x))))
+          (let ((cell (%mem-ref32 (+ shadow (* 4 x)))) (at (+ base (* 4 x))))
             (%octet-set ring at (logand cell 255))
             (%octet-set ring (+ at 1) (logand (ash cell -8) 255))
-            (%octet-set ring (+ at 2) (logand (ash cell -16) 255)))))
+            (%octet-set ring (+ at 2) (logand (ash cell -16) 255))
+            (%octet-set ring (+ at 3) (logand (ash cell -24) 255)))))
       (setq *scrollback-next* (mod (1+ *scrollback-next*) +scrollback-rows+)
             *scrollback-count* (min (1+ *scrollback-count*) +scrollback-rows+)))))
 
@@ -855,8 +870,9 @@ until the font is loaded.  Allocates nothing."
   (let ((live (- row view)))             ; the row of the live screen, or -1 for the newest saved one
     (if (minusp live)
         (let ((ring *scrollback*)
-              (at (* 3 (+ (* cols (mod (+ *scrollback-next* live) +scrollback-rows+)) column))))
-          (logior (%octet-ref ring at) (ash (%octet-ref ring (+ at 1)) 8) (ash (%octet-ref ring (+ at 2)) 16)))
+              (at (* 4 (+ (* cols (mod (+ *scrollback-next* live) +scrollback-rows+)) column))))
+          (logior (%octet-ref ring at) (ash (%octet-ref ring (+ at 1)) 8) (ash (%octet-ref ring (+ at 2)) 16)
+                  (ash (%octet-ref ring (+ at 3)) 24)))
         (%mem-ref32 (+ shadow (* 4 (+ (* live cols) column)))))))
 
 (defun %console-show (view)
@@ -892,8 +908,8 @@ Pages overlap by one row.  Without a framebuffer do nothing."
 (defun scrollback-start ()
   "Begin keeping the rows that scroll off the framebuffer console, unless they are kept already."
   (when (and (null *scrollback*) (logtest (console-flags) 2))
-    (let ((ring (%octet-data             ; three bytes a cell
-                 (make-array (* 3 +scrollback-rows+
+    (let ((ring (%octet-data             ; four bytes a cell
+                 (make-array (* 4 +scrollback-rows+
                                 (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :cols))))
                              :element-type '(unsigned-byte 8)))))
       (%with-kernel-lock
@@ -944,14 +960,15 @@ wide character takes two cells, and goes to the next row if only one is left."
                  (%console-scroll shadow cols rows nil)
                  (incf y))))
       (cond ((>= code 32)
-             (let ((wide? (and (= (console-columns code) 2) (> cols 1))))
+             (let ((wide? (and (= (console-columns code) 2) (> cols 1)))
+                   (color (if (= code 32) 0 (ash *console-pen* +cell-color-shift+))))
                (when (and wide? (= (1+ x) cols))
                  (%console-put shadow cols x y (logior 32 +cell-pad+))
                  (next-row))
-               (%console-put shadow cols x y code)
+               (%console-put shadow cols x y (logior code color))
                (incf x)
                (when wide?
-                 (%console-put shadow cols x y (logior code +cell-right+))
+                 (%console-put shadow cols x y (logior code +cell-right+ color))
                  (incf x))))
             (t
              (%console-cell x y (cell x y) nil)
@@ -978,6 +995,42 @@ overlong forms, surrogates and codes above #x10FFFF."
         ((= left 3) (case lead-bits (0 (>= byte #x90)) (4 (< byte #x90)) (t t)))
         (t t)))
 
+(defun pen-with-parameter (pen parameter)
+  "PEN after the parameter PARAMETER of ESC [ ... m: 0 resets it, 1 and 22 turn bright on and off, 30-37 and 90-97 choose a
+color, 39 the usual one.  Others change nothing, but 38 and 48, whose arguments would look like parameters, give NIL."
+  (cond ((null pen) nil)
+        ((= parameter 0) 0)
+        ((= parameter 1) (logior pen 16))
+        ((= parameter 22) (logand pen 15))
+        ((<= 30 parameter 37) (logior (logand pen 16) (- parameter 29)))
+        ((= parameter 39) (logand pen 16))
+        ((<= 90 parameter 97) (logior 16 (- parameter 89)))
+        ((or (= parameter 38) (= parameter 48)) nil)
+        (t pen)))
+
+(defun %console-escape (byte)
+  "Take BYTE if it belongs to an escape sequence, and return whether it does (D216).  Colors, ESC [ ... m, set the pen; the
+grid has no use for the others and drops them.  A byte that cannot go on a sequence ends it and is not taken.  Under the
+kernel lock."
+  (cond ((= byte 27) (setq *console-escape* :start) t)
+        ((null *console-escape*) nil)
+        ((not (<= 32 byte 126)) (setq *console-escape* nil) nil)
+        ((eq *console-escape* :start)
+         (cond ((= byte 91) (setq *console-escape* :parameters *console-parameter* 0 *console-next-pen* *console-pen*))
+               ((>= byte 48) (setq *console-escape* nil))) ; else more of it is to come
+         t)
+        ((<= 48 byte 57)
+         (setq *console-parameter* (min 9999 (+ (* 10 *console-parameter*) (- byte 48))))
+         t)
+        ((= byte 59)
+         (setq *console-next-pen* (pen-with-parameter *console-next-pen* *console-parameter*) *console-parameter* 0)
+         t)
+        ((< byte 64) (setq *console-next-pen* nil) t) ; a private sequence
+        (t (when (= byte 109)
+             (setq *console-pen* (or (pen-with-parameter *console-next-pen* *console-parameter*) *console-pen*)))
+           (setq *console-escape* nil)
+           t)))
+
 (defun %console-grid-utf-8 (byte wrap-back)
   "Give the text grid the character BYTE completes, if any (D187).  A malformed or interrupted sequence is
 one replacement character, and the byte that interrupted it counts afresh.  Under the kernel lock."
@@ -991,7 +1044,8 @@ one replacement character, and the byte that interrupted it counts afresh.  Unde
            (setq *console-utf-8-left* 0)
            (%console-grid-character #xFFFD))
          (let ((left (utf-8-bytes-after byte)))
-           (cond ((< byte #x80) (%console-grid-character byte wrap-back))
+           (cond ((%console-escape byte))
+                 ((< byte #x80) (%console-grid-character byte wrap-back))
                  ((zerop left) (%console-grid-character #xFFFD))
                  (t (setq *console-utf-8-code* (logand byte (ash #x3F (- left)))
                           *console-utf-8-left* left)))))))

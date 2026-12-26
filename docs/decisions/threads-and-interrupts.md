@@ -4352,3 +4352,25 @@ VMBus). The debugger's backtrace of an I/O error starts where it left the mutex,
 
 **Not yet.** An interrupt that throws just as `get-completion` returns still loses the packet; a worker that must not lose one
 calls it under `without-interrupts`. The network was left out, and hung the same way: D210.
+
+## D216. Colors by ANSI escape sequences, on the console and in the debugger (D187, D188, D199, D208)
+
+**Problem.** The debugger's text was all one color. COM1 carries escape sequences to a terminal that can show colors, but the
+framebuffer's text grid drew them as text, the debugger's or any program's.
+
+**Decision.**
+- **The grid** takes `ESC [ ... m`: 0, 1, 22, 30-37, 39 and 90-97. A bright color stands for bold. It drops every other `ESC [`
+  sequence whole. A control character or a byte above 126 ends an unfinished one and is shown itself. COM1 gets all bytes as before.
+- **A cell** holds its color in bits 24-28, so scrolling, wide characters, the canvas of D199 and scrollback keep it. A
+  scrollback row takes four bytes a cell, not three. The pen and the sequence's state are boot state.
+- **The debugger** names kinds of text (`with-color`), and `*debugger-colors*` gives each its parameters; NIL turns color off.
+  Sequences go out only when standard output is the console itself, and past the stream's column, so that `fresh-line`, the
+  limit on a frame's length and text collected in strings see none.
+- **The prompt** `debug[N]> ` ends uncolored: `run-hyperv.ps1` and the tests recognize a prompt by its end, a word and `> `. For
+  the same reason the color of the `>` that marks the selected frame ends before the space: `ESC [ 1;32 m > ` passed for a
+  prompt, and a script typed its next line too early.
+- **`run-qemu.ps1`** turns on the Windows console's escape processing a second after QEMU starts: QEMU does not, and PowerShell
+  turns it off for each program it starts.
+
+**Limits.** No background colors, and no 256-color or RGB ones (38 and 48): a sequence with one changes nothing. The grid does not
+move its cursor or erase by sequences. The stepper colors only its backtrace, and the inspector nothing.

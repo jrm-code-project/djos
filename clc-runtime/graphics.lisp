@@ -615,9 +615,10 @@ one thread only."
             (let ((cell (svref line x)))
               (unless (eql cell (svref cells (+ base x)))
                 (setf (svref cells (+ base x)) cell)
-                (if (logtest cell +picture-cursor+)
-                    (draw-console-cell canvas x row cell paper ink)
-                    (draw-console-cell canvas x row cell ink paper))
+                (let ((ink (console-cell-ink cell ink)))
+                  (if (logtest cell +picture-cursor+)
+                      (draw-console-cell canvas x row cell paper ink)
+                      (draw-console-cell canvas x row cell ink paper)))
                 (setq left (min left x) right (max right (1+ x)) top (or top row) bottom (1+ row)))))))
       (and top (list (* 8 left) (* 16 top) (* 8 right) (* 16 bottom))))))
 

@@ -117,6 +117,14 @@
 (defvar *console-utf-8-code* 0 "The bits so far of the UTF-8 sequence the screen is given (boot state).")
 (defvar *console-utf-8-left* 0 "How many of that sequence's bytes are still to come (boot state).")
 
+(defvar *console-pen* 0
+  "The color of the characters the screen is given, as in a cell shifted down by +CELL-COLOR-SHIFT+: an ANSI color plus
+1, or 0 for the usual one, and 16 if it is bright (boot state).")
+(defvar *console-escape* nil
+  "NIL, or what the escape sequence the screen is given is at: :START after ESC, :PARAMETERS after ESC [ (boot state).")
+(defvar *console-parameter* 0 "The digits so far of that sequence's parameter.")
+(defvar *console-next-pen* nil "The pen that sequence sets if it turns out to be a color's, or NIL if it cannot be one.")
+
 (defun utf-8-bytes-after (byte)
   "How many bytes follow BYTE in a UTF-8 sequence it leads; 0 if it leads none."
   (cond ((<= #xC2 byte #xDF) 1) ((<= #xE0 byte #xEF) 2) ((<= #xF0 byte #xF4) 3) (t 0)))

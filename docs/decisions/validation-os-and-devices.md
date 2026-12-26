@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The debugger's text is colored by ANSI escape sequences, which the framebuffer console now shows (D216, 2026-12-26).
+  - CLC-QEMU `debugger-colors` compares the sequences on COM1, the colors of pixels on screendumps, also after scrolling back,
+    what the grid makes of sequences it does not use, and the debugger's lines with colors and without, which are the same.
+  - `genesis-disk-listener` found a mistake: `ESC [ 1;32 m > `, the selected frame's mark, passed for a prompt, so the harness
+    typed a line too early, as a script on `run-hyperv.ps1` would have. The color now ends before the space.
+  - `run-qemu.ps1 -Headless`, started in a console of its own: the console's mode goes from 3 to 7 once QEMU runs.
+  - Passed: `genesis-disk-listener`, `debugger-commands`, `debugger-restarts`, `stepper`, `stepper-from-debugger`, `inspector`,
+    `console-scrollback`, `image-save-and-boot`, `clc-smoke`, `ir-verifies-runtime`, `runtime-functions-defined-once`,
+    `runtime-constants-before-use` and `runtime-build-fixed-point`; and, before that correction, `console-unicode`,
+    `genesis-disk-console`, `console-held-at-start`, `console-under-windows`, `interactive-shell`, `shell-scripts`,
+    `busybox-on-volumes` and `graphics-bochs`. The rest of CLC-QEMU and Hyper-V were not run.
 - The listener prints the time since EFI entry before the first prompt of each boot (D138, 2026-12-26).
   - The entry's stamp is D138's, which the kernel takes in its first instructions; `*first-prompt-shown*` is boot state, so an
     image or a restored checkpoint reports once, for its own boot. `boot-timings` converts with the same `boot-elapsed`.

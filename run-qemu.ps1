@@ -149,5 +149,27 @@ foreach ($id in $LendUsb) {
     catch { Write-Warning "Not for DJOS: $($_.Exception.Message)" }
 }
 if ($Headless) { $arguments += @('-display', 'none') }
+# COM1 can carry ANSI escape sequences, the debugger's colors (D216).  QEMU does not ask the console to interpret them, and
+# PowerShell turns that off for each program it starts, so it is turned on once QEMU runs.
+if ($IsWindows -and $SerialPort -eq 0 -and -not [Console]::IsOutputRedirected) {
+    if (-not ('Djos.Console' -as [type])) {
+        Add-Type -Namespace Djos -Name Console -MemberDefinition @'
+[DllImport("kernel32.dll")] static extern System.IntPtr GetStdHandle(int n);
+[DllImport("kernel32.dll")] static extern bool GetConsoleMode(System.IntPtr handle, out uint mode);
+[DllImport("kernel32.dll")] static extern bool SetConsoleMode(System.IntPtr handle, uint mode);
+public static void InterpretEscapesSoon() {
+    var thread = new System.Threading.Thread(() => {
+        System.Threading.Thread.Sleep(1000);
+        uint mode;
+        var output = GetStdHandle(-11);
+        if (GetConsoleMode(output, out mode)) SetConsoleMode(output, mode | 4);   // ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
+    thread.IsBackground = true;
+    thread.Start();
+}
+'@
+    }
+    [Djos.Console]::InterpretEscapesSoon()
+}
 try { & $Qemu @arguments }
 finally { $usb + $LendUsb | Select-Object -Unique | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done } }

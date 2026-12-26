@@ -353,6 +353,10 @@ At `debug[1]> ` type a restart's number, a command, or forms to evaluate. An err
 and so on; the number in the prompt is the level. `:help` lists the commands. A name may be shortened as long
 as it stays unambiguous.
 
+The debugger uses color, in the window and in the terminal on COM1, by ANSI escape sequences. `*debugger-colors*` holds the
+parameters for each kind of text, such as `(:heading . "1;91")`; `(setq *debugger-colors* nil)` turns color off, for example
+in `.djosrc`. Programs can color their own text in the window the same way (`ESC [ 31 m` and so on, D216).
+
 | Going on | |
 |---|---|
 | a number | Take that restart. Those of this level come first; the last `ABORT` returns to the listener |

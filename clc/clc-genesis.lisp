@@ -315,7 +315,9 @@ row in the highest eight; NIL without a glyph."
             (dotimes (y 16)
               (dotimes (x 8)
                 (setf bits (logior (ash bits 1)
-                                   (if (> (aref rgb (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))) 128) 1 0)))))
+                                   ;; text of any color: its brightest component counts
+                                   (let ((at (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))))
+                                     (if (> (max (aref rgb at) (aref rgb (+ at 1)) (aref rgb (+ at 2))) 128) 1 0))))))
             (setf (aref cells row col) bits)))))))
 
 (defun screen-lines (pathname)
@@ -346,8 +348,18 @@ line of its own."
            (and start (< (1+ start) (- n 2))
                 (not (position #\Space text :start (1+ start) :end (- n 2))))))))
 
+(defun without-colors (text)
+  "TEXT without its ANSI color sequences, ESC [ ... m (D216)."
+  (with-output-to-string (out)
+    (let next ((start 0))
+      (let* ((escape (search (format nil "~C[" #\Escape) text :start2 start))
+             (end (and escape (position-if-not (lambda (c) (or (digit-char-p c) (char= c #\;))) text :start (+ escape 2))))
+             (color? (and end (char= (char text end) #\m))))
+        (write-string text out :start start :end (cond (color? escape) (escape (+ escape 2)) (t nil)))
+        (when escape (next (if color? (1+ end) (+ escape 2))))))))
+
 (defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 16384) qemu-arguments
-                                       (format "raw") (machine "q35") expect-power-off)
+                                       (format "raw") (machine "q35") expect-power-off colors)
   "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
 and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.
 At each listener or debugger prompt, send a string to COM1 or type (:KEYS
@@ -357,8 +369,8 @@ captures a binary PPM at that prompt without consuming another prompt, and a pre
 sends KEYS there: a string to COM1, or a list of the monitor's key names.
 For (:AFTER pattern send &optional delay), wait instead for PATTERN in new
 output, delay that many seconds, then send a string plus Return or raw bytes
-to COM1.  Return the serial transcript without carriage returns, one character
-per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds.
+to COM1.  Return the serial transcript without carriage returns and, unless COLORS, without color
+sequences, one character per remaining byte, on completion, image save, EOF or expiry of TIMEOUT seconds.
 With EXPECT-POWER-OFF require QEMU to exit successfully without host intervention."
   (require :sb-bsd-sockets)
   (multiple-value-bind (process socket)
@@ -448,7 +460,8 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
         (stop-qemu process))
       (when expect-power-off
         (is (eql 0 (sb-ext:process-exit-code process)) "QEMU did not power off cleanly after QUIT"))
-      (remove #\Return (coerce text 'simple-string)))))
+      (let ((transcript (remove #\Return (coerce text 'simple-string))))
+        (if colors transcript (without-colors transcript))))))
 
 ;;; ---- busybox sh interactive on the listener's console (D91, STRATEGY.md M11's exit)
 
@@ -1265,6 +1278,80 @@ prompt can leave the listener by accident."
                      "debug[2]> :s :restart" "Evaluating (LIST (DC-OUTER 9)) again" ": (dc-outer 9)" "step> :a"
                      (typed ":step 9" "There is no restart 9; :e shows them.") (typed ":step x" "Usage: :step [n | :restart]")
                      ";; back in the listener" "(:ALIVE 42)" "DJOS: listener done"))))))
+
+(test debugger-colors
+  "D216: the debugger colors its text on COM1 and on the framebuffer, whose grid takes colors from any program and shows
+none of an escape sequence, however it ends; scrolling back keeps the colors.  Text that does not go to the console has no
+sequences, *DEBUGGER-COLORS* turns them off, and they do not disturb the lines."
+  (let* ((directory (merge-pathnames "djos-debug-colors/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory))
+         (screens (mapcar (lambda (name) (merge-pathnames name directory)) '("colors-1.ppm" "colors-2.ppm" "colors-3.ppm")))
+         (commands '("(car 5)" ":b" ":v" ":help :a" ":a"))
+         (escape (string #\Escape)))
+    (labels ((ink (screen text)
+               "The brightest pixel, (red green blue), of TEXT's first character on SCREEN, in the last line with it."
+               (multiple-value-bind (width height rgb) (read-ppm screen)
+                 (declare (ignore height))
+                 (let* ((lines (screen-lines screen))
+                        (row (position-if (lambda (line) (search text line)) lines :from-end t))
+                        (column (and row (search text (nth row lines)))) (best '(0 0 0)))
+                   (when row
+                     (dotimes (i 128 best)
+                       (let* ((at (* 3 (+ (* width (+ (* 16 row) (floor i 8))) (* 8 column) (mod i 8))))
+                              (pixel (coerce (subseq rgb at (+ at 3)) 'list)))
+                         (when (> (reduce #'+ pixel) (reduce #'+ best)) (setf best pixel))))))))
+             (colored (parameters text) (format nil "~A[~Am~A~A[0m" escape parameters text escape))
+             (after (text marker) (let ((at (search marker text))) (if at (subseq text at) ""))))
+      (unwind-protect
+           (let* ((output
+                    (listener-session
+                     image
+                     `("(defun esc (s) (format t \"~C[~A\" (code-char 27) s) (values))"
+                       ,(format nil "(progn (write-char (code-char 12)) ~{(esc ~S) (princ ~S) ~}(terpri) (values))"
+                                '("31m" "red" "0m" " plain " "1;34m" "blue" "0;38;5;32m" "still" "39;22m" " " "m" "usual" "2J" "" "?25l" "end"))
+                       (:screen ,(first screens))
+                       ,@commands
+                       (:screen ,(second screens))
+                       "(dotimes (i 60) (terpri))"
+                       (:press ,(format nil "~A[5~~~A[5~~" escape escape))
+                       (:screen ,(third screens))
+                       "(list :string (let ((s (with-output-to-string (*standard-output*) (djos-system::call-with-color :heading (lambda () (princ 7)))))) s))"
+                       "(progn (setq *debugger-colors* nil) :off)"
+                       ,@commands "(quit)")
+                     :memory 2048 :timeout 150 :colors t))
+                  (off (after output "(setq *debugger-colors* nil)"))
+                  (on (subseq output 0 (- (length output) (length off)))))
+             (dolist (text (list (colored "91" "  The value 5 is not of type LIST.") (colored "36" "  0: [ABORT]") (colored "1" "Restarts (type a number):")
+                                 (format nil "~%~A> " (colored "91" "debug[1]")) (format nil "~%~A~A" (colored "1;32" ">") (colored "1;32" "  0: "))
+                                 (colored "90" "   [the form you typed]") (format nil "~A[1;91m---- Debugger level 1" escape)))
+               (is (search text on) "missing ~S in:~%~A" text on))
+             (is (search "(:STRING \"7\")" output) "~A" output)
+             ;; a color before the mark of the selected frame must not make it look like a prompt
+             (let next ((start 0))
+               (let ((end (search "> " output :start2 start)))
+                 (when end
+                   (let ((line (without-colors (subseq output (1+ (or (position #\Newline output :end end :from-end t) -1)) (+ end 2)))))
+                     (when (listener-prompt? (subseq output 0 (+ end 2)))
+                       (is (listener-prompt? (format nil "~%~A" line)) "~S looks like a prompt" line)))
+                   (next (+ end 2)))))
+             (is (search "---- Debugger level 1" off) "~A" off)
+             (is (not (find #\Escape off)) "~A" off)
+             ;; the same lines with colors and without
+             (flet ((session (text) (let* ((start (search "(car 5)" text)) (end (search ";; back in the listener" text)))
+                                      (and start end (subseq text start end)))))
+               (is-true (session off))
+               (is (equal (session (without-colors on)) (session off))))
+             (is (every #'probe-file screens) "no screendump")
+             (when (every #'probe-file screens)
+               (destructuring-bind (grid debugger back) screens
+                 (is (member "red plain bluestill usualend" (screen-lines grid) :test #'string=) "~{~A~%~}" (screen-lines grid))
+                 (is (equal '((197 15 31) (224 224 224) (59 120 255) (224 224 224))
+                            (mapcar (lambda (text) (ink grid text)) '("red plain" "plain blue" "bluestill" "usualend"))))
+                 (dolist (screen (list debugger back))
+                   (is (equal '((231 72 86) (58 150 221) (22 198 12) (224 224 224))
+                              (mapcar (lambda (text) (ink screen text)) '("The value 5" "[ABORT] Return" ">  0: (car" "(car ...)")))
+                       "~{~A~%~}" (screen-lines screen))))))
+        (dolist (screen screens) (ignore-errors (delete-file screen)))))))
 
 (test debugger-restarts
   "A mistyped variable or function can be repaired from the debugger (D196): USE-VALUE and STORE-VALUE ask for

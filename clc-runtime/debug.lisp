@@ -23,6 +23,29 @@
 (defvar *debugger-level* 0
   "Current nesting depth of the interactive debugger, used in its prompt.")
 
+(defvar *debugger-colors*
+  '((:heading . "1;91") (:report . "91") (:title . "1") (:choice . "36") (:selected . "1;32") (:place . "33")
+    (:name . "36") (:note . "90") (:prompt . "91"))
+  "The colors of the debugger's text on the console: for each kind of text the parameters of ANSI's ESC [ ... m (D216).  A
+kind without an entry is not colored, and with NIL nothing is.")
+
+(defun write-color (parameters)
+  "Send the console ESC [ PARAMETERS m, past the stream's column, which FRESH-LINE looks at: it takes no room."
+  (map nil #'write-utf-8 (format nil "~C[~Am" (code-char 27) parameters)))
+
+(defun call-with-color (kind thunk)
+  "Call THUNK with what it prints in the color *DEBUGGER-COLORS* has for KIND, if standard output is the console itself:
+text collected in a string, or sent to a file, gets no escape sequences."
+  (let ((parameters (cdr (assoc kind *debugger-colors*))))
+    (if (and parameters (eq *standard-output* *console*))
+        (unwind-protect (progn (write-color parameters) (funcall thunk))
+          (write-color 0))
+        (funcall thunk))))
+
+(defmacro with-color ((kind) &body body)
+  "Evaluate BODY as the thunk of CALL-WITH-COLOR."
+  `(call-with-color ,kind (lambda () ,@body)))
+
 (defvar *code-names* nil
   "A simple vector of (entry . name) for every global function, by entry address, made when a
 backtrace needs it.")
@@ -364,10 +387,11 @@ others are running."
           (case kind
             (:form (multiple-value-bind (form environment) (frame-form frame)
                      (show (lambda () (debugger-value form)))
-                     (format t "   [interpreted~@[, in ~S~]]" (environment-function environment))))
+                     (with-color (:note)
+                       (format t "   [interpreted~@[, in ~S~]]" (environment-function environment)))))
             (:typed (let ((form (first (frame-arguments frame))))
                       (show (lambda () (debugger-value form)))
-                      (write-string "   [the form you typed]")))
+                      (with-color (:note) (write-string "   [the form you typed]"))))
             (t (show (lambda () (print-call frame)))))
         (error () (write-string "(a frame that cannot be shown)"))))))
 
@@ -379,7 +403,11 @@ others are running."
 
 (defun debugger-print-frame (index frame &optional (selected t) (kind :call))
   "Print one line of a backtrace: FRAME's number, marked if it is the selected one, and its call or form."
-  (format t "~&~:[ ~;>~]~3D: " selected index)
+  (fresh-line)
+  (let ((kind (if selected :selected :note)))
+    ;; the color ends right after the mark: an escape sequence and "> " would look like a prompt to run-hyperv.ps1
+    (if selected (with-color (kind) (write-char #\>)) (write-char #\Space))
+    (with-color (kind) (format t "~3D: " index)))
   (print-frame frame kind)
   (terpri))
 
@@ -452,17 +480,22 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
                   (error () (format nil "#<~S, whose report failed>" (type-of condition))))))
     (let next ((start 0))
       (let ((end (position #\Newline report :start start)))
-        (format t "~&  ~A~%" (subseq report start end))
+        (fresh-line)
+        (with-color (:report) (format t "  ~A" (subseq report start end)))
+        (terpri)
         (when end (next (1+ end)))))))
 
 (defun debugger-print-restarts (restarts)
   "Print RESTARTS, innermost first, with the numbers that invoke them."
   (let ((width (fold-left (lambda (n r) (max n (length (symbol-name (restart-name r))))) 0 restarts)))
-    (format t "~&~%Restarts (type a number):~%")
+    (format t "~&~%")
+    (with-color (:title) (write-string "Restarts (type a number):"))
+    (terpri)
     (for-each-from
      0 1 restarts
      (lambda (i r)
-       (format t "~&~3D: [~A]" i (restart-name r))
+       (fresh-line)
+       (with-color (:choice) (format t "~3D: [~A]" i (restart-name r)))
        (when (restart/report-function r)
          (write-string (make-string (- (1+ width) (length (symbol-name (restart-name r))))
                                     :initial-element #\Space))
@@ -476,24 +509,40 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
          (thread (current-thread-object)) (name (and thread (thread/name thread)))
          (heading (format nil "---- Debugger level ~D ---- ~S~@[ in thread ~S~] " (debugger/level debugger)
                           (condition-title condition) (if (equal name "main thread") nil name))))
-    (format t "~&~%~A~A~%~%" heading (make-string (max 4 (- 76 (length heading))) :initial-element #\-))
+    (when (and *debugger-colors* (eq *standard-output* *console*))
+      (write-color 0))                  ; Ctrl-C may have stopped a program in the middle of its own
+    (format t "~&~%")
+    (with-color (:heading)
+      (format t "~A~A" heading (make-string (max 4 (- 76 (length heading))) :initial-element #\-)))
+    (format t "~%~%")
     (print-report condition)
     (multiple-value-bind (frame kind) (debugger-frame debugger)
       (when (member kind '(:call :form :typed))
         (format t "~&~%  In ")
         (print-frame frame kind)
-        (format t "~@[~%  at ~A~]~%" (handler-case (frame-expression frame) (error () nil)))))
+        (let ((expression (handler-case (frame-expression frame) (error () nil))))
+          (when expression
+            (terpri)
+            (with-color (:place) (format t "  at ~A" expression))))
+        (terpri)))
     (debugger-print-restarts (debugger/restarts debugger))
-    (format t "~%:b backtrace   :v variables   :up :down~:[~;   :c continue~]~:[~;   :a abort~]   :help~%"
-            (debugger-continuation debugger) (debugger-restart debugger 'abort))))
+    (terpri)
+    (with-color (:note)
+      (format t ":b backtrace   :v variables   :up :down~:[~;   :c continue~]~:[~;   :a abort~]   :help"
+              (debugger-continuation debugger) (debugger-restart debugger 'abort)))
+    (terpri)))
 
 (defun debugger-resume (debugger)
   "Say which level this is after one above it has been left."
   (let ((report (handler-case (format nil "~A" (debugger/condition debugger))
                   (error () "its report failed"))))
-    (format t "~&~%Back in debugger level ~D ---- ~S: ~A~%(:e shows it again, with its restarts.)~%"
-            (debugger/level debugger) (condition-title (debugger/condition debugger))
-            (subseq report 0 (position #\Newline report)))))
+    (format t "~&~%")
+    (with-color (:heading)
+      (format t "Back in debugger level ~D ---- ~S: ~A" (debugger/level debugger)
+              (condition-title (debugger/condition debugger)) (subseq report 0 (position #\Newline report))))
+    (terpri)
+    (with-color (:note) (write-string "(:e shows it again, with its restarts.)"))
+    (terpri)))
 
 ;;; ---- The commands.  Each is a function of the DEBUGGER and the forms typed after its name, which returns :USAGE
 ;;; if it cannot make sense of them.
@@ -505,7 +554,9 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
   (if (not (or (eq count :all) (typep count '(integer 1))))
       :usage
       (let ((shown 0) (hidden 0) (left 0) (kinds (debugger/kinds debugger)))
-        (format t "~&~%Backtrace, innermost call first (> is the selected frame):~%")
+        (format t "~&~%")
+        (with-color (:title) (write-string "Backtrace, innermost call first (> is the selected frame):"))
+        (terpri)
         (let next ((frames (debugger/frames debugger)) (i 0))
           (when frames
             (let ((kind (svref kinds i)))
@@ -515,16 +566,20 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
                        (debugger-print-frame i (car frames) (= i (debugger/current debugger)) kind))))
             (next (cdr frames) (1+ i))))
         (when (zerop shown) (format t "~&  None of the program's own.~%"))
-        (when (plusp left) (format t "~&      ~D more: :b n shows n of them.~%" left))
-        (when (plusp hidden) (format t "~&      ~D of the system's~:[~; and of the levels below~] not shown: :b :all shows every frame.~%"
-                  hidden (> (debugger/level debugger) 1))))))
+        (with-color (:note)
+          (when (plusp left) (format t "~&      ~D more: :b n shows n of them.~%" left))
+          (when (plusp hidden) (format t "~&      ~D of the system's~:[~; and of the levels below~] not shown: :b :all shows every frame.~%"
+                    hidden (> (debugger/level debugger) 1)))))))
 
 (defun debugger-show-frame (debugger)
   "Show the selected frame, the expression it is at and its variables."
   (multiple-value-bind (frame kind) (debugger-frame debugger)
     (cond (frame (debugger-print-frame (debugger/current debugger) frame t kind)
                  (let ((expression (handler-case (frame-expression frame) (error () nil))))
-                   (when expression (format t "~&      at ~A~%" expression)))
+                   (when expression
+                     (fresh-line)
+                     (with-color (:place) (format t "      at ~A" expression))
+                     (terpri)))
                  (debugger-print-variables frame kind))
           (t (format t "~&There are no frames.~%")))))
 
@@ -565,9 +620,14 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
                  (width (fold-left (lambda (n b) (max n (length (string (binding/name b))))) 0 bindings)))
             (unless bindings (format t "~&      No variables.~%"))
             (dolist (b bindings)
-              (format t "~&      ~VA = " width (string (binding/name b)))
-              (if (binding/missing b) (format t "<~A>" (binding/missing b)) (debugger-value (binding/value b)))
-              (format t "~:[~; (shadowed)~]~%" (binding/shadowed? b)))))))))
+              (fresh-line)
+              (with-color (:name) (format t "      ~VA" width (string (binding/name b))))
+              (write-string " = ")
+              (if (binding/missing b)
+                  (with-color (:note) (format t "<~A>" (binding/missing b)))
+                  (debugger-value (binding/value b)))
+              (when (binding/shadowed? b) (with-color (:note) (write-string " (shadowed)")))
+              (terpri))))))))
 
 (defun debugger-variables (debugger)
   "Show the selected frame's variables."
@@ -718,7 +778,9 @@ called with the DEBUGGER and the forms typed, and what it does.  Dispatch and :H
   "Print one line of help for COMMAND: its names and arguments, and what it does."
   (destructuring-bind (names usage function summary) command
     (declare (ignore function))
-    (format t "~&  ~30A ~A~%" (format nil "~{~(~S~)~^ ~} ~A" names usage) summary)))
+    (fresh-line)
+    (with-color (:choice) (format t "  ~30A" (format nil "~{~(~S~)~^ ~} ~A" names usage)))
+    (format t " ~A~%" summary)))
 
 (defun debugger-help (debugger &optional name)
   "Show every command, or the one called NAME."
@@ -728,9 +790,13 @@ called with the DEBUGGER and the forms typed, and what it does.  Dispatch and :H
         (if command (print-command command) (format t "~&There is no command ~S.~%" name)))
       (progn
         (dolist (group *debugger-commands*)
-          (format t "~&~%~A~%" (first group))
+          (format t "~&~%")
+          (with-color (:title) (write-string (first group)))
+          (terpri)
           (mapc #'print-command (rest group)))
-        (format t "~&~%Anything else~%  a number                       Take that restart~%  a form                         Evaluate it; it may go on over several lines~%  Ctrl-C                         Drop the line being typed~%")
+        (format t "~&~%")
+        (with-color (:title) (write-string "Anything else"))
+        (format t "~%  a number                       Take that restart~%  a form                         Evaluate it; it may go on over several lines~%  Ctrl-C                         Drop the line being typed~%")
         (format t "~&~%A command may be shortened as long as it stays unambiguous.~%"))))
 
 (defun debugger-run-command (debugger name arguments)
@@ -765,7 +831,10 @@ called with the DEBUGGER and the forms typed, and what it does.  Dispatch and :H
 (defun debugger-read (level)
   "Prompt and read the forms of one input, going on to further lines while one is unfinished.  :EOF at the end of
 input."
-  (format t "~&debug[~D]> " level)
+  ;; the prompt's end is not colored: run-hyperv.ps1 and the tests know a prompt by it
+  (fresh-line)
+  (with-color (:prompt) (format t "debug[~D]" level))
+  (write-string "> ")
   (finish-output)
   ;; the listener's READ leaves the end of its line
   (when (equal *console-line* '(#\Newline)) (setq *console-line* nil))
@@ -834,4 +903,4 @@ input."
         (debugger-resume debugger)
         (next)))))
 
-(import '(backtrace-names) "COMMON-LISP-USER")
+(import '(backtrace-names *debugger-colors*) "COMMON-LISP-USER")

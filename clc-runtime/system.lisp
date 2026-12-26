@@ -912,7 +912,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*scrollback*) (*scrollback-next* . 0) (*scrollback-count* . 0) (*console-view* . 0)
     (*console-redirected*) (*console-changed*) (*w-desktop*)
-    (*console-utf-8-code* . 0) (*console-utf-8-left* . 0)
+    (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)
