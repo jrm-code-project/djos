@@ -342,19 +342,23 @@ one connection per device. No controller is involved and nothing is shared with 
 `usb-devices` returns.
 - `usbip-attach` lists what the host shares, imports one device, reads its configuration and name and sets
   the configuration; `usbip-detach` closes the connection, which gives the device back.
-- Transfers: `usbip-submit` (control, bulk, interrupt, isochronous), `usbip-wait`, `usbip-cancel`
-  (USBIP_CMD_UNLINK), and `usbip-control`. Several may be under way, from several threads; answers are kept
+- Transfers: `usbip-submit` (control, bulk, interrupt, isochronous), `usbip-submit-many`, `usbip-wait`,
+  `usbip-cancel` (USBIP_CMD_UNLINK, for any number at once), and `usbip-control`. Several may be under way, from several threads; answers are kept
   by number until their waiter takes them. A driver finds the endpoints in `usbip-device/configuration`.
 - Not yet: a keyboard through it, and any authentication or encryption: the protocol has none.
 
-**Cameras** (`clc-runtime/camera.lisp`, DECISIONS.md D212): USB video class, one motion JPEG picture at a time.
+**Cameras and capture cards** (`clc-runtime/camera.lisp`, DECISIONS.md D212, D213): USB video class, one motion JPEG picture
+at a time.
 - `camera-snapshot` returns a JPEG file's octets, 1280x720 by default. It attaches a camera that is not
   attached for the picture only.
-- Probe and commit (26, 34 or 48 bytes by the class version), the largest alternate setting that is needed and
-  has packets of at most 8191 bytes (usbipd-win's limit), 1.5 s for the exposure, then ten transfers of 96
-  packets at once. A picture is whole if its payloads have no error flag and it has a JPEG's start and end.
+- Probe (26, 34 or 48 bytes by the class version) and commit (as long as the answer to the probe). A picture is
+  whole if its payloads have no error flag and it has a JPEG's start and end.
+- Isochronous stream (the Facecam): the largest alternate setting that is needed and has packets of at most 8191
+  bytes (usbipd-win's limit), 1.5 s for the exposure, then ten transfers of 96 packets at once.
+- Bulk stream (the 4K X): one payload in a transfer, 8 MB of transfers always under way, and the first 1.5 s
+  thrown away. Clearing the endpoint's halt feature stops it.
 - What the camera does wrong is a `camera-error`, with a type below it for each reason. A transfer that is not
-  answered is taken back when its waiter gives up (`call-with-camera-transfer`).
+  answered is taken back when its waiter gives up (`call-with-camera-transfer`, `call-with-camera-stream`).
 - Not yet: moving pictures, uncompressed formats, camera controls, cameras on the xHCI driver.
 
 ---
@@ -481,10 +485,11 @@ specification.
     +8, then the sections.
 - **RNDIS** messages are carried by SEND_RNDIS_PKT (107): channel type at +4 (0
   data, 1 control), send-buffer section #xFFFFFFFF (none) at +8.
-  - **DJOS sends** each one from a one-page send slot (16 of them, the channel's
-    64 KiB buffer) as a GPA-direct packet (type 9, one range), completion
-    requested. The host's completion (type 11, SEND_RNDIS_PKT_COMPLETE 108)
-    frees the slot.
+  - **DJOS sends** each one from a send slot (256 of 2 KiB) as a GPA-direct packet
+    (type 9, one range), completion requested; the transaction ID names the slot.
+    The host's completion (type 11, SEND_RNDIS_PKT_COMPLETE 108) frees the slot. For
+    a TCP segment it comes only when the program on the host has read the data, so
+    the slots are taken in any order (D213).
   - **The host sends** transfer-page packets (type 7). Their ranges (byte
     count, offset from +24) hold RNDIS messages in the receive buffer. Each
     packet is completed with NVSP 108, status 1, under its own transaction ID.

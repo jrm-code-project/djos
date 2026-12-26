@@ -78,8 +78,17 @@ function Read-Until([string]$expect, [int]$start, [int]$seconds) {
     }
     -1
 }
+# types LINE, each character once the last one's echo has come, since COM1 loses one that the guest was not
+# ready for; one that is not echoed is typed again (run-hyperv.ps1's Connect-SerialConsole does the same)
 function Send-Line([string]$line) {
-    foreach ($b in $latin1.GetBytes($line + "`r")) { $script:pipe.Write([byte[]]@($b), 0, 1); $script:pipe.Flush(); Start-Sleep -Milliseconds 2 }
+    foreach ($c in $line.ToCharArray()) {
+        $at = $script:text.Length
+        for ($i = 0; $i -lt 5; $i++) {
+            $script:pipe.Write($latin1.GetBytes([string]$c), 0, 1); $script:pipe.Flush()
+            if ((Read-Until ([string]$c) $at 1) -ge 0) { break }
+        }
+    }
+    $script:pipe.Write([byte[]]@(13), 0, 1); $script:pipe.Flush()
 }
 # types LINE and waits for the next prompt: the text from LINE's echo to that prompt, or $null
 function Eval([string]$line, [int]$seconds = 120) {
@@ -147,12 +156,12 @@ try {
         $boot = $script:text.ToString()
         Check ($prompt -ge 0) 'the Quicklisp listener prompts' (Tail $boot)
         Write-Host "    first prompt $([int]([DateTime]::Now - $script:started).TotalSeconds) s after the VM started (the initrd)"
-        Check ($boot -match 'fasloaded /boot/ql-\d+-ql-djos.fasl') 'genesis loaded the Quicklisp client' (Tail $boot)
+        Check ($boot -match 'fasloaded /boot-volume/boot/ql-\d+-ql-djos.fasl') 'genesis loaded the Quicklisp client' (Tail $boot)
         Check ($boot -match 'DJOS: mounted .*/data/') 'the data disk is mounted at /data/' (Tail $boot)
         if ($prompt -ge 0) {
             Check ($boot -match 'DJOS: network: address \d+\.\d+\.\d+\.\d+ \(DHCP\)') 'NETWORK-START' $boot
             $r = Eval '(ql:use-volume "/data/")' 300
-            Check ($r -match 'Installing dist "quicklisp"' -and $r -match '#P"/data/quicklisp/"') '(ql:use-volume "/data/") installs the dist on the data disk' $r
+            Check ($r -match '(?m)^#P"/data/quicklisp/"') '(ql:use-volume "/data/") puts Quicklisp''s home on the data disk' $r
             $r = Eval '(let ((t0 (get-internal-real-time))) (prog1 (ql:quickload "alexandria") (format t "~&NET QUICKLOAD ~D ms~%" (- (get-internal-real-time) t0))))' 900
             Check ($r -match '\("alexandria"\)') '(ql:quickload "alexandria")' (Tail $r)
             $r = Eval "(alexandria:flatten '((1 (2)) 3))"

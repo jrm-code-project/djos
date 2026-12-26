@@ -233,6 +233,8 @@ Options of `run-qemu.ps1`:
 | `-SerialPort N` | COM1 on the host's 127.0.0.1:N (TCP) instead of this terminal, for scripts. On Windows QEMU's terminal input drops each carriage return it reads from a pipe and whatever the guest is not ready to take, for example during a long collection; over TCP it waits. Connect early: output printed before that is lost. A form is read as soon as its last `)` arrives |
 | `-HttpPort N` | Forward the host's 127.0.0.1:N to the guest's port 80, for `http-serve` (section 4.4) |
 | `-Facecam` | Give DJOS this PC's Elgato Facecam MK.2 (section 4.8) |
+| `-CaptureCard` | Give DJOS this PC's Elgato 4K X capture card (section 4.8) |
+| `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them (section 4.8) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
 | `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
 
@@ -541,9 +543,6 @@ boot volume and are copied into the home at boot, so `ql-dist` knows the dist of
 DJOS: network: address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3
 ...
 CL-USER> (ql:use-volume "/data/")
-; Fetching #<URL "http://beta.quicklisp.org/dist/quicklisp.txt">
-Installing dist "quicklisp" version "...".
-...
 #P"/data/quicklisp/"
 CL-USER> (ql:quickload "alexandria")
 To load "alexandria":
@@ -698,18 +697,27 @@ Install [usbipd-win](https://github.com/dorssel/usbipd-win) once (`winget instal
 
 ```powershell
 .\run-qemu.ps1 -Facecam       # the Elgato Facecam MK.2, under QEMU
-.\run-hyperv.ps1 -Facecam     # the same under Hyper-V; the terminal types (usbip-attach ...) for you
+.\run-hyperv.ps1 -Facecam     # the same under Hyper-V; the terminal types (usbip-attach-all ...) for you
+.\run-qemu.ps1 -CaptureCard   # the Elgato 4K X capture card, also with -Facecam and on run-hyperv.ps1
 ```
 
 `(usb-devices)` then lists the camera, and `(camera-snapshot)` takes a picture: the octets of a JPEG file, 1280x720
-unless `:width` and `:height` say otherwise (DECISIONS.md D212). It takes about 3 seconds.
+unless `:width` and `:height` say otherwise (DECISIONS.md D212). It takes about 3 seconds. The capture card's screen is
+`(camera-snapshot :name "0fd9:009b" :width 1920 :height 1080)` (D213).
 
-`-Facecam` is not needed for a picture. If the camera is shared but not attached, `(camera-snapshot :name "0fd9:0094")`
-borrows it and gives it back; the chatbot's `bossPeek` does the same. Under Hyper-V that needs `-Network`.
-`go-qemu.ps1` and `go-hyperv.ps1` share the camera at each start; otherwise run `.\share-usb.ps1` once.
+`-Facecam` and `-CaptureCard` are not needed for a picture. If a device is shared but not attached,
+`(camera-snapshot :name "0fd9:0094")` borrows it and gives it back; the chatbot's `bossPeek` (the camera) and `narcPeek`
+(the capture card) do the same. Under Hyper-V that needs `-Network`. `go-qemu.ps1` and `go-hyperv.ps1` share both at each
+start; otherwise add `-LendUsb 0fd9:0094,0fd9:009b`.
 
-While DJOS has the camera attached, Windows' programs do not have it; they get it back after `(quit)`, or when the script has turned the VM off. If
-you turned it off some other way, run `.\share-usb.ps1 -Release`.
+While DJOS has a device attached, Windows' programs do not have it; they get it back after `(quit)`, or when the script has turned the VM off. If
+you turned it off some other way, run `.\share-usb.ps1 -Release` (with `-HardwareId 0fd9:009b` for the card).
+
+DJOS cannot have a device that a Windows program is using. For the capture card:
+- Close PotPlayer, OBS and whatever else shows its picture. Until then `narcPeek` answers that the card is in use.
+- "Listen to this device", with which Windows plays the card's sound, counts too. The scripts switch it off when DJOS
+  starts and on again when DJOS ends. If you closed the script's window before that, run
+  `.\share-usb.ps1 -HardwareId 0fd9:009b -Release` to have the sound back.
 
 The first time, Windows asks for administrator rights to share the camera, which then stays shared: Windows uses it
 as before until DJOS attaches it. `usbipd unbind --hardware-id 0fd9:0094` ends that. usbipd-win's installer lets every
@@ -722,6 +730,7 @@ Hyper-V add `-Adapter "vEthernet (Default Switch)"`) and attach it in the listen
 ```lisp
 (usbip-list)                  ; what the host shares
 (usbip-attach "0fd9:0094")    ; or by its bus ID, "1-6"; :host names a machine other than the gateway
+(usbip-attach-all "0fd9:0094 0fd9:009b")   ; several; one that fails is reported
 (usbip-detach)                ; give everything back
 ```
 
@@ -753,8 +762,8 @@ Hyper-V add `-Adapter "vEthernet (Default Switch)"`) and attach it in the listen
 .\run-hyperv.ps1 -SelfHost               # the unattended self-host run
 ```
 
-`go-hyperv.ps1` runs the launcher with 8 GiB, the Default Switch and the VM
-window. It attaches `data\djos-data.vhdx` read-write, plus the existing
+`go-hyperv.ps1` runs the launcher with 20 GiB, as much as `go-qemu.ps1` (with 8 GiB, compiling the chatbot and
+its libraries runs out of heap), the Default Switch and the VM window. It attaches `data\djos-data.vhdx` read-write, plus the existing
 `data\djos-linux.vhdx` and `E:\djos-store.vhdx`. The listener starts networking
 automatically.
 
@@ -821,6 +830,8 @@ Options of `run-hyperv.ps1`:
 | `-SelfHost` | Boot the self-host disk |
 | `-Network [-Switch NAME]` | Give the VM a network adapter on the Default Switch (or NAME) |
 | `-Facecam` | Give DJOS this PC's Elgato Facecam MK.2; implies `-Network` (section 4.8) |
+| `-CaptureCard` | Give DJOS this PC's Elgato 4K X capture card; implies `-Network` (section 4.8) |
+| `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them with `-Network` (section 4.8) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
 | `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 |
@@ -901,7 +912,9 @@ Two scripts test DJOS under Hyper-V, each in its own VM, from an elevated PowerS
 | `DJOS: mounted ... at /data/, read-only: ...` | The volume wasn't unmounted cleanly: run `.\repair-data-disk.ps1` elevated, or `-MountData`, then `chkdsk X: /f` on Windows |
 | Typing in the Hyper-V window does nothing | Check the boot log for `DJOS: VMBus keyboard ready`; without it the keyboard didn't connect. Type in the terminal (COM1) meanwhile |
 | `(network-start)` says `no network device` under Hyper-V | Start the VM with `-Network` |
-| `usbipd-win is not installed` with `-Facecam` | `winget install dorssel.usbipd-win` (section 4.8) |
+| `usbipd-win is not installed` with `-Facecam` or `-CaptureCard` | `winget install dorssel.usbipd-win` (section 4.8) |
+| `the host did not hand over ...: it is in use` | A Windows program has the device: for the capture card PotPlayer or OBS (section 4.8) |
+| The capture card's sound is gone from Windows after DJOS | `.\share-usb.ps1 -HardwareId 0fd9:009b -Release` |
 | `... is attached to ...` with `-Facecam`, or Windows cannot find the camera | Another machine has it, or a VM was turned off outside the script: `.\share-usb.ps1 -Release` |
 | Booting takes minutes | QEMU is emulating (TCG): use an accelerator (section 4.2) |
 | A UAC prompt on every Hyper-V run | Join *Hyper-V Administrators* (section 5.1) |

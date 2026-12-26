@@ -5,6 +5,25 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The capture card's screen in DJOS, for the chatbot's `narcPeek`, on QEMU and Hyper-V (D213, 2026-12-25).
+  - The chatbot's tools, called in the listener with the chatbot loaded from a copy of the data disk and both devices lent
+    (`-LendUsb`): `narcPeek` twice and `bossPeek` once, a whole JPEG each time (285 KB and 170 KB). Under QEMU 3.1-3.6 s, under
+    Hyper-V 2.6-2.7 s. No device stayed attached, and Windows listened to the card again after the launcher ended.
+  - With the card in use on Windows `narcPeek` fails with a message that says so, the prompt goes on, and the next call works
+    once the card is free. At first that error halted the machine: see `fboundp` under D115. CLC-QEMU `debugger-commands` now
+    checks that naming the frames adds no symbol; before, it added 18,148 to a fresh listener's 19,539 each time.
+  - 8 GiB are too little to compile the chatbot's libraries (`heap-exhausted` in cl-unicode), so `go-hyperv.ps1` now gives
+    20 GiB, as `go-qemu.ps1` does; the Hyper-V run above had that and an empty FASL cache. The `go-` scripts themselves were
+    not run: they use the real data disk.
+  - `camera-snapshot` alone under Hyper-V: 1.7-1.8 s with the card attached, 2.5 s borrowed; before the NetVSC change 6-18 s, or no
+    picture. From Windows a prototype had good pictures from 0.6 s on.
+  - CLC-QEMU `usbip-capture-card` (7/7): the host thread plays a card that answers only while 450 more transfers are asked for;
+    all 1536 left over are taken back. `usbip-client` (18/18) attaches two devices from the setting.
+  - The chatbot's suite passes under SBCL (2606 checks). There the real tool ran PowerShell with a stand-in for PotPlayer's
+    script; PotPlayer itself was closed.
+  - `test-hyperv-network.ps1` 29/29, after two expectations older than the boot volume (D98) were corrected. `usbip-camera`,
+    `ir-verifies-runtime`, `genesis-disk-listener`, `debugger-restarts`, `stepper`, `stepper-from-debugger`, `inspector`,
+    `lexical-environments`, `corpora`, `runtime-build-fixed-point` (139/139) and smoke pass. The full suite was not run.
 - The camera's errors have types, and its transfers clean up after themselves (D212, 2026-12-25).
   - CLC-QEMU `usbip-camera` (12/12) now also has the camera stop in the middle of a stream: `camera-stopped`, and the seven
     transfers it left unanswered, no others, are taken back; the stream is stopped and the camera stays attached. A width of 0 is

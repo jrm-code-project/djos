@@ -87,25 +87,27 @@
 
 ;;; ---- function names
 
-(defun setter-function-symbol (name)
-  "Intern the compiler's spelling of the SETF function for NAME in DJOS-SYSTEM."
+(defun setter-function-name (name)
+  "The compiler's spelling of the SETF function for the symbol NAME."
   (let* ((package (symbol-package name))
          (package-name (and package (package-name package))))
-    (intern (if (or (null package) (equal package-name "COMMON-LISP") (equal package-name "DJOS-SYSTEM"))
-                (concatenate 'string "(SETF " (symbol-name name) ")")
-                (concatenate 'string "(SETF " package-name "::" (symbol-name name) ")"))
-            "DJOS-SYSTEM")))
+    (if (or (null package) (equal package-name "COMMON-LISP") (equal package-name "DJOS-SYSTEM"))
+        (concatenate 'string "(SETF " (symbol-name name) ")")
+        (concatenate 'string "(SETF " package-name "::" (symbol-name name) ")"))))
 
-(defun function-name-symbol (name)
-  "Resolve a symbol or (SETF symbol) name to its function-cell symbol."
+(defun function-name-symbol (name &optional (intern? t))
+  "Resolve a symbol or (SETF symbol) name to its function-cell symbol.  A SETF function's is in DJOS-SYSTEM; if it is not
+there yet, it is interned, or the value is NIL if INTERN? is false."
   (cond ((symbolp name) name)
         ((and (consp name) (eq (car name) 'setf) (consp (cdr name)) (symbolp (cadr name)) (null (cddr name)))
-         (setter-function-symbol (cadr name)))
+         (let ((spelling (setter-function-name (cadr name))))
+           (values (if intern? (intern spelling "DJOS-SYSTEM") (find-symbol spelling "DJOS-SYSTEM")))))
         (t (error 'type-error :datum name :expected-type '(or symbol (cons (eql setf) (cons symbol null)))))))
 
 (defun fboundp (name)
   "Test for a global function, macro or special operator named NAME."
-  (let ((s (function-name-symbol name)))
+  ;; interning nothing: CODE-NAMES asks for every symbol's SETF function, and used to add as many symbols each time
+  (let ((s (function-name-symbol name nil)))
     (and s (not (eq s t)) (or (%symbol-ref s 1) (special-operator-p s)) t)))
 
 (defun fdefinition (name)

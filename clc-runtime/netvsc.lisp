@@ -13,10 +13,14 @@
 ;;;   version, and the receive buffer, a GPADL the host carves into sections;
 ;;; - RNDIS, inside NVSP message 107 (SEND_RNDIS_PKT): control messages (initialize, query the MAC
 ;;;   address, set the packet filter) and data (PACKET_MSG, one Ethernet frame each).
-;;; DJOS sends an RNDIS message from one of 16 one-page send slots, described by a GPA direct range;
-;;; the host completes each send, which frees its slot.  The host sends RNDIS messages as transfer
-;;; page packets naming ranges of the receive buffer; each such packet is acknowledged with NVSP
-;;; message 108 under the packet's own transaction ID, which gives its sections back.
+;;; DJOS sends an RNDIS message from one of 256 send slots, described by a GPA direct range; the host
+;;; completes each send, which frees its slot.  That can take long: when the frame is a TCP segment
+;;; for a program on the host, Windows keeps it until the program has read it.  So the slots are taken
+;;; in any order, and there are many: with 16, taken in turn, a program that did not read because it was
+;;; waiting for DJOS to take its data stopped both for 5 s (DECISIONS.md D213).  The host sends RNDIS
+;;; messages as transfer page packets naming ranges of the receive buffer; each such packet is
+;;; acknowledged with NVSP message 108 under the packet's own transaction ID, which gives its sections
+;;; back.
 ;;;
 ;;; The channel's inbound interrupt is masked, as StorVSC's: whatever waits for the network blocks on
 ;;; the inbound ring's write index (the NIC's WAIT-WORD, D47's %WAIT-WORD).  Frames are queued as they
@@ -26,7 +30,10 @@
   "The network adapter's interface class F8615163-DF3E-46C5-913F-F2D2F965ED0E, as bytes.")
 
 (defconstant +netvsc-receive-pages+ 512 "Pages of the receive buffer (2 MiB).")
-(defconstant +netvsc-slots+ 16 "Send slots: pages of the channel's 64 KiB buffer, one RNDIS message each.")
+(defconstant +netvsc-slots+ 256 "Send slots, one RNDIS message each.")
+(defconstant +netvsc-slot-bytes+ 2048 "The bytes of a send slot: a frame and its header; half a page, so that it is in one.")
+(defconstant +netvsc-slot-transaction+ (ash 1 32)
+  "The transaction ID of a send from slot 0, and the other slots' follow: more than the channel's other messages reach.")
 (defconstant +rndis-packet-header+ 44 "Bytes of an RNDIS PACKET_MSG before its frame.")
 
 (defvar *netvsc-nic* nil "The Hyper-V network adapter's NIC once NETVSC-START has started it.")
@@ -36,15 +43,16 @@
 then leaves RNDIS INITIALIZE unanswered (Linux sends 6.1's capabilities, RSC, which DJOS lacks).")
 
 (defstruct (netvsc (:conc-name netvsc/)
-                   (:predicate netvsc?) (:constructor make-netvsc (channel receive)) (:copier nil))
-  "A Hyper-V network channel with a shared receive buffer and send slots in the channel buffer.
+                   (:predicate netvsc?) (:constructor make-netvsc (channel receive send)) (:copier nil))
+  "A Hyper-V network channel with a shared receive buffer and send slots.
 Incoming Ethernet frames and RNDIS control replies wait in separate queues."
-  (channel nil :read-only t)                               ; the VMBUS-CHANNEL; its BUFFER holds the send slots
+  (channel nil :read-only t)                               ; the VMBUS-CHANNEL
   (receive nil :read-only t)                               ; the receive buffer's address
+  (send nil :read-only t)                                  ; the send slots' address
   (frames '()) (last nil)               ; frames received and not yet taken: a queue and its last cons
   (control '())                         ; RNDIS control completions received, as octet vectors
-  (pending (make-array 16 :initial-element nil) :read-only t)   ; per send slot, the transaction it awaits, or NIL
-  (next 0)                              ; the next send slot
+  (busy (make-array +netvsc-slots+ :initial-element nil) :read-only t)   ; per send slot, whether the host has it
+  (next 0)                              ; the send slot to use next, or to look for a free one from
   (request 1))                          ; the next RNDIS request ID
 
 (defun packet-transaction (packet)
@@ -120,9 +128,8 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
                       (%mem-ref32 range) (%mem-ref32 (+ range 4)) (%mem-ref32 m) (%mem-ref32 (+ m 4))
                       (%mem-ref32 (+ m 8)) (%mem-ref32 (+ m 12)))))))
       (case type
-        (11 (let ((transaction (packet-transaction to)) (pending (netvsc/pending nv)))
-              (dotimes (i +netvsc-slots+)
-                (when (eql (aref pending i) transaction) (setf (aref pending i) nil)))))
+        (11 (let ((slot (- (packet-transaction to) +netvsc-slot-transaction+)))
+              (when (< -1 slot +netvsc-slots+) (setf (aref (netvsc/busy nv) slot) nil))))
         (7 (let ((transaction (packet-transaction to)))
              (when (= (%mem-ref32 (+ to (* 8 (%mem-ref16 (+ to 2))))) 107)
                ;; the ranges: byte count and offset in the receive buffer, from +24
@@ -145,36 +152,41 @@ completions free their slots, and each transfer page packet is acknowledged.  Th
         (when (> (get-internal-real-time) deadline) (return nil))
         (%wait-word in seen 1)))))
 
+(defun netvsc-slot-address (nv)
+  "The address of the send slot NETVSC/NEXT of NV."
+  (+ (netvsc/send nv) (* +netvsc-slot-bytes+ (netvsc/next nv))))
+
 (defun netvsc-slot (nv)
-  "The address of the next send slot, once the host has completed its last send."
-  (let ((slot (netvsc/next nv)) (pending (netvsc/pending nv)))
-    (unless (or (null (aref pending slot))
-                (netvsc-wait nv (lambda () (null (aref pending slot))) 5))
-      (error "NetVSC: the host did not complete a send"))
-    (+ (vmbus-channel/buffer (netvsc/channel nv)) (* 4096 slot))))
+  "The address of a free send slot, from now on NETVSC/NEXT, as soon as the host has given one back."
+  (let ((busy (netvsc/busy nv)))
+    (flet ((free-slot ()
+             (or (position nil busy :start (netvsc/next nv)) (position nil busy))))
+      (setf (netvsc/next nv) (or (free-slot)
+                                 (netvsc-wait nv #'free-slot 5)
+                                 (error "NetVSC: the host did not complete a send")))
+      (netvsc-slot-address nv))))
 
 (defun netvsc-post (nv length channel-type)
   "Sends the RNDIS message of LENGTH bytes in the next send slot (CHANNEL-TYPE 0 data, 1 control):
 NVSP 107 with a GPA direct range for the slot, completion requested."
-  (let* ((ch (netvsc/channel nv)) (slot (netvsc/next nv))
-         (page (+ (vmbus-channel/buffer ch) (* 4096 slot))) (packet (vmbus-channel/packet ch))
+  (let* ((ch (netvsc/channel nv)) (slot (netvsc/next nv)) (address (netvsc-slot-address nv))
+         (packet (vmbus-channel/packet ch))
          (deadline (+ (get-internal-real-time) internal-time-units-per-second)))
     (do () (nil)
       (%mem-set32 (+ packet 16) 0)                          ; reserved, one range
       (%mem-set32 (+ packet 20) 1)
       (%mem-set32 (+ packet 24) length)                     ; the range: bytes, offset, page
-      (%mem-set32 (+ packet 28) 0)
-      (%mem-set64 (+ packet 32) (ash page -12))
+      (%mem-set32 (+ packet 28) (logand address 4095))
+      (%mem-set64 (+ packet 32) (ash address -12))
       (let ((n (+ packet 40)))
         (%mem-zero n 32)
         (%mem-set32 n 107)
         (%mem-set32 (+ n 4) channel-type)
         (%mem-set32 (+ n 8) #xFFFFFFFF))                    ; no send buffer section
-      (let ((transaction (vmbus-send ch 9 40 32)))
-        (when transaction
-          (setf (aref (netvsc/pending nv) slot) transaction
-                (netvsc/next nv) (mod (+ slot 1) +netvsc-slots+))
-          (return t)))
+      (when (vmbus-send ch 9 40 32 1 (+ +netvsc-slot-transaction+ slot))
+        (setf (aref (netvsc/busy nv) slot) t
+              (netvsc/next nv) (mod (+ slot 1) +netvsc-slots+))
+        (return t))
       (when (> (get-internal-real-time) deadline) (error "NetVSC: the ring stays full"))
       (netvsc-drain nv))))
 
@@ -260,7 +272,7 @@ waits for its completion: the completion, an octet vector whose status (at 12) w
             (when (plusp *netvsc-trace*)
               (format t "~&NETVSC receive buffer: ~D sections, the first ~D allocations of ~D bytes~%"
                       (%mem-ref32 (+ r 8)) (%mem-ref32 (+ r 20)) (%mem-ref32 (+ r 16))))))
-        (let ((nv (make-netvsc ch receive)))
+        (let ((nv (make-netvsc ch receive (dma-allocate (* +netvsc-slots+ +netvsc-slot-bytes+)))))
           (rndis-request nv 2 '(1 0 #x4000))               ; INITIALIZE: RNDIS 1.0, 16 KiB transfers
           (let* ((r (rndis-request nv 4 '(#x01010101 0 20 0)))   ; QUERY OID_802_3_PERMANENT_ADDRESS
                  (at (+ 8 (little-endian-u32 r 20)))

@@ -28,6 +28,10 @@
 #   .\run-qemu.ps1 -Facecam     give DJOS this PC's Elgato Facecam MK.2 over USB/IP (share-usb.ps1, usbipd-win;
 #                               D211) until (quit).  (camera-snapshot) takes a picture; without this option it
 #                               borrows the camera for just that long, if it is shared (D212)
+#   .\run-qemu.ps1 -CaptureCard   the same for this PC's Elgato 4K X capture card (D213); Windows' programs
+#                               (PotPlayer, OBS) must have let go of it
+#   -LendUsb VVVV:PPPP,...      share these USB devices without attaching them, so that DJOS can borrow them;
+#                               one that is missing is only a warning (go-qemu.ps1: the camera and the card)
 #   -Genesis                    still accepted: the listener disk is the default (D97)
 #
 # The window shows the framebuffer console and takes the keyboard (PS/2); the serial console is
@@ -59,9 +63,12 @@ param(
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
     [string]$LinuxDisk,
     [switch]$Facecam,
+    [switch]$CaptureCard,
+    [string[]]$LendUsb = @(),
     [string]$Name
 )
 $ErrorActionPreference = 'Stop'
+$LendUsb = @($LendUsb -split ',' | Where-Object { $_ })   # pwsh -File passes a list as one string
 $Cpus = [Math]::Max(6, $Cpus)
 $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
 
@@ -131,10 +138,16 @@ if ($StoreDisk) {
 # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
 $arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
-if ($Facecam) {
-    # the listener attaches the device this setting names, from the host (10.0.2.2) (D211)
-    $camera = & (Join-Path $PSScriptRoot 'share-usb.ps1')
-    $arguments += @('-fw_cfg', "name=opt/djos/usb,string=$camera")
+# the listener attaches the devices this setting names, from the host (10.0.2.2) (D211, D213)
+$usb = @(if ($Facecam) { '0fd9:0094' }; if ($CaptureCard) { '0fd9:009b' })
+if ($usb) {
+    $shared = @($usb | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ })
+    $arguments += @('-fw_cfg', "name=opt/djos/usb,string=$shared")
+}
+foreach ($id in $LendUsb) {
+    try { $null = & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $id }
+    catch { Write-Warning "Not for DJOS: $($_.Exception.Message)" }
 }
 if ($Headless) { $arguments += @('-display', 'none') }
-& $Qemu @arguments
+try { & $Qemu @arguments }
+finally { $usb + $LendUsb | Select-Object -Unique | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done } }

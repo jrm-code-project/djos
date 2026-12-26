@@ -2164,6 +2164,10 @@ The debugger's table of code names (debug.lisp `*code-names*`) is made again whe
 linked units has changed since it was made, and it is boot state. Before, a function linked after
 the first backtrace was named after the global function whose code came before it.
 
+Making it asks for every symbol's SETF function, so `fboundp` must not intern the name it looks for. It did until
+2026-12-25: each table added about as many symbols to DJOS-SYSTEM as there were already, and with the chatbot loaded the
+first error at the listener filled the heap and halted the machine (`arena exhausted`).
+
 **Result.** See validation-os-and-devices.md, 2026-12-13.
 
 ## D116. Every run-time unmap is a synchronous TLB shootdown, the guards of new thread areas included (D64, D70; OS.md 8)

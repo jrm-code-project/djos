@@ -1262,11 +1262,16 @@ prompt can leave the listener by accident."
              (typed (command &rest lines) (line "debug[1]> ~A~%~{~A~^~%~}" command lines)))
       (let ((output (listener-session
                      image
-                     '("(fasload (compile-file \"/boot-volume/src/commands.lisp\" :output-file \"/tmp/commands.fasl\"))"
+                     `("(fasload (compile-file \"/boot-volume/src/commands.lisp\" :output-file \"/tmp/commands.fasl\"))"
                        "(list (dc-outer 5))" ":b" ":backtrace 1" ":bt 1" ":back :all" ":b 0" ":v" ":down" ":up" ":variables"
                        ":eval (list y x)" ":eval (setq x 1)" ":eval" ":u" ":d" ":f" ":frame 0" ":frame 77" ":frame x" ":f 1 2"
                        ":dis 1" ":disassemble x" ":environment" ":q" ":env :i" ":env 1" ":c" ":re" ":zork" ":help :retry" ":help x" ":?"
-                       "(list 1 2) (list 3 4)" "(list * **)" ":q" "(quit)")
+                       "(list 1 2) (list 3 4)" "(list * **)" ":q"
+                       ;; naming the frames must not add symbols: each time it did, until the heap was full
+                       ,(line "(flet ((present () (let ((n 0)) (do-symbols (s ~S n) (setq n (+ n 1)))))) ~
+                                 (let ((before (present))) (djos-system::code-names) (list :interned (- (present) before))))"
+                              "DJOS-SYSTEM")
+                       "(quit)")
                      :memory 2048 :timeout 150)))
         (check output
                (list "---- Debugger level 1 ---- TYPE-ERROR ---" "The value 5 is not of type LIST." "In (dc-car 5)" "0: [ABORT] Return to the listener."
@@ -1283,7 +1288,8 @@ prompt can leave the listener by accident."
                      (typed ":env 1" "Usage: :env [:i]") (typed ":c" "This error has no CONTINUE restart.")
                      (typed ":re" ":re could be :return, :restart.") (typed ":zork" "There is no command :zork; :help lists them.")
                      (typed ":help :retry" "  :restart :retry ") (typed ":help x" "There is no command X.") (typed ":?" "" "Go on")
-                     (typed "(list 1 2) (list 3 4)" "(1 2)" "(3 4)") (typed "(list * **)" "((3 4) (1 2))"))))
+                     (typed "(list 1 2) (list 3 4)" "(1 2)" "(3 4)") (typed "(list * **)" "((3 4) (1 2))")
+                     "(:INTERNED 0)")))
       (let ((output (listener-session
                      image
                      '("(fasload (compile-file \"/boot-volume/src/commands.lisp\" :output-file \"/tmp/commands.fasl\"))"

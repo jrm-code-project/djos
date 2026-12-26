@@ -299,9 +299,9 @@ already there.
   - a query of OID_802_3_PERMANENT_ADDRESS;
   - setting the packet filter to directed, multicast and broadcast.
 - **The data path.**
-  - **Sending.** A frame becomes an RNDIS PACKET_MSG in one of 16 one-page send slots (the
-    channel's 64 KiB buffer), sent by a GPA-direct range with no send buffer. The host's completion
-    frees the slot, and a send waits only when all 16 are in flight.
+  - **Sending.** A frame becomes an RNDIS PACKET_MSG in one of 256 send slots of 2 KiB, sent by a
+    GPA-direct range with no send buffer. The host's completion frees the slot, in any order, and a
+    send waits only when all are in flight (D213; at first 16, taken in turn).
   - **Receiving.** The host sends transfer-page packets that name ranges of the receive buffer.
     `netvsc-drain` queues their frames and keeps their control completions. It acknowledges each
     packet with NVSP 108 under the packet's own transaction ID, which gives its sections back, and
@@ -550,3 +550,39 @@ picture. The chatbot calls it when `:djos` is in `*features*`, and is otherwise 
 - *Keeping the camera attached.* It saves half a second for each picture and takes the camera from Windows for the whole session.
 
 **Not yet.** Moving pictures, uncompressed formats, and the camera's controls (exposure, zoom).
+
+## D213. A picture of the capture card's screen (DRIVERS.md 8, 11a; D66, D211, D212)
+
+**Problem.** The chatbot's `narcPeek` shows the model the screen of another PC (the Narc), which arrives at the PC through an
+Elgato 4K X capture card. Under SBCL a PowerShell script has PotPlayer save the frame it is showing. DJOS has no PotPlayer.
+
+**Decision.** `camera-snapshot` reads the card itself, as it reads the camera (D212). The chatbot calls it when `:djos` is in
+`*features*`; elsewhere `narcPeek` still uses the script.
+- **Bulk streams.** The card's video interface has no alternate settings but one bulk endpoint. A payload is a transfer of
+  16 KiB, a picture about 18 of them.
+- **8 MB always asked for.** The card sends 8.5 MB a second and stops for good when nobody asks. So 512 transfers wait on the
+  host at any time, and are asked for 32 at a time. The first 1.5 s are read and thrown away: the pictures are black for
+  0.5 s, then broken for a moment. Sleeping through that would leave the black ones waiting.
+- **The commit repeats the camera's offer.** By its class version (1.5) the card's should have 48 bytes; it has 26.
+- **`-CaptureCard`** on `run-qemu.ps1` and `run-hyperv.ps1` attaches the card, alone or with `-Facecam`. `go-qemu.ps1` and
+  `go-hyperv.ps1` lend both devices (`-LendUsb`): DJOS borrows them for a picture and Windows has them otherwise.
+- **`usbip-attach-all`** attaches several devices with one form. The Hyper-V launcher types it, and two forms on one line do not
+  work there: the listener runs the first as soon as it is complete, and COM1 loses what is typed meanwhile.
+- **"Listen to this device" is switched off meanwhile.** With it Windows plays the card's sound, and then never lets go of
+  the card. `share-usb.ps1` switches it off, notes that in `build\`, and switches it on again when the launcher ends. It uses
+  the interface of Windows' own sound settings, which is undocumented.
+- **256 send slots in the Hyper-V network driver, taken in any order.** Windows completes the send of a TCP segment only when
+  the program on the host has read it. With 16 slots taken in turn, one unread segment stopped all sending, and with it the
+  acknowledgments that usbipd was waiting for before it read on: both stood still for 4.7 s, until Windows gave in.
+- **`go-hyperv.ps1` gives 20 GiB**, as `go-qemu.ps1` does. With 8 GiB the chatbot, whose tool this is, could not be compiled.
+- **The Hyper-V relay types at the pace of the echo.** It used to send a character every 10 ms, and on a busy PC the guest had
+  not always read the last one.
+
+**Alternatives.**
+- *Asking for transfers in batches, each after the last.* Enough under QEMU; under Hyper-V, whose network brings 7.6 MB a
+  second, the card had stopped before the next batch.
+- *Asking for less.* The card's lowest rate is 29.97 pictures a second, and `narcClick` reckons in 1920x1080.
+
+**Not yet.** More than 256 small segments that a program on the Windows host leaves unread can still stop a Hyper-V guest's
+network for 5 s. PotPlayer must be closed by hand. With two guests that lend the card, the first to end switches "Listen to
+this device" on again for both.

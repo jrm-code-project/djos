@@ -123,23 +123,26 @@ return, the connection is out of step and DEVICE is dropped.  Its error is signa
 
 ;;; ---- transfers
 
-(defun usbip-send (device message in?)
-  "Numbers MESSAGE, a request whose other fields are filled in, and sends it on DEVICE's connection; the number,
-which is odd when IN?."
+(defun usbip-send (device messages in?)
+  "Numbers MESSAGES, requests whose other fields are filled in, and sends them on DEVICE's connection; their numbers,
+which are odd when IN?.  They are written in one piece, so that hundreds make a few TCP segments."
   (call-with-usbip-message device (usbip-device/send-lock device)
     (lambda ()
-      (let* ((sequence (logand (+ (usbip-device/sequence device) 1) #x7FFFFFFF))
-             (number (logior (ash sequence 1) (if in? 1 0))))
-        (setf (usbip-device/sequence device) sequence)
-        (put-be32 message 4 number)
-        (put-be32 message 8 (usbip-device/id device))
-        (tcp-write (usbip-device/connection device) message)
-        number))))
+      (let ((numbers (mapcar (lambda (message)
+                               (let* ((sequence (logand (+ (usbip-device/sequence device) 1) #x7FFFFFFF))
+                                      (number (logior (ash sequence 1) (if in? 1 0))))
+                                 (setf (usbip-device/sequence device) sequence)
+                                 (put-be32 message 4 number)
+                                 (put-be32 message 8 (usbip-device/id device))
+                                 number))
+                             messages)))
+        (tcp-write (usbip-device/connection device) (apply #'concatenate '(vector (unsigned-byte 8)) messages))
+        numbers))))
 
-(defun usbip-submit (device endpoint length &key data setup packets (interval 1))
-  "Starts a transfer of LENGTH bytes on DEVICE's endpoint at the address ENDPOINT (bit 7 set: IN, to here), and
-returns its number.  DATA, octets, is sent for an OUT transfer; SETUP is a control transfer's 8 bytes; PACKETS,
-an isochronous transfer's packet lengths, which add up to LENGTH; INTERVAL the endpoint's, in its host's units."
+(defun usbip-submission (endpoint length &key data setup packets (interval 1))
+  "The request, for USBIP-SEND, that starts a transfer of LENGTH bytes on the endpoint at the address ENDPOINT (bit 7 set:
+IN, to here).  DATA, octets, is sent for an OUT transfer; SETUP is a control transfer's 8 bytes; PACKETS, an
+isochronous transfer's packet lengths, which add up to LENGTH; INTERVAL the endpoint's, in its host's units."
   (let* ((in? (logbitp 7 endpoint))
          (sent (if in? 0 length))
          (message (make-array (+ 48 sent (* 16 (length packets))) :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -158,7 +161,16 @@ an isochronous transfer's packet lengths, which add up to LENGTH; INTERVAL the e
                    (put-be32 message (+ at 4) packet)
                    (cons (+ at 16) (+ offset packet))))
                (cons (+ 48 sent) 0) packets)
-    (usbip-send device message in?)))
+    message))
+
+(defun usbip-submit (device endpoint length &rest options)
+  "Starts a transfer of LENGTH bytes on DEVICE's ENDPOINT, with OPTIONS as for USBIP-SUBMISSION, and returns its number."
+  (first (usbip-send device (list (apply #'usbip-submission endpoint length options)) (logbitp 7 endpoint))))
+
+(defun usbip-submit-many (device endpoint length count)
+  "Starts COUNT transfers of LENGTH bytes each on DEVICE's bulk or interrupt ENDPOINT, which sends to here; a list of their
+numbers."
+  (usbip-send device (map-into (make-list count) (lambda () (usbip-submission endpoint length))) t))
 
 (defun usbip-read-packets (connection count)
   "The descriptors of an isochronous answer's COUNT packets from CONNECTION: (length status) for each."
@@ -225,16 +237,23 @@ when the time passes: the transfer is still under way (USBIP-CANCEL).  An error 
               (unless (assoc number (usbip-device/replies device)) (usbip-receive device))
               (next)))))))
 
-(defun usbip-cancel (device number)
-  "Takes back DEVICE's transfer NUMBER: once this returns, its answer will not come any more.  T."
-  (let ((message (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (put-be32 message 0 2)                                               ; USBIP_CMD_UNLINK
-    (put-be32 message 20 number)
-    (unless (usbip-wait device (usbip-send device message nil))
-      (usbip-drop device)
-      (error "USB/IP: the host does not answer; ~A is detached." (usbip-device/bus-id device)))
-    (usbip-claim device number)                                          ; it may have ended before the host was told
-    t))
+(defun usbip-cancel (device &rest numbers)
+  "Takes back DEVICE's transfers NUMBERS: once this returns, their answers will not come any more.  The host is told of
+all at once, since a round trip for each adds up.  T."
+  (mapc (lambda (request)
+          (unless (usbip-wait device request)
+            (usbip-drop device)
+            (error "USB/IP: the host does not answer; ~A is detached." (usbip-device/bus-id device))))
+        (usbip-send device
+                    (mapcar (lambda (number)
+                              (let ((message (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+                                (put-be32 message 0 2)                   ; USBIP_CMD_UNLINK
+                                (put-be32 message 20 number)
+                                message))
+                            numbers)
+                    nil))
+  (mapc (lambda (number) (usbip-claim device number)) numbers)           ; it may have ended before the host was told
+  t)
 
 (defun usbip-control (device request-type request value index length &key data (timeout 5))
   "A control transfer on DEVICE, as USB-CONTROL's (xhci.lisp): the bytes received for an IN request, octets, else the
@@ -360,7 +379,7 @@ many there were."
     (mapc #'usbip-disconnect devices)
     (length devices)))
 
-;;; ---- the device a launcher asks for (run-qemu.ps1 -Facecam)
+;;; ---- the devices a launcher asks for (run-qemu.ps1 -Facecam, -CaptureCard)
 
 (defun qemu-setting (name)
   "The text that QEMU's option -fw_cfg name=NAME,string=TEXT gave this machine, or NIL.  Its ports are touched only
@@ -379,10 +398,22 @@ where the host bridge is QEMU's own: elsewhere they may be another device's."
                    (map 'string #'code-char (octets (be32 entry 0))))
                   (t (next (- left 1))))))))))
 
-(defun usbip-boot-attach (&key (port +usbip-port+))
-  "Attaches the USB device that the launcher named in QEMU's setting opt/djos/usb, if there is one (the listener
-calls this once the network is up)."
-  (let ((name (qemu-setting "opt/djos/usb")))
-    (when name (usbip-attach name :port port))))
+(defun usbip-attach-all (names &key (host (usbip-default-host)) (port +usbip-port+))
+  "Attaches the USB devices NAMES, a string like \"0fd9:0094 0fd9:009b\", as USBIP-ATTACH does.  One that cannot be
+attached is reported, and the others are attached all the same.  How many were attached."
+  (let next ((names names) (attached 0))
+    (let* ((end (position #\Space names))
+           (name (subseq names 0 end))
+           (attached (if (string= name "")
+                         attached
+                         (handler-case (progn (usbip-attach name :host host :port port) (+ attached 1))
+                           (error (e) (format t "~&DJOS: USB: ~A~%" e) attached)))))
+      (if end (next (subseq names (+ end 1)) attached) attached))))
 
-(import '(usbip-list usbip-attach usbip-detach) "COMMON-LISP-USER")
+(defun usbip-boot-attach (&key (port +usbip-port+))
+  "Attaches the USB devices that the launcher named in QEMU's setting opt/djos/usb, if there are any (the listener calls
+this once the network is up)."
+  (let ((names (qemu-setting "opt/djos/usb")))
+    (when names (usbip-attach-all names :port port))))
+
+(import '(usbip-list usbip-attach usbip-attach-all usbip-detach) "COMMON-LISP-USER")

@@ -23,6 +23,11 @@
 #                                 turned off.  (camera-snapshot) takes a picture; without this option,
 #                                 with -Network, it borrows the camera for just that long, if it is
 #                                 shared (D212)
+#   .\run-hyperv.ps1 -CaptureCard  the same for this PC's Elgato 4K X capture card (D213); Windows'
+#                                 programs (PotPlayer, OBS) must have let go of it
+#   -LendUsb VVVV:PPPP,...        share these USB devices without attaching them, so that DJOS can borrow
+#                                 them, with -Network; one that is missing is only a warning
+#                                 (go-hyperv.ps1: the camera and the card)
 #   .\run-hyperv.ps1 -SelfHost    boot the self-host disk instead: no input; the target compiles the
 #                                 compiler twice and compares the results, then the VM is turned off
 #   -Genesis                      still accepted: the listener disk is the default (D97)
@@ -76,9 +81,12 @@ param(
     [switch]$DismountData,
     [switch]$ResetDataDisk,
     [string]$LinuxDisk,
-    [switch]$Facecam
+    [switch]$Facecam,
+    [switch]$CaptureCard,
+    [string[]]$LendUsb = @()
 )
 $ErrorActionPreference = 'Stop'
+$LendUsb = @($LendUsb -split ',' | Where-Object { $_ })   # pwsh -File passes a list as one string
 # the listener on COM1 with the data disk (StorVSC, D53; mounted at /data/), or with -SelfHost the
 # fixed-point script and no data disk; 8 GiB, or 12 GiB for -SelfHost: the heap is 3/4 of the RAM above
 # 4 GiB (D143), which with 8 GiB is too little to compile the compiler (10 GiB passes)
@@ -86,8 +94,9 @@ $image = Join-Path $PSScriptRoot $(if ($SelfHost) { 'build\genesis\djos-genesis-
                                    else { 'build\genesis\djos-genesis.vhdx' })
 if ($SelfHost) { $NoDataDisk = $true }
 if ($SelfHost -and -not $PSBoundParameters.ContainsKey('MemoryMB')) { $MemoryMB = 12288 }
-if ($Facecam) {
-    if ($SelfHost) { throw '-SelfHost takes no input, so it cannot be combined with -Facecam' }
+$usb = @(if ($Facecam) { '0fd9:0094' }; if ($CaptureCard) { '0fd9:009b' })   # the USB devices to attach
+if ($usb) {
+    if ($SelfHost) { throw '-SelfHost takes no input, so it cannot be combined with -Facecam or -CaptureCard' }
     $Network = $true
 }
 $vmDirectory = Join-Path $PSScriptRoot 'build\hyperv'
@@ -167,6 +176,18 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
             if ($bytes.Length -gt 1) { Start-Sleep -Milliseconds 10 }
         }
     }
+    # A byte is also lost if the guest has not read the last one yet, which 10 ms do not ensure on a busy
+    # PC.  So the characters of a line are typed one by one, each once the last one's echo has come, and one
+    # that is not echoed within a second is typed again.  A guest that does not echo a line's first
+    # character echoes none: then the others are only paced.  The return at the end is not echoed either: the
+    # listener runs a form when its last parenthesis is typed (and reads nothing more until it has run it,
+    # so a line should hold one form).
+    $typing = [System.Collections.Generic.Queue[byte]]::new()
+    $typed = $null                  # the character whose echo is awaited
+    $echo = ''                      # the output since it was typed
+    $echoes = $null                 # whether this line is echoed, $null until that is known
+    $sent = [Diagnostics.Stopwatch]::StartNew()
+    $type = { param([byte[]]$bytes) foreach ($byte in $bytes) { $typing.Enqueue($byte) } }
     try {
         while ($true) {
             $busy = $false
@@ -177,6 +198,7 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 # form feed (the OS's clear) becomes the terminal's clear-screen sequence
                 $text = [System.Text.Encoding]::GetEncoding(28591).GetString($buffer, 0, $count)
                 $tail = ($tail + $text)
+                $echo += $text
                 if ($tail.Length -gt 16) { $tail = $tail.Substring($tail.Length - 16) }
                 $read = $pipe.ReadAsync($buffer, 0, $buffer.Length)
                 if ($EndPattern) {
@@ -206,20 +228,36 @@ function Connect-SerialConsole([string]$PipeName, [int]$TimeoutSeconds = 30, [st
                 [Console]::Out.Write(($text -replace "`f", "$([char]27)[2J$([char]27)[H"))
             }
             if ($ended -and ([DateTime]::Now - $ended).TotalSeconds -ge 1) { return $true }
-            if ($FirstLine -and $tail -match '(?:^|\n)\S+> $') {
+            if ($null -ne $typed) {
+                if ($echo.Contains([char]$typed)) { $typed = $null; $echoes = $true }
+                elseif ($echoes -eq $false) { $typed = $null }
+                elseif ($sent.ElapsedMilliseconds -ge 1000) {
+                    if ($echoes) { & $send $typed; $sent.Restart() } else { $echoes = $false }
+                }
+            } elseif ($typing.Count) {
+                if ($sent.ElapsedMilliseconds -ge 10) {
+                    $typed = $typing.Dequeue()
+                    & $send $typed
+                    $sent.Restart()
+                    if ($typed -eq 13) { $typed = $null } else { $echo = $tail = '' }
+                }
+            } elseif ($FirstLine -and $tail -match '(?:^|\n)\S+> $') {
                 $tail = ''
+                $echoes = $null
                 Start-Sleep -Milliseconds 300
-                & $send ([System.Text.Encoding]::ASCII.GetBytes($FirstLine + "`r"))
+                & $type ([System.Text.Encoding]::ASCII.GetBytes($FirstLine + "`r"))
                 $FirstLine = ''
             } elseif ($redirected) {
-                # Also accept the old prompt from saved images.
-                if ($tail.EndsWith('] ') -or $tail.EndsWith("`n* ") -or $tail -match '(?:^|\n)\S+> $') {
+                # Also accept the old prompt from saved images; a boot message's "[DJOS-HAL] " is none.
+                if (-not $FirstLine -and (($tail.EndsWith('] ') -and -not $tail.EndsWith('-HAL] ')) -or $tail.EndsWith("`n* ") -or
+                                          $tail -match '(?:^|\n)\S+> $')) {
                     $tail = ''
+                    $echoes = $null
                     $text = [Console]::In.ReadLine()
                     if ($null -ne $text) {
                         # The prompt can reach COM1 before the guest starts polling input.
                         Start-Sleep -Milliseconds 300
-                        & $send ([System.Text.Encoding]::GetEncoding(28591).GetBytes($text + "`r"))
+                        & $type ([System.Text.Encoding]::GetEncoding(28591).GetBytes($text + "`r"))
                     }
                 }
             } elseif ([Console]::KeyAvailable) {
@@ -389,23 +427,30 @@ if ($LinuxDisk) {
     if ($linux.Attached) { throw "$LinuxDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $linux.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3
 }
-$attachCamera = ''
-if ($Facecam) {
-    # the VM reaches this PC at the switch's address; Hyper-V has no setting to tell the guest of the camera (D211)
+$attachUsb = ''
+if ($usb) {
+    # the VM reaches this PC at the switch's address; Hyper-V has no setting to tell the guest of the devices (D211)
     $adapter = "vEthernet ($Switch)"
     $address = (Get-NetIPAddress -InterfaceAlias $adapter -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
-    if (-not $address) { throw "Windows has no address on the switch '$Switch', so the VM could not reach the camera" }
-    $camera = & (Join-Path $PSScriptRoot 'share-usb.ps1') -Adapter $adapter
-    $attachCamera = "(usbip-attach `"$camera`" :host `"$address`")"
+    if (-not $address) { throw "Windows has no address on the switch '$Switch', so the VM could not reach its USB devices" }
+    $shared = $usb | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Adapter $adapter }
+    $attachUsb = "(usbip-attach-all `"$shared`" :host `"$address`")"
+}
+foreach ($id in $LendUsb) {
+    try { $null = & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $id -Adapter "vEthernet ($Switch)" }
+    catch { Write-Warning "Not for DJOS: $($_.Exception.Message)" }
 }
 $bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name
 Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
-if ($Facecam -and $NoConsole) { Write-Host "For the camera, type at the listener: $attachCamera" }
-Connect-Listener -BootTimer $bootTimer -FirstLine $attachCamera
-if ($Facecam) {
-    # a VM that is turned off does not hang up, so usbipd would keep the camera for it; its COM1 closes a
+if ($usb -and $NoConsole) { Write-Host "For the USB devices, type at the listener: $attachUsb" }
+Connect-Listener -BootTimer $bootTimer -FirstLine $attachUsb
+if ($usb -or $LendUsb) {
+    # a VM that is turned off does not hang up, so usbipd would keep its devices for it; its COM1 closes a
     # little before its state is Off
     for ($i = 0; $i -lt 50 -and (Get-VM -Name $Name).State -notin 'Off', 'Running'; $i++) { Start-Sleep -Milliseconds 200 }
-    if ((Get-VM -Name $Name).State -eq 'Off') { & (Join-Path $PSScriptRoot 'share-usb.ps1') -Release }
+    if ((Get-VM -Name $Name).State -eq 'Off') {
+        $usb | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Release }
+        $LendUsb | Where-Object { $_ -notin $usb } | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done }
+    }
 }

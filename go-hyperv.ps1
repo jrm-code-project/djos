@@ -2,12 +2,14 @@
 $ErrorActionPreference = 'Stop'
 $options = @{
     Name      = 'DJOS'
-    MemoryMB  = 8192
+    MemoryMB  = 20480
     Network   = $true
     Window    = $true
     DataDisk  = Join-Path $PSScriptRoot 'data\djos-data.vhdx'
     LinuxDisk = Join-Path $PSScriptRoot 'data\djos-linux.vhdx'
     StoreDisk = 'E:\djos-store.vhdx'
+    # the camera and the capture card, for (camera-snapshot) and the chatbot's bossPeek and narcPeek (D212, D213)
+    LendUsb   = '0fd9:0094', '0fd9:009b'
 }
 
 foreach ($path in $options.LinuxDisk, $options.StoreDisk) {
@@ -17,7 +19,4 @@ if ((Test-Path -LiteralPath $options.DataDisk) -and (Get-Item -LiteralPath $opti
     throw "The data disk must be writable: $($options.DataDisk)"
 }
 
-# share the camera, so that (camera-snapshot) and the chatbot's bossPeek can borrow it (DECISIONS.md D212)
-try { $null = & (Join-Path $PSScriptRoot 'share-usb.ps1') -Adapter 'vEthernet (Default Switch)' }
-catch { Write-Warning "No camera for DJOS: $($_.Exception.Message)" }
 & (Join-Path $PSScriptRoot 'run-hyperv.ps1') @options
