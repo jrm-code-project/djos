@@ -148,7 +148,7 @@ Returns true when something was written."
         (written nil))
     (when manifest
       (with-open-file (in manifest)
-        (let next ((line (read-line in nil)))
+        (djos-let:let next ((line (read-line in nil)))
           (when line
             (let ((name (string-trim '(#\Space #\Return) line)))
               (when (plusp (length name))
