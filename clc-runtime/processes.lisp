@@ -402,19 +402,6 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +si-kernel+ #x80 "siginfo si_code identifying a kernel-generated signal.")
 (defconstant +si-tkill+ -6 "Signed siginfo si_code identifying a thread-directed signal from tkill or tgkill.")
 
-;; ELF
-(defconstant +elf-magic+ #x464C457F "The bytes #x7F, E, L, F: the file's first word, little-endian.")
-(defconstant +elfclass64+ 2 "ELF identification class for the 64-bit file format.")
-(defconstant +elfdata2lsb+ 1 "ELF data encoding for little-endian fields.")
-(defconstant +et-dyn+ 3 "ELF file type for shared objects and position-independent executables.")
-(defconstant +em-x86-64+ #x3E "ELF machine identifier for x86-64.")
-(defconstant +pt-load+ 1 "ELF program header type for a segment to map into the process.")
-(defconstant +pt-interp+ 3 "ELF program header type specifying the interpreter pathname.")
-(defconstant +pt-phdr+ 6 "ELF program header type locating the program header table in memory.")
-(defconstant +pt-gnu-stack+ #x6474E551 "ELF program header type whose flags specify whether the stack is executable.")
-(defconstant +pf-x+ 1 "ELF segment permission bit for execution.")
-(defconstant +pf-w+ 2 "ELF segment permission bit for writing.")
-(defconstant +pf-r+ 4 "ELF segment permission bit for reading.")
 ;; the auxiliary vector's types
 (defconstant +at-null+ 0 "Tag terminating the ELF auxiliary vector on the initial stack.")
 (defconstant +at-phdr+ 3 "Auxiliary vector tag for the address of the executable's program header table.")

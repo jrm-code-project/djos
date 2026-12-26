@@ -7,6 +7,7 @@
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
+  (:import-from "DJOS-DISK-IMAGE" "PUT-INTEGER")
   (:export "ELF-EXECUTABLE" "ELF-SEGMENT"))
 
 (in-package "DJOS-ELF-IMAGE")
@@ -20,10 +21,6 @@ with p_flags FLAGS (1 execute, 2 write, 4 read)."
   (bytes #() :read-only t)
   (memory-size 0 :read-only t)
   (flags 5 :read-only t))
-
-(defun put-le (octets offset value count)
-  "Write VALUE little-endian in COUNT octets at OFFSET of OCTETS."
-  (dotimes (k count) (setf (aref octets (+ offset k)) (ldb (byte 8 (* 8 k)) value))))
 
 (defun elf-executable (segments entry)
   "The octets of an ET_EXEC x86-64 ELF executable of SEGMENTS (ELF-SEGMENTs) starting at ENTRY.  Each
@@ -41,25 +38,25 @@ segment's address, as p_offset = p_vaddr modulo the page size requires."
                           header-bytes segments offsets))
          (octets (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace octets #(#x7F #x45 #x4C #x46 2 1 1 0))   ; ELF, 64-bit, little-endian, version 1, System V
-    (put-le octets 16 2 2)                            ; ET_EXEC
-    (put-le octets 18 #x3E 2)                         ; EM_X86_64
-    (put-le octets 20 1 4)
-    (put-le octets 24 entry 8)
-    (put-le octets 32 64 8)                           ; e_phoff
-    (put-le octets 52 64 2)                           ; e_ehsize
-    (put-le octets 54 56 2)                           ; e_phentsize
-    (put-le octets 56 (length segments) 2)
-    (put-le octets 58 64 2)                           ; e_shentsize, with no sections
+    (put-integer octets 16 2 2)                            ; ET_EXEC
+    (put-integer octets 18 #x3E 2)                         ; EM_X86_64
+    (put-integer octets 20 1 4)
+    (put-integer octets 24 entry 8)
+    (put-integer octets 32 64 8)                           ; e_phoff
+    (put-integer octets 52 64 2)                           ; e_ehsize
+    (put-integer octets 54 56 2)                           ; e_phentsize
+    (put-integer octets 56 (length segments) 2)
+    (put-integer octets 58 64 2)                           ; e_shentsize, with no sections
     (let ((h 64))                                     ; each segment's program header
       (mapc (lambda (s o)
-              (put-le octets h 1 4)                   ; PT_LOAD
-              (put-le octets (+ h 4) (elf-segment/flags s) 4)
-              (put-le octets (+ h 8) o 8)
-              (put-le octets (+ h 16) (elf-segment/address s) 8)
-              (put-le octets (+ h 24) (elf-segment/address s) 8)
-              (put-le octets (+ h 32) (length (elf-segment/bytes s)) 8)
-              (put-le octets (+ h 40) (elf-segment/memory-size s) 8)
-              (put-le octets (+ h 48) 4096 8)
+              (put-integer octets h 1 4)                   ; PT_LOAD
+              (put-integer octets (+ h 4) (elf-segment/flags s) 4)
+              (put-integer octets (+ h 8) o 8)
+              (put-integer octets (+ h 16) (elf-segment/address s) 8)
+              (put-integer octets (+ h 24) (elf-segment/address s) 8)
+              (put-integer octets (+ h 32) (length (elf-segment/bytes s)) 8)
+              (put-integer octets (+ h 40) (elf-segment/memory-size s) 8)
+              (put-integer octets (+ h 48) 4096 8)
               (replace octets (elf-segment/bytes s) :start1 o)
               (incf h 56))
             segments offsets))

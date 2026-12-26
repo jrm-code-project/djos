@@ -83,7 +83,7 @@ happened."))
                    (when (zerop space) (error "Cannot allocate a foreign address space"))
                    (unwind-protect
                         (let ((cage (make-cffi-cage :pml4-root space :library-name path)))
-                          (cage-load-elf cage bytes)
+                          (call-with-object-file-name path (lambda () (cage-load-elf cage bytes)))
                           (push cage *foreign-cages*)
                           (setq loaded cage))
                      (unless loaded (%address-space-free space))))))))))

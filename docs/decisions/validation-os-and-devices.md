@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Segments and errors shared by the ELF and PE readers, and one reader of ELF files (D215, 2026-12-26).
+  - New host test `elf-headers-and-segments` (25 checks), the first of ELF parsing; the four host tests of D214 pass with only
+    the condition's name changed. CLC-QEMU `elf-mapping-runs` now also runs a program that is cut short, whose error names it.
+  - All host suites and `clc-smoke` pass, as do 23 CLC-QEMU tests of the loaders: Linux programs (static, dynamic, glibc,
+    BusyBox, Go), cages and library processes, NT drivers, and Win32 programs and libraries. CLC-SELFHOST
+    `runtime-build-fixed-point` passes. The rest of CLC-QEMU and the Hyper-V tests were not run.
 - One reader of PE files under the loaders of NT drivers and Win32 programs (D214, 2026-12-25).
   - On the old loaders, `nt-driver-entry` loaded a driver whose relocations were stripped, and `win32-forwarded-exports` (new)
     ran a program whose DLL had a damaged relocation block and refused DLLs without a table. On the new ones both pass:

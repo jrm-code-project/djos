@@ -263,7 +263,7 @@ everything at its RVA, until it is finished.
   missing function a stub (D150).
 - `for-each-pe-mapping` calls a receiver with each range of pages and the rights its section asks for. The driver loader
   never grants write and execute together (D107); the Win32 loader maps what is asked.
-- What is wrong with a file is a `pe-error` without the file's name, which each loader adds in its own condition.
+- What is wrong with a file is a `pe-error` (since D215 an `object-file-error`) without the file's name, which each loader adds in its own condition.
 
 **Relocations.** An image without a relocation table moves as it is, unless its header has `RELOCS_STRIPPED`: then it is
 refused anywhere but at its preferred base. The Win32 loader used to refuse every image without a table. But the linker
@@ -285,3 +285,37 @@ DLLs that a module's forwarders name are loaded together with it.
 imports are bound. Forwarders that lead back do end.
 
 **Result.** See validation-os-and-devices.md, 2026-12-25.
+
+## D215. Segments and errors shared by the ELF and PE readers, and one reader of ELF files (D85, D88, D93, D214)
+
+**Problem.** D214 left one reader of PE files. ELF files had two: `elf-load`, for Linux programs, and `cage-dynamic`, for
+libraries in cages, which checked the same header and walked the same program headers with offsets written as numbers.
+ELF and PE also did the same things in their own ways: turning flags into rights, rounding to pages, checking that a part
+lies within the file and memory, reading zero-terminated names (also in the COFF linker), and reporting a bad file. An ELF
+error did not say which file was bad. ELF parsing had no host test.
+
+**Decision.** Two more portable runtime files, before `processes`:
+- `object-files.lisp` has what both formats share. A `file-segment` is a range of the file that goes to an address, with
+  zeros after it and rights: ELF's segment and PE's section. With it come `flag-rights`, `file-segment-pages`,
+  `move-file-segment`, `check-file-segment` and the condition `object-file-error`, which replaces `pe-error`.
+  `call-with-object-file-name` adds the file's name to the error; the loaders of programs and libraries use it.
+- `elf.lisp` is to ELF what `pe.lisp` is to PE: `parse-elf` makes an `elf`, and `elf-header` finds a program header by type
+  as `pe-directory` finds a directory. `elf-load` and `cage-dynamic` both start from it.
+- `zero-terminated-string` (`bytes.lisp`) reads the names of PE, ELF and COFF files.
+
+**What stays apart.**
+- *Getting the image into memory.* A PE image is finished as an octet vector and then copied. An ELF program's pages are
+  shared through the page cache and filled when touched (D93), so there is never a whole image to work on.
+- *Pages that two segments share.* ELF segments may share a page, which gets the rights of both. PE sections start on pages of their own.
+- *Relocations and imports.* RELA records and base relocation blocks have only the addition in common. A cage looks names up
+  among its few stubs; a PE loader asks other DLLs.
+- *The COFF linkers of units* (`%link-unit`, `%genesis-link-unit`). They read objects with one section and REL32
+  relocations, and the genesis one may call only primitives.
+
+**Changes in behaviour.**
+- A program whose program headers are not 56 bytes long is refused, as Linux does.
+- A cage no longer checks the version fields and the header's own size, which nothing reads, nor caps the number of program
+  headers at 256; the table must still lie within the file.
+- A segment without bytes in the file may name any offset, even past its end, as a PE section may.
+
+**Result.** See validation-os-and-devices.md, 2026-12-26.

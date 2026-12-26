@@ -8,7 +8,7 @@
   :license "MIT"
   :depends-on ("djos-let" "djos-constants")
   :components ((:file "disk-image")
-               (:file "elf-image")
+               (:file "elf-image" :depends-on ("disk-image"))
                (:file "data-disk" :depends-on ("disk-image"))
                (:file "vhdx" :depends-on ("disk-image" "data-disk"))))
 (defsystem "djos-disk/test"

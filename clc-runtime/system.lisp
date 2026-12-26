@@ -189,12 +189,12 @@ loaded."
   "Decode the COFF name at SYMBOL in BYTES, either inline in eight bytes or via an offset from
 the string table at STRINGS."
   (if (= (little-endian-u32 bytes symbol) 0)
-      (let* ((start (+ strings (little-endian-u32 bytes (+ symbol 4))))
-             (end (and (< start end-of-unit) (position 0 bytes :start start :end end-of-unit))))
-        (unless end (error "FASL: invalid symbol name"))
-        (map 'string #'code-char (subseq bytes start end)))
-      (let ((end (or (position 0 bytes :start symbol :end (+ symbol 8)) (+ symbol 8))))
-        (map 'string #'code-char (subseq bytes symbol end)))))
+      (let ((start (+ strings (little-endian-u32 bytes (+ symbol 4)))))
+        (multiple-value-bind (name terminated?)
+            (if (< start end-of-unit) (zero-terminated-string bytes start end-of-unit) (values nil nil))
+          (unless terminated? (error "FASL: invalid symbol name"))
+          name))
+      (values (zero-terminated-string bytes symbol (+ symbol 8)))))
 
 (defun kernel-resolve (name)
   "Search the boot directory directly so even the first failed import consumes no DMA page."

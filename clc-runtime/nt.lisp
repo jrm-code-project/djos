@@ -136,7 +136,7 @@ writable, and everything may be read."
   "Load the driver file OCTETS into a memory region of its image's size and return its NT-IMAGE; the region goes
 when anything is wrong with the file."
   (let ((pe (parse-pe octets)))
-    (unless (= (pe/subsystem pe) 1) (pe-fail "subsystem ~D, not NATIVE" (pe/subsystem pe)))
+    (unless (= (pe/subsystem pe) 1) (object-file-fail "subsystem ~D, not NATIVE" (pe/subsystem pe)))
     (let* ((image (lay-out-pe octets pe))
            (region (make-memory-region (pe/size pe)))
            (base (memory-region/address region)) (loaded nil))
@@ -158,7 +158,7 @@ sections at their RVAs, relocated, imports bound, sections protected; returns an
 NT-LOAD-ERROR says what is wrong with the file, if anything."
   (nt-setup)
   (let ((image (handler-case (nt-place-image octets name)
-                 (pe-error (c) (nt-fail name "~A" (pe-error-problem c))))))
+                 (object-file-error (c) (nt-fail name "~A" (object-file-error-problem c))))))
     (push image *nt-images*)
     image))
 

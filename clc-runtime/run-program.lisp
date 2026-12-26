@@ -22,7 +22,8 @@ path BYTES were read from, when they were (D93: its pages are then shared).  Ret
 first RIP, the first RSP, the end of its image (where brk starts) and its mappings, the stack's
 included."
   (multiple-value-bind (entry phdr phnum top maps interp exec-stack)
-      (elf-load space bytes (if library-rpc #x10000000 +program-base+) key)
+      (call-with-object-file-name exe
+        (lambda () (elf-load space bytes (if library-rpc #x10000000 +program-base+) key)))
     ;; a dynamically linked program starts in its interpreter, loaded beside it (D88)
     (multiple-value-bind (start interp-maps interp-base)
         (if interp
@@ -30,7 +31,9 @@ included."
                    (interp-bytes (path-file-octets interp-key)))
               (unless interp-bytes (error "The program's interpreter ~A is not there." interp))
               (multiple-value-bind (i-entry i-phdr i-phnum i-top i-maps i-interp i-exec bias)
-                  (elf-load space interp-bytes (if library-rpc #xF8000000 +interpreter-base+) interp-key)
+                  (call-with-object-file-name interp
+                    (lambda ()
+                      (elf-load space interp-bytes (if library-rpc #xF8000000 +interpreter-base+) interp-key)))
                 (declare (ignore i-phdr i-phnum i-top i-interp i-exec))
                 (values i-entry i-maps bias)))
             (values entry '() 0))

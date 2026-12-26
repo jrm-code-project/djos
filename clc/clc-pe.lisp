@@ -1,11 +1,12 @@
 ;;; -*- mode: lisp; -*-
-;;; PE images on the host (DECISIONS.md D214).  clc-runtime/pe.lisp, which the loaders of Win32 programs and of
-;;; NT drivers share, is portable Common Lisp: its forms are evaluated here in DJOS-PE and read files that LAP
-;;; writes, whole and damaged.  CLC-QEMU nt-driver-entry and win32-forwarded-exports load such files on the
+;;; PE and ELF images on the host (DECISIONS.md D214, D215).  clc-runtime/pe.lisp, which the loaders of Win32 programs
+;;; and of NT drivers share, elf.lisp, which those of Linux programs and libraries share, and object-files.lisp under
+;;; both are portable Common Lisp: their forms are evaluated here in DJOS-PE and read files that LAP and elf-image.lisp
+;;; write, whole and damaged.  CLC-QEMU nt-driver-entry and win32-forwarded-exports load such files on the
 ;;; target.
 
 (defpackage "DJOS-PE" (:use "COMMON-LISP")
-  (:documentation "Host namespace for the portable reader of PE images and its byte helpers.  Tests use the
+  (:documentation "Host namespace for the portable readers of PE and ELF images and their helpers.  Tests use the
 runtime's implementation directly on files made in memory.")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT"))
@@ -13,9 +14,11 @@ runtime's implementation directly on files made in memory.")
 (in-package "DJOS-CLC-TEST")
 
 (defun load-pe-core ()
-  "Evaluates the forms of clc-runtime/bytes.lisp and pe.lisp in DJOS-PE (their IN-PACKAGE skipped)."
+  "Evaluates the forms of clc-runtime/bytes.lisp, object-files.lisp, elf.lisp and pe.lisp in DJOS-PE (their
+IN-PACKAGE skipped)."
   (let ((*package* (find-package "DJOS-PE")))
-    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/pe.lisp"))
+    (dolist (file '("clc-runtime/bytes.lisp" "clc-runtime/object-files.lisp" "clc-runtime/elf.lisp"
+                    "clc-runtime/pe.lisp"))
       (with-open-file (in (asdf:system-relative-pathname "djos-clc" file))
         (do ((form (read in nil in) (read in nil in)))
             ((eq form in))
@@ -123,9 +126,9 @@ relocation table (PE-RELOCATION-SECTION); without them it has none, and its head
 ;;; ---- tests
 
 (defun pe-problem (thunk)
-  "The problem of the PE-ERROR that THUNK signals, or NIL when it returns."
+  "The problem of the OBJECT-FILE-ERROR that THUNK signals, or NIL when it returns."
   (handler-case (progn (funcall thunk) nil)
-    (djos-pe::pe-error (c) (djos-pe::pe-error-problem c))))
+    (djos-pe::object-file-error (c) (djos-pe::object-file-error-problem c))))
 
 (defparameter *pe-test-program*
   '((:label :first) (mov :eax 1) (ret) (:align 16) (:label :pointer) (:data :qword #x140001000) (:label :word) (:data :qword #x40001000))
@@ -212,7 +215,7 @@ DLL, is in one error."
                                      (djos-pe::bind-pe-imports (djos-pe::lay-out-pe octets pe) pe (resolver '("A")))))))))))))
 
 (test pe-headers-and-sections
-  "D214: what is not a PE32+ file for x86-64, or is cut short, is a PE-ERROR.  The headers may only be read, and
+  "D214: what is not a PE32+ file for x86-64, or is cut short, is an OBJECT-FILE-ERROR.  The headers may only be read, and
 each section has the rights its flags ask for, code always being readable, over whole pages."
   (let* ((octets (pe-test-library '((#x1000 nil (10 #x10)))))
          (pe (djos-pe::parse-pe octets)) (mappings '()))
@@ -234,3 +237,63 @@ each section has the rights its flags ask for, code always being readable, over 
     (djos-pe::for-each-pe-mapping pe (lambda (start end protection) (push (list start end protection) mappings)))
     (is (equal '((0 #x1000 1) (#x1000 #x2000 5) (#x2000 #x3000 1) (#x3000 #x4000 1)) (reverse mappings)))
     (is (equal '(7 3 1 5 0) (mapcar #'djos-pe::pe-protection '(#xE0000020 #xC0000040 #x40000040 #x20000020 #x40))))))
+
+(defun elf-test-program ()
+  "The ELF host test's program: code at #x400000 and a page further two bytes of data with #x1FFE zeros after them."
+  (djos-elf-image:elf-executable (list (djos-elf-image:elf-segment #x400000 #(#xF4 #xC3) :flags 5)
+                                       (djos-elf-image:elf-segment #x401010 #(1 2) :memory-size #x2000 :flags 6))
+                                 #x400001))
+
+(test elf-headers-and-segments
+  "D215: an ELF file's program headers become the same segments as a PE file's sections, with rights, whole pages and
+bounds.  What is not an x86-64 ELF file, or is cut short, is an OBJECT-FILE-ERROR.  The interpreter's path, the place
+of the headers and the stack's rights come from their program headers."
+  (let* ((octets (elf-test-program)) (elf (djos-pe::parse-elf octets)) (segments (djos-pe::elf-segments elf)))
+    (labels ((patched (offset value)
+               "The program with the 16-bit VALUE at OFFSET."
+               (let ((octets (copy-seq octets))) (djos-pe::put-u16 octets offset value) octets))
+             (retyped (type)
+               "The headers of the program whose second program header, for the two bytes of data, has TYPE."
+               (let ((octets (copy-seq octets))) (djos-pe::put-u32 octets (+ 64 56) type) octets))
+             (problem (octets &optional (limit #x500000))
+               (pe-problem (lambda ()
+                             (dolist (segment (djos-pe::elf-segments (djos-pe::parse-elf octets)))
+                               (djos-pe::check-file-segment segment octets limit "user memory"))))))
+      (is (not (djos-pe::elf/relocatable? elf)))
+      (is (djos-pe::elf/relocatable? (djos-pe::parse-elf (patched 16 3))))
+      (is (= #x400001 (djos-pe::elf/entry elf)))
+      (is (equal '((#x400000 2 #x1000 2 5) (#x401010 #x2000 #x2010 2 3))
+                 (mapcar (lambda (segment)
+                           (list (djos-pe::file-segment/address segment) (djos-pe::file-segment/size segment)
+                                 (djos-pe::file-segment/offset segment) (djos-pe::file-segment/file-size segment)
+                                 (djos-pe::file-segment/rights segment)))
+                         segments)))
+      (is (equal '((#x400000 #x401000) (#x401000 #x404000))
+                 (mapcar (lambda (segment) (multiple-value-list (djos-pe::file-segment-pages segment))) segments)))
+      (is (= #x7403010 (djos-pe::file-segment-end (djos-pe::move-file-segment (second segments) #x7000000))))
+      ;; what is wrong with a file
+      (is (null (problem octets)))
+      (is (search "not an ELF file" (problem (patched 0 0))))
+      (is (search "not an ELF file" (problem (subseq octets 0 63))))
+      (is (search "64-bit" (problem (patched 4 #x0101))))
+      (is (search "machine 3," (problem (patched 18 3))))
+      (is (search "type 1," (problem (patched 16 1))))
+      (is (search "program headers of 32 bytes" (problem (patched 54 32))))
+      (is (search "cut short" (problem (subseq octets 0 100))))
+      (is (search "segment 1 lies past the file's end" (problem (subseq octets 0 (1- (length octets))))))
+      (is (search "segment 1 lies past user memory's end" (problem octets #x40300F)))
+      (is (null (problem octets #x403010)))
+      (is (search "segment 0 has more bytes" (problem (patched (+ 64 32) 3))))
+      ;; the headers that are not loaded
+      (is (null (djos-pe::elf-interpreter elf octets)))
+      (is (equal (coerce '(#\Soh #\Stx) 'string)
+                 (let ((octets (retyped 3))) (djos-pe::elf-interpreter (djos-pe::parse-elf octets) octets))))
+      (is (null (djos-pe::elf-headers-address elf)))
+      (is (= #x401010 (djos-pe::elf-headers-address (djos-pe::parse-elf (retyped 6)))))
+      (is (= #x400010 (let ((octets (copy-seq octets))) ; the first segment holds the file from byte 48 on
+                        (djos-pe::put-u64 octets (+ 64 8) 48)
+                        (djos-pe::put-u64 octets (+ 64 32) 64)
+                        (djos-pe::put-u64 octets (+ 64 40) 64)
+                        (djos-pe::elf-headers-address (djos-pe::parse-elf octets)))))
+      (is (djos-pe::elf-executable-stack? elf))
+      (is (not (djos-pe::elf-executable-stack? (djos-pe::parse-elf (retyped #x6474E551))))))))

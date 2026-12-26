@@ -133,7 +133,8 @@ the zeros after the template, and the callbacks."
 first; returns its W-MODULE."
   (let ((bytes (if (stringp key) (w-file-octets key) key)) (*w* w))
     (unless bytes (error "There is no file ~A." path))
-    (handler-case
+    (call-with-object-file-name path
+      (lambda ()
         (let* ((pe (parse-pe bytes)) (image (lay-out-pe bytes pe))
                (base (w-claim-base w (pe/preferred-base pe) (pe/size pe)))
                (module (make-w-module (string-downcase name) path base (pe/size pe))))
@@ -146,8 +147,7 @@ first; returns its W-MODULE."
           (w-map-module process module)
           (setf (win32/modules w) (append (win32/modules w) (list module)))
           (w-load-forwarded-libraries process w module)
-          module)
-      (pe-error (condition) (error "~A cannot be loaded: ~A" path condition)))))
+          module)))))
 
 ;;; ---- running a program
 

@@ -3,25 +3,18 @@
 ;;; to a memory region, Win32 programs and DLLs (win32-run.lisp) to ring 3.  Both parse the file (PARSE-PE), lay
 ;;; it out as an octet vector with everything at its RVA (LAY-OUT-PE), move it to the address where it will run
 ;;; (RELOCATE-PE) and put its imports' addresses into it (BIND-PE-IMPORTS), all in that vector, then copy the
-;;; vector there and give each part its rights (FOR-EACH-PE-MAPPING).  Whatever is wrong with the file is a
-;;; PE-ERROR, which says what but not of which file: that the loader adds.
+;;; vector there and give each part its rights (FOR-EACH-PE-MAPPING).  Whatever is wrong with the file is an
+;;; OBJECT-FILE-ERROR, which says what but not of which file: that the loader adds.
 ;;;
 ;;; An RVA is an address less the image's base: here, an index into the laid-out image.
 ;;;
-;;; Portable Common Lisp: the host loads this file into DJOS-PE after bytes.lisp (clc-pe.lisp).
+;;; ELF files have elf.lisp; what the two formats share, segments and their errors among it, is in object-files.lisp
+;;; (D215).
+;;;
+;;; Portable Common Lisp: the host loads this file into DJOS-PE after object-files.lisp (clc-pe.lisp).
 
 (in-package "DJOS-SYSTEM")
 
-(define-condition pe-error (error)
-  ((problem :initarg :problem :reader pe-error-problem))
-  (:documentation "A PE file cannot be loaded. PROBLEM says why, as text that can follow the file's name.")
-  (:report (lambda (c s) (write-string (pe-error-problem c) s))))
-
-(defun pe-fail (control &rest arguments)
-  "Signal a PE-ERROR whose problem is formatted from CONTROL and ARGUMENTS."
-  (error 'pe-error :problem (apply #'format nil control arguments)))
-
-(defconstant +pe-page-bytes+ 4096 "The pages in which an image's parts get their rights.")
 (defconstant +pe-relocations-stripped+ 1 "The file header's flag that the image can only run at its preferred base.")
 (defconstant +pe-dll+ #x2000 "The file header's flag that the image is a DLL.")
 
@@ -34,47 +27,45 @@
 
 ;;; ---- the headers
 
-(defstruct (pe-section (:conc-name pe-section/) (:predicate pe-section?) (:copier nil)
-                       (:constructor make-pe-section (name rva size raw-offset raw-size characteristics)))
-  "A section of a PE file: SIZE bytes at RVA of the image, the first RAW-SIZE of them, or as many as fit, the
-file's from RAW-OFFSET, the rest zero.  CHARACTERISTICS are its flags."
-  (name nil :read-only t) (rva nil :read-only t) (size nil :read-only t)
-  (raw-offset nil :read-only t) (raw-size nil :read-only t) (characteristics nil :read-only t))
-
 (defstruct (pe (:conc-name pe/) (:predicate pe?) (:copier nil))
   "The headers of a PE file: the address it prefers, its size in memory and its headers' size, the RVA of its
-entry point (0 when it has none), its flags, the stack that a program asks for, its sections and its data
-directories, a list of (rva . size)."
+entry point (0 when it has none), its flags, the stack that a program asks for, its sections, FILE-SEGMENTs whose
+addresses are RVAs, and its data directories, a list of (rva . size)."
   (preferred-base nil :read-only t) (size nil :read-only t) (headers-size nil :read-only t)
   (entry-rva nil :read-only t) (subsystem nil :read-only t) (characteristics nil :read-only t)
   (stack-bytes nil :read-only t) (sections nil :read-only t) (directories nil :read-only t))
 
-(defun pe-string (octets start &optional (end (length octets)))
-  "The string of bytes at START of OCTETS, up to a zero byte or END."
-  (map 'string #'code-char (subseq octets start (or (position 0 octets :start start :end end) end))))
+(defun pe-protection (characteristics)
+  "The rights, as in a FILE-SEGMENT, that a section's CHARACTERISTICS ask for; code may always be read."
+  (let ((rights (flag-rights characteristics #x40000000 #x80000000 #x20000000)))
+    (if (logtest rights 4) (logior rights 1) rights)))
 
 (defun parse-pe-section (octets at)
-  "The PE-SECTION whose header is at AT of OCTETS."
-  (make-pe-section (pe-string octets at (+ at 8)) (little-endian-u32 octets (+ at 12)) (little-endian-u32 octets (+ at 8))
-                   (little-endian-u32 octets (+ at 20)) (little-endian-u32 octets (+ at 16))
-                   (little-endian-u32 octets (+ at 36))))
+  "The section whose header is at AT of OCTETS, a FILE-SEGMENT whose address is an RVA.  A section that gives no size has
+its file's; its bytes in the file may fill the last page of its size, no more."
+  (let* ((virtual-size (little-endian-u32 octets (+ at 8))) (raw-size (little-endian-u32 octets (+ at 16)))
+         (size (if (zerop virtual-size) raw-size virtual-size)))
+    (make-file-segment (format nil "section ~A" (zero-terminated-string octets at (+ at 8)))
+                       (little-endian-u32 octets (+ at 12)) size
+                       (little-endian-u32 octets (+ at 20)) (min raw-size (page-up size))
+                       (pe-protection (little-endian-u32 octets (+ at 36))))))
 
 (defun parse-pe (octets)
-  "The headers of OCTETS, a PE32+ file for x86-64, as a PE; a PE-ERROR for anything else."
+  "The headers of OCTETS, a PE32+ file for x86-64, as a PE; an OBJECT-FILE-ERROR for anything else."
   (unless (and (> (length octets) #x40) (= (u16 octets 0) #x5A4D))
-    (pe-fail "not a PE file (no MZ header)"))
+    (object-file-fail "not a PE file (no MZ header)"))
   (let* ((header (little-endian-u32 octets #x3C)) (optional (+ header 24)))
     (unless (and (< optional (length octets)) (= (little-endian-u32 octets header) #x4550))
-      (pe-fail "not a PE file (no PE signature)"))
+      (object-file-fail "not a PE file (no PE signature)"))
     (let* ((machine (u16 octets (+ header 4)))
            (table (+ optional (u16 octets (+ header 20))))
            (table-end (+ table (* 40 (u16 octets (+ header 6))))))
-      (unless (= machine #x8664) (pe-fail "machine ~X, not x86-64" machine))
-      (unless (<= (max table-end (+ optional 112)) (length octets)) (pe-fail "its headers are cut short"))
+      (unless (= machine #x8664) (object-file-fail "machine ~X, not x86-64" machine))
+      (unless (<= (max table-end (+ optional 112)) (length octets)) (object-file-fail "its headers are cut short"))
       (unless (= (u16 octets optional) #x20B)
-        (pe-fail "optional header magic ~X, not PE32+" (u16 octets optional)))
+        (object-file-fail "optional header magic ~X, not PE32+" (u16 octets optional)))
       (let ((directories-end (+ optional 112 (* 8 (min 16 (little-endian-u32 octets (+ optional 108)))))))
-        (unless (<= directories-end (length octets)) (pe-fail "its headers are cut short"))
+        (unless (<= directories-end (length octets)) (object-file-fail "its headers are cut short"))
         (make-pe
          :preferred-base (u64 octets (+ optional 24))
          :size (little-endian-u32 octets (+ optional 56))
@@ -105,42 +96,24 @@ none."
 
 ;;; ---- the image
 
-(defun pe-section-extent (section)
-  "The bytes of the whole pages that SECTION takes in memory.  A section that gives no size has its file's."
-  (let ((size (pe-section/size section)))
-    (* +pe-page-bytes+ (ceiling (if (zerop size) (pe-section/raw-size section) size) +pe-page-bytes+))))
-
 (defun lay-out-pe (octets pe)
   "The image of the file OCTETS, whose headers are PE: an octet vector with the headers and each section at its
 RVA, and zeros elsewhere."
   (let ((image (make-array (pe/size pe) :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace image octets :end2 (min (length octets) (pe/headers-size pe)))
     (dolist (section (pe/sections pe) image)
-      (let* ((rva (pe-section/rva section)) (raw (pe-section/raw-offset section))
-             (bytes (min (pe-section/raw-size section) (pe-section-extent section))))
-        (when (> (+ rva (max bytes (pe-section/size section))) (length image))
-          (pe-fail "section ~A lies past the image's end" (pe-section/name section)))
+      (check-file-segment section octets (length image) "the image")
+      (let ((offset (file-segment/offset section)) (bytes (file-segment/file-size section)))
         (when (plusp bytes)
-          (when (> (+ raw bytes) (length octets))
-            (pe-fail "section ~A lies past the file's end" (pe-section/name section)))
-          (replace image octets :start1 rva :start2 raw :end2 (+ raw bytes)))))))
-
-(defun pe-protection (characteristics)
-  "The rights that a section's CHARACTERISTICS ask for: 1 to read, 2 to write and 4 to execute, added; code may
-always be read."
-  (logior (if (logtest characteristics #x40000000) 1 0)
-          (if (logtest characteristics #x80000000) 2 0)
-          (if (logtest characteristics #x20000000) 5 0)))
+          (replace image octets :start1 (file-segment/address section) :start2 offset :end2 (+ offset bytes)))))))
 
 (defun for-each-pe-mapping (pe receiver)
   "Call RECEIVER with the start and end RVAs, of whole pages, and the rights (PE-PROTECTION) of PE's headers, which
 may only be read, and of each section that takes any memory."
-  (funcall receiver 0 (* +pe-page-bytes+ (ceiling (pe/headers-size pe) +pe-page-bytes+)) 1)
+  (funcall receiver 0 (page-up (pe/headers-size pe)) 1)
   (dolist (section (pe/sections pe))
-    (let ((extent (pe-section-extent section)))
-      (when (plusp extent)
-        (funcall receiver (pe-section/rva section) (+ (pe-section/rva section) extent)
-                 (pe-protection (pe-section/characteristics section)))))))
+    (multiple-value-bind (start end) (file-segment-pages section)
+      (when (< start end) (funcall receiver start end (file-segment/rights section))))))
 
 ;;; ---- base relocations
 
@@ -150,21 +123,21 @@ may only be read, and of each section that takes any memory."
     (when (< (1+ at) end)
       (let* ((entry (u16 image at)) (type (ash entry -12)) (place (+ page (logand entry #xFFF))))
         (flet ((check-place (bytes)
-                 (when (> (+ place bytes) (length image)) (pe-fail "a base relocation at ~X, outside the image" place))))
+                 (when (> (+ place bytes) (length image)) (object-file-fail "a base relocation at ~X, outside the image" place))))
           (case type
             (0)                         ; IMAGE_REL_BASED_ABSOLUTE: padding
             (3 (check-place 4)
              (put-u32 image place (ldb (byte 32 0) (+ (little-endian-u32 image place) delta))))
             (10 (check-place 8)
              (put-u64 image place (ldb (byte 64 0) (+ (u64 image place) delta))))
-            (t (pe-fail "base relocation type ~D" type))))
+            (t (object-file-fail "base relocation type ~D" type))))
         (next (+ at 2))))))
 
 (defun relocate-pe (image pe base)
   "Change the addresses in IMAGE, PE laid out, for running at BASE instead of where it prefers to.  An image
 without a relocation table holds no address to change, as a DLL or a driver whose code does not depend on where
 it is, unless its header says that the table was stripped: then it only runs where it prefers to, and this is a
-PE-ERROR."
+OBJECT-FILE-ERROR."
   (let ((delta (- base (pe/preferred-base pe))))
     (unless (zerop delta)
       (multiple-value-bind (rva size) (pe-directory pe +pe-relocation-directory+)
@@ -174,11 +147,11 @@ PE-ERROR."
                    (when (< block end)
                      (let ((bytes (if (<= (+ block 8) end) (little-endian-u32 image (+ block 4)) (- end block))))
                        (unless (and (>= bytes 8) (<= (+ block bytes) end))
-                         (pe-fail "a base relocation block of ~D bytes" bytes))
+                         (object-file-fail "a base relocation block of ~D bytes" bytes))
                        (relocate-pe-block image (little-endian-u32 image block) (+ block 8) (+ block bytes) delta)
                        (next (+ block bytes)))))))
               ((logtest (pe/characteristics pe) +pe-relocations-stripped+)
-               (pe-fail "its relocations were stripped, so it runs only at ~X, not at ~X" (pe/preferred-base pe) base)))))))
+               (object-file-fail "its relocations were stripped, so it runs only at ~X, not at ~X" (pe/preferred-base pe) base)))))))
 
 ;;; ---- imports
 
@@ -191,7 +164,7 @@ names its imports and of the one that their addresses go into."
         (let ((names (little-endian-u32 image descriptor)) (library (little-endian-u32 image (+ descriptor 12)))
               (addresses (little-endian-u32 image (+ descriptor 16))))
           (unless (zerop library)
-            (funcall receiver (pe-string image library) (if (zerop names) addresses names) addresses)
+            (funcall receiver (zero-terminated-string image library) (if (zerop names) addresses names) addresses)
             (next (+ descriptor 20))))))))
 
 (defun for-each-pe-import (image names receiver)
@@ -199,14 +172,14 @@ names its imports and of the one that their addresses go into."
   (let next ((index 0))
     (let ((entry (u64 image (+ names (* 8 index)))))
       (unless (zerop entry)
-        (funcall receiver index (if (logbitp 63 entry) (logand entry #xFFFF) (pe-string image (+ (logand entry #x7FFFFFFF) 2))))
+        (funcall receiver index (if (logbitp 63 entry) (logand entry #xFFFF) (zero-terminated-string image (+ (logand entry #x7FFFFFFF) 2))))
         (next (1+ index))))))
 
 (defun bind-pe-imports (image pe resolver)
   "Put the address of each import of PE into IMAGE, PE laid out.  RESOLVER is called with each DLL's name, in the
 file's order, and returns a function from an import, a name or an ordinal, to its address, or to NIL when the DLL
 has no such export; or it returns NIL when there is no such DLL.  Returns the imports, ((dll . import) . address);
-a PE-ERROR names all that are missing."
+an OBJECT-FILE-ERROR names all that are missing."
   (let ((bound '()) (missing '()))
     (for-each-pe-library image pe
       (lambda (library names addresses)
@@ -219,7 +192,7 @@ a PE-ERROR names all that are missing."
                                    (push (cons (cons library import) address) bound))
                           (t (push (format nil "~A!~:[#~D~;~A~]" library (stringp import) import) missing))))))
               (push (format nil "~A (the DLL)" library) missing)))))
-    (when missing (pe-fail "missing import~P ~{~A~^, ~}" (length missing) (reverse missing)))
+    (when missing (object-file-fail "missing import~P ~{~A~^, ~}" (length missing) (reverse missing)))
     (nreverse bound)))
 
 ;;; ---- exports
@@ -237,10 +210,10 @@ directory itself, the text there, which names the export of another DLL that it 
                  (let ((target (little-endian-u32 image (+ functions (* 4 index)))))
                    (unless (zerop target)
                      (funcall receiver export
-                              (if (and (<= rva target) (< target (+ rva size))) (pe-string image target) target))))))
+                              (if (and (<= rva target) (< target (+ rva size))) (zero-terminated-string image target) target))))))
           (dotimes (index (little-endian-u32 image (+ rva 20))) (receive (+ first-ordinal index) index))
           (dotimes (k (little-endian-u32 image (+ rva 24)))
-            (receive (pe-string image (little-endian-u32 image (+ names (* 4 k)))) (u16 image (+ indices (* 2 k))))))))))
+            (receive (zero-terminated-string image (little-endian-u32 image (+ names (* 4 k)))) (u16 image (+ indices (* 2 k))))))))))
 
 (defun parse-pe-forwarder (text)
   "The DLL and the export, a name or an ordinal, that a forwarded export's TEXT names: \"DLL.NAME\" or

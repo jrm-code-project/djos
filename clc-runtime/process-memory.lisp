@@ -107,10 +107,6 @@ from SOURCE starting at byte OFFSET, or start zero-filled when SOURCE is NIL."
   "Whether [ADDRESS, ADDRESS + LENGTH), signed words a program chose, lies in ring 3's half (D191)."
   (and (<= 0 address) (<= 0 length) (<= (+ address length) +process-user-limit+)))
 
-(defun page-up (n)
-  "Round N up to a multiple of the hardware page size."
-  (* #.djos-constants:+hw-page-bytes+ (ceiling n #.djos-constants:+hw-page-bytes+)))
-
 (defun overlapping-mapping (maps start end)
   "Return the first mapping intersecting [START, END) without copying the map list."
   (let next ((tail maps))
@@ -331,6 +327,43 @@ of hash iteration order. NIL displacement denotes pages already populated in SPA
      pages)
     maps))
 
+(defconstant +largest-segment+ (* 64 1024 1024 1024) "The most memory that one segment of a program may take.")
+
+(defun mark-elf-pages (pages segment source)
+  "Enter the pages of SEGMENT, moved to where it runs, in PAGES: page number -> (protection . file displacement).  A page
+that lies wholly in SEGMENT's file bytes, congruent with them, has their displacement when there is a SOURCE; the others,
+which are filled now, have NIL, as has a page that segments share, whose rights are those of all of them."
+  (let* ((address (file-segment/address segment)) (rights (file-segment/rights segment))
+         (delta (- (file-segment/offset segment) address)) (file-end (+ address (file-segment/file-size segment)))
+         (eager (cons rights nil))
+         (lazy (and source (zerop (logand delta #.djos-constants:+hw-page-mask+)) (cons rights delta))))
+    (multiple-value-bind (start end) (file-segment-pages segment)
+      (let next ((page start))
+        (when (< page end)
+          (let* ((index (page-number page)) (old (gethash index pages)))
+            (setf (gethash index pages)
+                  (cond (old (cons (logior rights (car old)) nil))
+                        ((and lazy (<= address page) (<= (+ page #.djos-constants:+hw-page-bytes+) file-end)) lazy)
+                        (t eager))))
+          (next (+ page #.djos-constants:+hw-page-bytes+)))))))
+
+(defun fill-elf-pages (space pages segment bytes)
+  "Map the pages of SEGMENT that PAGES (MARK-ELF-PAGES) says are filled now, and write its bytes of the file BYTES there.
+Pages come zeroed, so what lies beyond the file's bytes (.bss) reads 0."
+  (let* ((address (file-segment/address segment)) (offset (file-segment/offset segment))
+         (file-end (+ address (file-segment/file-size segment))))
+    (multiple-value-bind (start end) (file-segment-pages segment)
+      (let next ((page start))
+        (when (< page end)
+          (unless (cdr (gethash (page-number page) pages))
+            (when (and (eql 0 (%user-query space page)) (eql 0 (%user-map space page)))
+              (error "No memory left for the program."))
+            (let ((from (max address page)) (to (min file-end (+ page #.djos-constants:+hw-page-bytes+))))
+              (when (and (< from to)
+                         (not (user-write space from bytes :start (+ offset (- from address)) :end (+ offset (- to address)))))
+                (error "A segment of the program cannot be written."))))
+          (next (+ page #.djos-constants:+hw-page-bytes+)))))))
+
 (defun elf-load (space bytes &optional (base +program-base+) key)
   "Maps the PT_LOAD segments of the ELF executable BYTES into SPACE: an ET_EXEC file where it says,
 an ET_DYN file with its lowest page at BASE (D88).  Returns its entry point, the ring-3 address of
@@ -338,85 +371,26 @@ its program headers (0 when no segment holds them), their number, the end of the
 the mappings made, the path its PT_INTERP names (or NIL), whether PT_GNU_STACK asks for an
 executable stack, and the bias added to its addresses.  With KEY, the file's real path, a page that
 lies wholly in one segment's file bytes is not written now: its mapping's source is the file, and
-it is filled on first touch through the page cache (D93)."
-  (unless (and (>= (length bytes) 64) (= (little-endian-u32 bytes 0) +elf-magic+)
-               (= (aref bytes 4) +elfclass64+) (= (aref bytes 5) +elfdata2lsb+))
-    (error "Not a 64-bit little-endian ELF file."))
-  (unless (= (u16 bytes 18) +em-x86-64+)
-    (error "Not an x86-64 ELF file."))
-  (unless (member (u16 bytes 16) '(2 3))
-    (error "Not an executable: neither ET_EXEC nor ET_DYN."))
-  (let* ((dynamic (= (u16 bytes 16) +et-dyn+))
-         (phoff (u64 bytes 32)) (phentsize (u16 bytes 54)) (phnum (u16 bytes 56))
-         (headers '()) (low nil) (phdr nil) (top 0) (interp nil) (exec-stack t)
-         (pages (make-hash-table)))      ; page number -> (protection . file displacement or NIL)
-    (when (> (+ phoff (* phnum phentsize)) (length bytes))
-      (error "The program headers lie outside the file."))
-    (dotimes (i phnum)
-      (let ((h (+ phoff (* i phentsize))))
-        (push (list (little-endian-u32 bytes h) (little-endian-u32 bytes (+ h 4)) (u64 bytes (+ h 8)) (u64 bytes (+ h 16))
-                    (u64 bytes (+ h 32)) (u64 bytes (+ h 40)))
-              headers)))
-    (setq headers (nreverse headers))
-    (dolist (h headers)
-      (destructuring-bind (type flags offset vaddr filesz memsz) h
-        (constant-case type
-          (+pt-load+ (setq low (min (or low vaddr) (logandc2 vaddr #.djos-constants:+hw-page-mask+))))
-          (+pt-interp+
-           (when (> (+ offset filesz) (length bytes))
-             (error "The program's interpreter lies outside the file."))
-           (setq interp (map 'string #'code-char
-                             (subseq bytes offset (or (position 0 bytes :start offset :end (+ offset filesz))
-                                                      (+ offset filesz))))))
-          (+pt-gnu-stack+ (setq exec-stack (logtest flags +pf-x+))))
-        (when (= type +pt-phdr+) (setq phdr vaddr))
-        (when (and (= type +pt-load+) (null phdr) (<= offset phoff) (< phoff (+ offset filesz)))
-          (setq phdr (+ vaddr (- phoff offset))))
-        (when (> memsz (* 1024 1024 1024 64)) (error "A segment of the program is too large."))))
-    (unless low (error "The program has no segment to load."))
-    (let ((bias (if dynamic (- base low) 0))
-          (source (and key (make-open-file key (length bytes)))))
-      (dolist (h headers)
-        (destructuring-bind (type flags offset vaddr filesz memsz) h
-          (when (= type +pt-load+)
-            (let ((vaddr (+ vaddr bias)))
-              (when (or (> (+ offset filesz) (length bytes)) (> filesz memsz)
-                        (>= (+ vaddr memsz) +process-user-limit+))
-                (error "A segment of the program is malformed."))
-              (setq top (max top (+ vaddr memsz)))
-              ;; p_flags as a mapping's protection bits: read 1, write 2, execute 4
-              (let* ((protection (logior (if (logtest flags +pf-r+) 1 0) (if (logtest flags +pf-w+) 2 0)
-                                         (if (logtest flags +pf-x+) 4 0)))
-                     (eager (cons protection nil))
-                     (delta (- offset vaddr))
-                     (lazy (and source (zerop (logand delta #.djos-constants:+hw-page-mask+))
-                                (cons protection delta))))
-                (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
-                    ((>= page (+ vaddr memsz)))
-                  (let* ((index (page-number page)) (old (gethash index pages)))
-                    (setf (gethash index pages)
-                          (cond (old (cons (logior protection (car old)) nil))
-                                ((and lazy (<= vaddr page)
-                                      (<= (+ page #.djos-constants:+hw-page-bytes+) (+ vaddr filesz))) lazy)
-                                (t eager))))))))))
-      ;; the other pages now: zeroed, so the part beyond the file's bytes (.bss) reads 0
-      (dolist (h headers)
-        (destructuring-bind (type flags offset vaddr filesz memsz) h
-          (declare (ignore flags))
-          (when (= type +pt-load+)
-            (let ((vaddr (+ vaddr bias)))
-              (do ((page (logandc2 vaddr #.djos-constants:+hw-page-mask+) (+ page #.djos-constants:+hw-page-bytes+)))
-                  ((>= page (+ vaddr memsz)))
-                (unless (cdr (gethash (page-number page) pages))
-                  (when (and (eql 0 (%user-query space page)) (eql 0 (%user-map space page)))
-                    (error "No memory left for the program."))
-                  (let ((from (max vaddr page)) (to (min (+ vaddr filesz) (+ page #.djos-constants:+hw-page-bytes+))))
-                    (when (and (< from to)
-                               (not (user-write space from bytes :start (+ offset (- from vaddr))
-                                                                  :end (+ offset (- to vaddr)))))
-                      (error "A segment of the program cannot be written.")))))))))
-      (values (+ (u64 bytes 24) bias) (if phdr (+ phdr bias) 0) phnum top
-              (elf-mappings space pages source) interp exec-stack bias))))
+it is filled on first touch through the page cache (D93).  An OBJECT-FILE-ERROR says what is wrong
+with BYTES, if anything."
+  (let* ((elf (parse-elf bytes)) (segments (elf-segments elf)) (interpreter (elf-interpreter elf bytes)))
+    (unless segments (object-file-fail "it has no segment to load"))
+    (let* ((low (fold-left (lambda (low segment) (min low (file-segment-pages segment))) +process-user-limit+ segments))
+           (bias (if (elf/relocatable? elf) (- base low) 0))
+           (segments (mapcar (lambda (segment) (move-file-segment segment bias)) segments))
+           (phdr (elf-headers-address elf))
+           (pages (make-hash-table)))
+      (dolist (segment segments)
+        ;; the last address of ring 3 stays free
+        (check-file-segment segment bytes (1- +process-user-limit+) "user memory")
+        (when (> (file-segment/size segment) +largest-segment+)
+          (object-file-fail "~A is too large" (file-segment/label segment))))
+      (let ((source (and key (make-open-file key (length bytes)))))
+        (dolist (segment segments) (mark-elf-pages pages segment source))
+        (dolist (segment segments) (fill-elf-pages space pages segment bytes))
+        (values (+ (elf/entry elf) bias) (if phdr (+ phdr bias) 0) (length (elf/headers elf))
+                (fold-left (lambda (top segment) (max top (file-segment-end segment))) 0 segments)
+                (elf-mappings space pages source) interpreter (elf-executable-stack? elf) bias)))))
 
 (defconstant +stack-top+ #x7FFFFFFFF000 "The top of a program's stack (ring 3).")
 (defconstant +stack-bytes+ (* 8 1024 1024) "The size of a program's stack mapping (RLIMIT_STACK's usual).")

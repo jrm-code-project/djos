@@ -10,6 +10,14 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; ---- text
+
+(defun zero-terminated-string (v start &optional (end (length v)))
+  "The string of the bytes of V from START up to a zero byte or END, as Latin-1 characters, and whether a zero byte
+ended it."
+  (let ((zero (position 0 v :start start :end end)))
+    (values (map 'string #'code-char (subseq v start (or zero end))) (and zero t))))
+
 ;;; ---- little-endian
 
 (defun u16 (v i)

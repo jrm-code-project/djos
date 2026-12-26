@@ -195,7 +195,8 @@ and that no system call failed."
 
 (test elf-mapping-runs
   "Contiguous ELF file pages coalesce, but holes, file discontinuities, permissions and
-overlapping segments remain distinct. Splitting a run preserves the remaining file offsets."
+overlapping segments remain distinct. Splitting a run preserves the remaining file offsets.
+A program that is cut short is refused with an error that names it."
   (let* ((page (make-array 4096 :element-type '(unsigned-byte 8) :initial-element 0))
          (elf (djos-elf-image:elf-executable
                (list (djos-elf-image:elf-segment #x400000 (concatenate 'vector page page page))
@@ -221,11 +222,13 @@ overlapping segments remain distinct. Splitting a run preserves the remaining fi
                     (format t "~&PAGE ~D ~S ~S~%" (ash (- a #x400000) -12)
                             (and v (djos-system::vma/protection v))
                             (and v (djos-system::vma/source v) (djos-system::vma/offset v)))))
-                (djos-system::%address-space-free space)))
-            :extra-files (list (cons "/runs" elf)))))
+                (djos-system::%address-space-free space))
+              ;; a damaged program is refused by name (D215)
+              (format t "~&CUT ~A~%" (handler-case (djos-system::run-program "/cut") (error (c) c))))
+            :extra-files (list (cons "/runs" elf) (cons "/cut" (subseq elf 0 100))))))
     (dolist (line '("RUNS 5" "GAP -12" "SPLIT 0" "PAGE 0 5 4096" "PAGE 1 1 8192"
                     "PAGE 2 5 12288" "PAGE 3 5 20480" "PAGE 4 1 24576" "PAGE 5 3 NIL"
-                    "PAGE 6 NIL NIL" "PAGE 7 5 16384"))
+                    "PAGE 6 NIL NIL" "PAGE 7 5 16384" "CUT /cut cannot be loaded: its headers are cut short"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
 
 (test shared-file-pages
