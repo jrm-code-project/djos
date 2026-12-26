@@ -28,10 +28,12 @@
 ;;; ---- the headers
 
 (defstruct (pe (:conc-name pe/) (:predicate pe?) (:copier nil))
-  "The headers of a PE file: the address it prefers, its size in memory and its headers' size, the RVA of its
+  "The headers of a PE file: the address it prefers, its size in memory and its headers' size, the multiples that its
+sections start at in memory and in the file, the RVA of its
 entry point (0 when it has none), its flags, the stack that a program asks for, its sections, FILE-SEGMENTs whose
 addresses are RVAs, and its data directories, a list of (rva . size)."
   (preferred-base nil :read-only t) (size nil :read-only t) (headers-size nil :read-only t)
+  (section-alignment nil :read-only t) (file-alignment nil :read-only t)
   (entry-rva nil :read-only t) (subsystem nil :read-only t) (characteristics nil :read-only t)
   (stack-bytes nil :read-only t) (sections nil :read-only t) (directories nil :read-only t))
 
@@ -70,6 +72,8 @@ its file's; its bytes in the file may fill the last page of its size, no more."
          :preferred-base (u64 octets (+ optional 24))
          :size (little-endian-u32 octets (+ optional 56))
          :headers-size (little-endian-u32 octets (+ optional 60))
+         :section-alignment (little-endian-u32 octets (+ optional 32))
+         :file-alignment (little-endian-u32 octets (+ optional 36))
          :entry-rva (little-endian-u32 octets (+ optional 16))
          :subsystem (u16 octets (+ optional 68))
          :characteristics (u16 octets (+ header 22))
@@ -224,3 +228,48 @@ directory itself, the text there, which names the export of another DLL that it 
                      (parse-integer name :start 1 :junk-allowed t)
                      name)))
     (if export (values library export) (values nil nil))))
+
+;;; ---- executable images: a kernel that carries an image as a section (D100)
+
+(defun pe-file-offset-rva (pe offset)
+  "The RVA of the byte at OFFSET of the file whose headers are PE, or NIL when it is in no section."
+  (let ((section (find-if (lambda (section)
+                            (let ((start (file-segment/offset section)))
+                              (and (<= start offset) (< offset (+ start (file-segment/file-size section))))))
+                          (pe/sections pe))))
+    (and section (+ (file-segment/address section) (- offset (file-segment/offset section))))))
+
+(defun executable-kernel (kernel image-length)
+  "KERNEL, the octets of a listener kernel's PE file, made the start of an executable image (D100): one more section,
+.djcore, of IMAGE-LENGTH bytes at the file's end, and the kernel's :PE-CORE descriptor filled in with the distance from
+it to that section and its length.  The kernel then boots that section as its image.  The caller writes the image after
+these octets, and then as many zeros as the second value says, which fill the section to the file's alignment.  The
+target saves itself with this and the host builds image disks with it."
+  (let* ((pe (parse-pe kernel))
+         (header (little-endian-u32 kernel #x3C)) (optional (+ header 24)) (section-count (length (pe/sections pe)))
+         (section (+ optional (u16 kernel (+ header 20)) (* 40 section-count))) ; the new section's header
+         (rva (round-up (pe/size pe) (pe/section-alignment pe)))
+         (raw-size (round-up image-length (pe/file-alignment pe)))
+         (magic (search (map '(vector (unsigned-byte 8)) #'char-code #.djos-constants:+pe-core-magic+) kernel))
+         (descriptor (and magic (+ magic 16))) (descriptor-rva (and descriptor (pe-file-offset-rva pe descriptor)))
+         (out (copy-seq kernel)))
+    (unless descriptor (error "This kernel has no image section descriptor (only listener kernels do)."))
+    (unless descriptor-rva (error "The image section descriptor is in no section."))
+    (unless (and (zerop (u64 kernel descriptor)) (zerop (u64 kernel (+ descriptor 8))))
+      (error "The kernel's own file is an executable image already."))
+    (unless (<= (+ section 40) (pe/headers-size pe))
+      (error "The kernel's PE headers have no room for another section."))
+    (unless (zerop (mod (length kernel) (pe/file-alignment pe)))
+      (error "The kernel's file does not end at its file alignment."))
+    (put-u64 out descriptor (- rva descriptor-rva))
+    (put-u64 out (+ descriptor 8) image-length)
+    (replace out (map 'vector #'char-code ".djcore") :start1 section)
+    (put-u32 out (+ section 8) image-length)
+    (put-u32 out (+ section 12) rva)
+    (put-u32 out (+ section 16) raw-size)
+    (put-u32 out (+ section 20) (length kernel))
+    (put-u32 out (+ section 36) #x40000040) ; initialized data, readable
+    (put-u16 out (+ header 6) (1+ section-count))
+    (put-u32 out (+ optional 8) (+ (little-endian-u32 kernel (+ optional 8)) raw-size)) ; SizeOfInitializedData
+    (put-u32 out (+ optional 56) (+ rva (round-up image-length (pe/section-alignment pe)))) ; SizeOfImage
+    (values out (- raw-size image-length))))

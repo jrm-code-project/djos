@@ -10,6 +10,12 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; ---- sizes
+
+(defun round-up (n alignment)
+  "Return the smallest multiple of positive ALIGNMENT not less than N."
+  (* alignment (ceiling n alignment)))
+
 ;;; ---- text
 
 (defun zero-terminated-string (v start &optional (end (length v)))

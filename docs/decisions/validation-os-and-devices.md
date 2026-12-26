@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- One `executable-kernel` for the target's saves and the host's image disks (D100, D215, 2026-12-26).
+  - On the listener disk's kernel its output equals that of both functions it replaces, byte for byte, for images of 1, 511,
+    512, 513, 4096, 70,001 and 5,000,000 bytes. New host test `executable-images` (12 checks) states the header fields.
+  - All host suites and `clc-smoke` pass, and CLC-QEMU `image-disk-on-target`, `image-save-and-boot`, `m8-exit`,
+    `genesis-disk-image`, `fat32-volume`, `nt-driver-entry`, `win32-forwarded-exports`, `elf-mapping-runs` and `cffi-cages`;
+    CLC-SELFHOST `runtime-build-fixed-point` passes. The rest of CLC-QEMU and the Hyper-V tests were not run.
 - Segments and errors shared by the ELF and PE readers, and one reader of ELF files (D215, 2026-12-26).
   - New host test `elf-headers-and-segments` (25 checks), the first of ELF parsing; the four host tests of D214 pass with only
     the condition's name changed. CLC-QEMU `elf-mapping-runs` now also runs a program that is cut short, whose error names it.

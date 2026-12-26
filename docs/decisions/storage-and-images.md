@@ -769,8 +769,9 @@ section, and the kernel looks in itself first.
   zeros until a save fills them in. The descriptor is found by its magic in the file and by the
   section table in the loaded kernel, so no PE parsing happens in the UEFI stage.
 - **The file.** The kernel's own file (boot information +80/+88) gets a `.djcore` section at its end,
-  marked initialized data, readable. That section holds the version 3 image unchanged. The runtime's
-  `executable-kernel` and the host's `executable-image` (clc-genesis.lisp) write the same bytes.
+  marked initialized data, readable. That section holds the version 3 image unchanged. One
+  function, `executable-kernel` (pe.lisp), prepares the kernel for the target's saves and for the host's
+  `executable-image` (clc-pe.lisp); until D215 each side had its own.
 - **The boot.** `pe-core-routine` runs before the ESP stage. With the descriptor filled in, it stages
   the section as the image and sets `[RSP+#xD8]` to -1, so `image-kernel-routine` adopts the image's
   kernel frame as the kernel's own file. It skips `\warm.bundle` and the volume search.

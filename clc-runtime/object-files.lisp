@@ -54,7 +54,7 @@ taken as they are; CHECK-FILE-SEGMENT checks them."
 
 (defun page-up (n)
   "Round N up to a multiple of the hardware page size."
-  (* #.djos-constants:+hw-page-bytes+ (ceiling n #.djos-constants:+hw-page-bytes+)))
+  (round-up n #.djos-constants:+hw-page-bytes+))
 
 (defun file-segment-pages (segment)
   "The start and the end of the whole pages that hold SEGMENT in memory."

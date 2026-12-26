@@ -301,6 +301,9 @@ error did not say which file was bad. ELF parsing had no host test.
   `call-with-object-file-name` adds the file's name to the error; the loaders of programs and libraries use it.
 - `elf.lisp` is to ELF what `pe.lisp` is to PE: `parse-elf` makes an `elf`, and `elf-header` finds a program header by type
   as `pe-directory` finds a directory. `elf-load` and `cage-dynamic` both start from it.
+- `executable-kernel` (D100), which adds an image to a kernel's PE file as a section, is in `pe.lisp`, on `parse-pe`. The
+  target's saves and the host's image disks use it; each had its own copy. Since the comparison of the two files in
+  `image-disk-on-target` is then no check of the layout, the host test `executable-images` states the fields.
 - `zero-terminated-string` (`bytes.lisp`) reads the names of PE, ELF and COFF files.
 
 **What stays apart.**

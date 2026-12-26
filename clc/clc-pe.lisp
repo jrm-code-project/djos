@@ -29,6 +29,22 @@ IN-PACKAGE skipped)."
 
 (in-suite clc)
 
+;;; ---- executable images (D100)
+
+(defun executable-image (kernel image)
+  "The executable image of the image octets IMAGE under KERNEL, a listener kernel's PE file: what the runtime's
+EXECUTABLE-KERNEL, which the target saves itself with, makes of KERNEL, then IMAGE and its padding."
+  (multiple-value-bind (start padding) (djos-pe::executable-kernel kernel (length image))
+    (concatenate '(vector (unsigned-byte 8)) start image (make-array padding :initial-element 0))))
+
+(defun executable-image-core (octets)
+  "The image that the PE file OCTETS carries in its .djcore section, without the padding, or NIL if it has none."
+  (let ((section (find "section .djcore" (djos-pe::pe/sections (djos-pe::parse-pe octets))
+                       :key #'djos-pe::file-segment/label :test #'string=)))
+    (when section
+      (let ((start (djos-pe::file-segment/offset section)))
+        (subseq octets start (+ start (djos-pe::file-segment/size section)))))))
+
 ;;; ---- making PE files
 
 (defconstant +test-pe-characteristics+ (+ #x40 22) "Where the file header's characteristics are in the files LAP writes.")
@@ -297,3 +313,49 @@ of the headers and the stack's rights come from their program headers."
                         (djos-pe::elf-headers-address (djos-pe::parse-elf octets)))))
       (is (djos-pe::elf-executable-stack? elf))
       (is (not (djos-pe::elf-executable-stack? (djos-pe::parse-elf (retyped #x6474E551))))))))
+
+(defun carrier-kernel (&key (descriptor '(0 0)))
+  "A PE file such as a listener kernel's: a page of code, then data with the magic of the image section descriptor at
+RVA #x2008 and DESCRIPTOR, its two quadwords."
+  (let ((data (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (replace data (map 'vector #'char-code djos-constants:+pe-core-magic+) :start1 8)
+    (djos-pe::put-u64 data 24 (first descriptor))
+    (djos-pe::put-u64 data 32 (second descriptor))
+    (pe-octets (list (lap::make-pe-section ".text" #x1000 #(#xF4 #xC3) #x60000020)
+                     (lap::make-pe-section ".data" #x2000 data #xC0000040))
+               #x1000 #x140000000 :efi-application '())))
+
+(test executable-images
+  "D100, D215: EXECUTABLE-KERNEL adds a readable data section for the image at the file's end, on the next section
+boundary, counts it in the headers and tells the descriptor where it is; nothing else in the file changes.  A file
+without the descriptor, or one that carries an image already, is refused."
+  (let* ((kernel (carrier-kernel)) (image (make-array #x1234 :element-type '(unsigned-byte 8) :initial-element 7))
+         (executable (executable-image kernel image)) (pe (djos-pe::parse-pe executable))
+         (section (car (last (djos-pe::pe/sections pe))))
+         (descriptor (+ 16 (search (map 'vector #'char-code djos-constants:+pe-core-magic+) kernel)))
+         (new-header (+ #x40 24 240 (* 40 2))))
+    (flet ((u32 (octets offset) (djos-pe::little-endian-u32 octets offset))
+           (refusal (octets) (handler-case (progn (executable-image octets image) nil) (error (c) (princ-to-string c)))))
+      (is (= (length executable) (+ (length kernel) #x1400)))
+      (is (equalp image (executable-image-core executable)))
+      (is (null (executable-image-core kernel)))
+      (is (= 3 (length (djos-pe::pe/sections pe))))
+      (is (equal (list "section .djcore" #x3000 #x1234 (length kernel) #x1400 1)
+                 (list (djos-pe::file-segment/label section) (djos-pe::file-segment/address section)
+                       (djos-pe::file-segment/size section) (djos-pe::file-segment/offset section)
+                       (djos-pe::file-segment/file-size section) (djos-pe::file-segment/rights section))))
+      (is (= #x5000 (djos-pe::pe/size pe)))
+      (is (= #x1400 (- (u32 executable (+ #x40 24 8)) (u32 kernel (+ #x40 24 8)))))
+      ;; the descriptor is at RVA #x2018
+      (is (equal '(#xFE8 #x1234) (list (djos-pe::u64 executable descriptor) (djos-pe::u64 executable (+ descriptor 8)))))
+      (is (every (lambda (offset)
+                   (or (<= descriptor offset (+ descriptor 15)) (<= new-header offset (+ new-header 39))
+                       (<= (+ #x40 6) offset (+ #x40 7)) (<= (+ #x40 24 8) offset (+ #x40 24 11))
+                       (<= (+ #x40 24 56) offset (+ #x40 24 59))))
+                 (let next ((offset 0) (changed '()))
+                   (if (= offset (length kernel))
+                       changed
+                       (next (1+ offset) (if (= (aref kernel offset) (aref executable offset)) changed (cons offset changed)))))))
+      (is (zerop (nth-value 1 (djos-pe::executable-kernel kernel #x400))) "no padding when the image fills its section")
+      (is (search "already" (refusal (carrier-kernel :descriptor '(#xFE8 #x1234)))))
+      (is (search "no image section descriptor" (refusal (pe-test-library '())))))))
