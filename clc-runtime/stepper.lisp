@@ -462,9 +462,10 @@ caller's RBP.  The prologue is PUSH RBP, MOV RBP, RSP, and RET comes after POP R
     (:c (step-end) 0)))
 
 (defun step-command (stepper frame code record rip value)
-  "Show the stop at RIP and carry out commands until one moves on.  Values as for %STEP-STOPPED."
-  (print-stop stepper frame code record rip value)
-  (let ((eof (list nil)))
+  "Show the stop at RIP and carry out commands until one moves on, talking on *DEBUG-IO* as the debugger does (D220).
+Values as for %STEP-STOPPED."
+  (let ((eof (list nil)) (*standard-input* *debug-io*) (*standard-output* *debug-io*) (*error-output* *debug-io*))
+    (print-stop stepper frame code record rip value)
     (let next ((prompt? t))
       (when prompt?
         (format t "~&step> ")

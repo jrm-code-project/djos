@@ -513,7 +513,7 @@ An error is signalled again once the lock is free (CALL-WITH-IO-MUTEX)."
 (defun mount-call (mount operation key &rest arguments)
   "Notify change hooks for mutating operations and call the volume handler with a mount-relative key."
   (flet ((dispatch () (apply (cdr mount) operation (subseq key (length (car mount))) arguments)))
-    (if (member operation '(:store :store-chunks :write-range :truncate :delete :rename))
+    (if (member operation '(:store :store-changed :store-chunks :write-range :truncate :delete :rename))
         (call-with-file-commit
          (lambda ()
            (file-changing key)
@@ -819,24 +819,28 @@ an unexpected short read (e.g. concurrent truncation) is a file error."
                       at))))))
     s))
 
-(defun octets-extend? (octets prefix)
-  "Whether the octet vector OCTETS begins with the octet vector PREFIX."
-  (let ((left (%octet-data octets)) (right (%octet-data prefix)) (end (length prefix)))
-    (and (<= end (length octets))
-         (let next ((i 0))
-           (cond ((>= i end) t)
-                 ((= (%octet-ref left i) (%octet-ref right i)) (next (+ i 1)))
-                 (t nil))))))
+(defun common-prefix-length (left right)
+  "How many bytes the octet vectors LEFT and RIGHT have in common at the start."
+  (let ((a (%octet-data left)) (b (%octet-data right)) (end (min (length left) (length right))))
+    (let next ((i 0))
+      (if (and (< i end) (= (%octet-ref a i) (%octet-ref b i))) (next (+ i 1)) i))))
+
+(defun common-suffix-length (left right limit)
+  "How many bytes, at most LIMIT, the octet vectors LEFT and RIGHT have in common at the end."
+  (let ((a (%octet-data left)) (b (%octet-data right)) (i (- (length left) 1)) (j (- (length right) 1)))
+    (let next ((n 0))
+      (if (and (< n limit) (= (%octet-ref a (- i n)) (%octet-ref b (- j n)))) (next (+ n 1)) n))))
 
 (defun store-changed-file (key mount original octets)
-  "Store OCTETS as the contents of the file KEY on MOUNT, whose entry is ORIGINAL (NIL when it is new).  When OCTETS only
-add to the end of what is there and the volume writes ranges, write just the addition: the volume records the new size
-last, so a crash leaves the old file or the new one, as replacing it does.  A change to the old bytes replaces the file,
-since written in place it could be left half done."
-  (let ((old (and original (native-operation? mount :write-range) (contents-octets (car original)))))
-    (if (and old (< (length old) (length octets)) (octets-extend? octets old))
-        (mount-call mount :write-range key (length old) (octet-subseq octets (length old) (length octets)))
-        (store-file key octets))))
+  "Store OCTETS as the contents of the file KEY on MOUNT, whose entry is ORIGINAL (NIL when it is new).  A volume with
+the operation :STORE-CHANGED is told how many bytes at the start and at the end are the old file's, so that it can write
+the part between them only (D221); a crash leaves the old file or the new one, as replacing it does."
+  (if (and original (native-operation? mount :store-changed))
+      (let* ((old (contents-octets (car original)))
+             (prefix (common-prefix-length old octets)))
+        (mount-call mount :store-changed key octets prefix
+                    (common-suffix-length old octets (- (min (length old) (length octets)) prefix))))
+      (store-file key octets)))
 
 (defun file-snapshot-current? (key mount original revision)
   "Compare under the commit lock. Memory entries are replaced, never edited.
@@ -848,7 +852,7 @@ Mounted timestamps can collide, even for different writes to the same name."
                  (or (eq original current)
                      (and original current
                           (let ((left (contents-octets (car original))) (right (contents-octets (car current))))
-                            (and (= (length left) (length right)) (octets-extend? right left)))))))
+                            (= (length left) (length right) (common-prefix-length left right)))))))
            (eq original (gethash key *files*)))))
 
 (defun file-committer (key mount original revision data)

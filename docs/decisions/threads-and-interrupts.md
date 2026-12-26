@@ -4374,3 +4374,13 @@ framebuffer's text grid drew them as text, the debugger's or any program's.
 
 **Limits.** No background colors, and no 256-color or RGB ones (38 and 48): a sequence with one changes nothing. The grid does not
 move its cursor or erase by sequences. The stepper colors only its backtrace, and the inspector nothing.
+
+## D220. The debugger and the stepper talk on `*debug-io*` (D187, D196)
+
+**Problem.** Both used the standard streams, as the program had left them. `(ql:quickload ... :silent t)` discards its output:
+when the load failed, the debugger waited at a prompt nobody saw, and the system looked frozen. A program that collected its
+output got the debugger's text in it, and one that read from a string had the debugger read its commands from there.
+
+**Decision.** `run-debugger` and the stepper's `step-command` bind `*standard-input*`, `*standard-output*` and
+`*error-output*` to `*debug-io*`, the console unless something binds it. Forms typed at the prompt use these streams as well. The
+program has its own streams again when it goes on. A script that feeds the stepper commands binds `*debug-io*`.

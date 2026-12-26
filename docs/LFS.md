@@ -127,7 +127,7 @@ the bitmap makes one unnecessary.
 - `(mount device &key partition at read-only)` mounts an LFS volume as it mounts FAT32 (D50): at
   `/label/`, its files reached through CL's file functions; `mount-disks` mounts LFS volumes too.
   `unmount` needs no write: every commit is complete.
-- Files are read and written whole, as on FAT32.
+- Files are read whole. A changed one is written by the blocks that differ (DECISIONS.md D221).
 - `(lfs-check mount-point)`: reads every object and checks every CRC; returns the files, the
   directories and the live blocks.
 - A volume is recognised by its superblock's magic, not by the GPT partition type: `mount` and
@@ -138,7 +138,7 @@ the bitmap makes one unnecessary.
 ## 7. Limits
 
 - No hard or symbolic links, no permissions, no sparse files.
-- Files are read and written whole.
+- Files are read whole, and held whole in memory while they are written.
 - A directory change copies the path to the root: deep trees make small writes costly.
 - The bitmap costs one bit per block in memory (32 KiB per GiB).
 - No TRIM of freed blocks.

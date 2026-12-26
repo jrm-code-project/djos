@@ -337,6 +337,50 @@ directory entry's size, flush."
       (vol-patch-dirent v bytes chain e (if (plusp (length clusters)) (aref clusters 0) 0) new-size)
       t)))
 
+(defun vol-replace-clusters (v e bytes chain octets first end)
+  "Give the file of the directory entry E (in BYTES on CHAIN) the contents OCTETS, as long as the old ones and different
+from them only in its clusters from number FIRST to before END.  Those are written to free clusters, flush; the new
+clusters linked to each other and to the old cluster END, flush; then the one link that led to the old cluster FIRST
+is changed, flush.  That is the FAT entry of the cluster before, or the directory entry, so a crash leaves the old file
+or the new one, and at worst clusters that belong to no file (D221)."
+  (let* ((clusters (file-clusters v (dirent/cluster e))) (count (length clusters))
+         (new (allocate-fat-clusters v (- end first)))
+         (old (let next ((k (- end 1)) (old '()))
+                (if (< k first) old (next (- k 1) (cons (aref clusters k) old))))))
+    (write-chain v new (octet-subseq octets (* first (cluster-bytes v)) (min (length octets) (* end (cluster-bytes v)))))
+    (vflush v)
+    (link-chain v new)
+    (when (< end count) (fat-set v (car (last new)) (aref clusters end)))
+    (fat-write v)
+    (vflush v)
+    (when (plusp first)
+      (fat-set v (aref clusters (- first 1)) (first new))
+      (fat-write v)
+      (vflush v))
+    (replace clusters new :start1 first)
+    ;; this switches the chain when FIRST is 0, and brings the date up to date either way
+    (vol-patch-dirent v bytes chain e (aref clusters 0) (length octets))
+    (free-chain v old)
+    (fat-write v)
+    (vflush v)
+    (setf (gethash (aref clusters 0) (fat-volume/chains v)) clusters)
+    t))
+
+(defun vol-store-changed (v rest octets prefix suffix)
+  "Make OCTETS the contents of the file REST, whose first PREFIX and last SUFFIX bytes are the old file's: an addition
+is written as a range, and contents of the old length by the clusters that change.  Anything else replaces the file: a
+chain can lead to a cluster from one place only, so an old and a new file of different lengths cannot share one."
+  (check-writable v)
+  (multiple-value-bind (e bytes chain) (vol-file v rest)
+    (let* ((size (length octets)) (cb (cluster-bytes v)) (old-size (if e (dirent/size e) 0)))
+      (cond ((zerop old-size) (vol-store v rest octets))
+            ((and (< old-size size) (= prefix old-size))
+             (vol-write-range v rest old-size (octet-subseq octets old-size size)))
+            ((or (/= old-size size) (< (length (file-clusters v (dirent/cluster e))) (ceiling size cb)))
+             (vol-store v rest octets))
+            ((= prefix size) (vol-patch-dirent v bytes chain e (dirent/cluster e) size) t)
+            (t (vol-replace-clusters v e bytes chain octets (floor prefix cb) (ceiling (- size suffix) cb)))))))
+
 (defun vol-truncate (v rest size)
   "Makes the file REST SIZE bytes long (D90): zeros written past its end, or the directory entry's
 size, flush, then the clusters past SIZE freed, flush.  NIL when there is no such file."
@@ -366,6 +410,7 @@ mutex."
           (:entry (vol-entry v rest))
           (:date (vol-date v rest))
           (:store (vol-store v rest (first arguments)))
+          (:store-changed (vol-store-changed v rest (first arguments) (second arguments) (third arguments)))
           (:store-chunks (vol-store v rest (first arguments) (second arguments)))
           (:delete (vol-delete v rest))
           (:delete-directory (vol-delete v rest t))
@@ -374,7 +419,8 @@ mutex."
           (:make-directory (vol-make-directory v rest))
           (:files (vol-files v rest (first arguments)))
           (:directory-entries (vol-files v rest nil t))
-          (:operations '(:size :read-range :write-range :truncate :flush :store-chunks :directory-entries :set-date))
+          (:operations '(:size :read-range :write-range :truncate :flush :store-changed :store-chunks :directory-entries
+                         :set-date))
           (:set-date (vol-set-date v rest (first arguments)))
           (:flush (vflush v))
           (:size (vol-size v rest))

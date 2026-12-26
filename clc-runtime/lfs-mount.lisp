@@ -56,6 +56,7 @@ errors."
                 (:entry (lfs-file fs rest))
                 (:date (lfs-file-date fs rest))
                 (:store (lfs-store fs rest (contents-octets (first arguments))))
+                (:store-changed (lfs-store fs rest (first arguments) (second arguments) (third arguments)))
                 (:delete (lfs-delete fs rest))
                 (:delete-directory (lfs-delete fs (string-right-trim "/" rest) t))
                 (:rename (lfs-rename fs (string-right-trim "/" rest) (string-right-trim "/" (first arguments))))
@@ -63,7 +64,7 @@ errors."
                 (:make-directory (lfs-make-directory fs rest))
                 (:files (lfs-files fs rest (first arguments)))
                 (:set-date (lfs-set-date fs rest (first arguments)))
-                (:operations '(:set-date)))   ; files by range through pathnames.lisp (D90)
+                (:operations '(:set-date :store-changed)))   ; files by range through pathnames.lisp (D90)
             (lfs-error (e) (signal-file-error rest "~A: ~A" rest e))))))))
 
 (defun mount-lfs-volume (d p at read-only)

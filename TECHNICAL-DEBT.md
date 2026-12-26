@@ -60,8 +60,9 @@ and the NT driver layer were not reviewed in depth.
     acknowledgments send a segment again, windows are scaled and a closed one is
     probed (D219). 600 KB with 2% loss went from 34.7 s to 1.7 s. No SACK.
 22. **Writing files:** an append writes only what was added. The two appends of
-    item 10 cost 2,050 sectors read and 6 written, not 2,081 and 4,236. Any other
-    change still replaces the file. Appending a character above 127 to a
+    item 10 cost 2,050 sectors read and 6 written, not 2,081 and 4,236. A
+    change inside a file writes the blocks that changed (D221), except on FAT32
+    when the length changes too. Appending a character above 127 to a
     volume's text file used to signal a type error; fixed.
 23. **Guest memory:** the listener's default is 2,048 MiB. Tests that compile much
     on the target ask for 8,192: with 4,096 the heap runs out for the compiler

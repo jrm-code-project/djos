@@ -282,8 +282,20 @@ FAT32 has no journal; safety comes from the order of writes, with a flush
   A crash before step 3 completes leaves the old file intact plus lost
   clusters; after step 3 the new file is in place and the old chain is lost
   clusters. A directory entry never points at unwritten or freed clusters,
-  and chains are never cross-linked. LFN entries torn by a crash fail their
+  and the chains of two files are never cross-linked. LFN entries torn by a crash fail their
   checksum, and Windows ignores them.
+- **Change part of a file** without changing its length (DECISIONS.md D221):
+  1. write the changed clusters to free ones; flush;
+  2. link those to each other and to the first unchanged cluster after them;
+     flush;
+  3. switch the link that led to the first changed cluster, a FAT entry or the
+     directory entry; flush;
+  4. write the date; flush; free the replaced clusters; flush.
+
+  A crash before step 3 completes leaves the old file, after it the new one.
+  Until step 4 ends, the clusters of no file (the new ones, then the old ones)
+  are linked to the file's own next cluster: the one case of two links to a
+  cluster.
 - **Delete a file:** mark its LFN and short entries `#xE5`; flush; free the
   chain; flush.
 - **Make a directory:** allocate a cluster and write `.`, `..` and zeros;
@@ -658,7 +670,8 @@ read-only FAT32 for the boot volume is this FAT32 driver mounted read-only.
   clusters; a full volume gives an error and no damage.
 - **Crash simulation:** for each operation and each N, drop every write after
   the N-th, then check the volume with a host checker: no entry points at a
-  free cluster, no cross-linked chains except in the rename window (6.5); lost
+  free cluster, no cross-linked chains except in the rename window and
+  while part of a file is changed (6.5); lost
   clusters are allowed.
 - **Golden bytes** (as in LAP.md 13) for VMBus messages, ring packets and
   `vstor_packet`s, and a host model of the host side of a ring (it consumes

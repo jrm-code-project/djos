@@ -226,9 +226,9 @@ against the volume bitmap, independently of the files visible in directories."
 a hash table path -> octets."
   (let* ((fs (writable-fixture-volume disk))
          (tree (ntfs-tree fs)))
-    (labels ((store (path octets)
-               "Write OCTETS at PATH and record the same contents in the expected tree."
-               (djos-ntfs::ntfs-store fs path octets) (setf (gethash path tree) octets))
+    (labels ((store (path octets &optional (prefix 0) (suffix 0))
+               "Write OCTETS at PATH, PREFIX and SUFFIX bytes as they were, and record them in the expected tree."
+               (djos-ntfs::ntfs-store fs path octets prefix suffix) (setf (gethash path tree) octets))
              (remove-file (path)
                "Delete PATH from both the fixture and the expected tree."
                (djos-ntfs::ntfs-delete fs path) (remhash path tree))
@@ -247,6 +247,11 @@ a hash table path -> octets."
       (store "hello.txt" (text-octets "hello from DJOS"))
       (store "big.bin" (let ((v (make-array 100000 :element-type '(unsigned-byte 8))))
                          (dotimes (i (length v) v) (setf (aref v i) (mod i 251)))))
+      ;; random edits, which keep the clusters that stay the same (D221)
+      (let ((state (sb-ext:seed-random-state 221)))
+        (dotimes (k 12)
+          (multiple-value-bind (new prefix suffix) (random-edit (gethash "big.bin" tree) state)
+            (when (> (length new) 20000) (store "big.bin" new prefix suffix)))))
       (store "readme.txt" (text-octets "rewritten by DJOS"))
       (store "packed/compressed.txt" (text-octets "no longer compressed"))
       (store "empty.dat" (text-octets "no longer empty"))
@@ -326,6 +331,49 @@ what was deleted are free again."
         (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-set-date fs "no-such-file.txt" date))
         (djos-ntfs::ntfs-close fs)
         (is (= date (djos-ntfs::ntfs-file-date (writable-fixture-volume disk) "readme.txt")))))))
+
+(test ntfs-changed-files
+  "Three hundred random edits store only the clusters they change (D221): the file is right each time, also to a new
+session, and once it is deleted no cluster is missing.  A compressed, a sparse and a resident file are replaced."
+  (let* ((disk (unpack-ntfs-fixture)) (fs (writable-fixture-volume disk)) (state (sb-ext:seed-random-state 221))
+         (contents (make-array 100000 :element-type '(unsigned-byte 8) :initial-element 9))
+         (free (ntfs-free-clusters fs)) (bad 0))
+    (djos-ntfs::ntfs-store fs "edited.bin" contents)
+    (dotimes (k 300)
+      (multiple-value-bind (new prefix suffix) (random-edit contents state)
+        (when (< 20000 (length new) 300000)
+          (djos-ntfs::ntfs-store fs "edited.bin" new prefix suffix)
+          (setq contents new)
+          (unless (and (equalp new (car (djos-ntfs::ntfs-file fs "edited.bin")))
+                       (= (ntfs-free-clusters fs) (- free (ceiling (length new) 4096))))
+            (incf bad)))))
+    (is (zerop bad))
+    (is (equalp contents (car (djos-ntfs::ntfs-file (fixture-volume disk) "edited.bin"))))
+    ;; one byte changed: one cluster of the file's is another
+    (djos-ntfs::ntfs-store fs "edited.bin" contents)
+    (flet ((clusters ()
+             "The numbers of the clusters of edited.bin, in order."
+             (mapcan (lambda (run) (let ((first (third run))) (loop for i below (second run) collect (+ first i))))
+                     (coerce (djos-ntfs::ntfs-attr/runs
+                              (djos-ntfs::ntfs-find (djos-ntfs::ntfs-attributes fs (djos-ntfs::ntfs-resolve fs "edited.bin")) #x80))
+                             'list))))
+      (let ((before (clusters)))
+        (setf (aref contents 9000) (logxor 255 (aref contents 9000)))
+        (djos-ntfs::ntfs-store fs "edited.bin" contents 9000 (- (length contents) 9001))
+        (is (= 1 (count nil (mapcar #'= before (clusters)))))
+        (is (equalp contents (car (djos-ntfs::ntfs-file fs "edited.bin"))))))
+    (djos-ntfs::ntfs-delete fs "edited.bin")
+    (is (= free (ntfs-free-clusters fs)))
+    (dolist (path '("packed/compressed.txt" "sparse.bin" "readme.txt" "fragmented.bin"))
+      (let* ((old (car (djos-ntfs::ntfs-file fs path))) (new (copy-seq old)))
+        (setf (aref new 3) (logxor 1 (aref new 3)))
+        ;; the last has an attribute list, which DJOS does not change
+        (if (string= path "fragmented.bin")
+            (signals djos-ntfs::ntfs-error (djos-ntfs::ntfs-store fs path new 3 (- (length new) 4)))
+            (progn (djos-ntfs::ntfs-store fs path new 3 (- (length new) 4))
+                   (is (equalp new (car (djos-ntfs::ntfs-file fs path))) "~A" path)))))
+    (djos-ntfs::ntfs-close fs)
+    (is (not (djos-ntfs::ntfs-volume-dirty? (fixture-volume disk))))))
 
 (test ntfs-refuses-changes
   "A volume is changed only when Windows left it clean: not when it is dirty, nor when its
@@ -467,6 +515,9 @@ every file as DJOS wrote it."
       (format t "~&MADE ~S~%" (funcall (find-symbol "NTFS-MADE" "COMMON-LISP-USER")))
       (rename-file "/ntfsdata/noise.bin" "/ntfsdata/made/noise.bin")
       (format t "~&MOVED ~S ~S~%" (probe-file "/ntfsdata/noise.bin") (length (octets "/ntfsdata/made/noise.bin")))
+      (with-open-file (s "/ntfsdata/made/noise.bin" :direction :output :if-exists :overwrite :element-type '(unsigned-byte 8))
+        (file-position s 40000)         ; one cluster changes (D221)
+        (write-sequence #(1 2 3) s))
       (format t "~&DELETED ~S ~S~%" (delete-file "/ntfsdata/fragmented.bin") (probe-file "/ntfsdata/fragmented.bin"))
       (dotimes (i 60)
         (with-open-file (s (format nil "/ntfsdata/many/target~2,'0D.txt" i) :direction :output)
@@ -501,7 +552,7 @@ through a writable mapping before unmounting for host inspection.")
     (setf (gethash "new.txt" tree) (text-octets (format nil "written by djos~%~C~C~C!" (code-char 0) (code-char 0) (code-char 0)))
           (gethash "readme.txt" tree) (text-octets "replaced on DJOS")
           (gethash "made/deep/code.lisp" tree) (text-octets "(defun ntfs-made () (list :made-on 'djos))")
-          (gethash "made/noise.bin" tree) (gethash "noise.bin" tree))
+          (gethash "made/noise.bin" tree) (replace (copy-seq (gethash "noise.bin" tree)) #(1 2 3) :start1 40000))
     (remhash "noise.bin" tree)
     (remhash "fragmented.bin" tree)
     (dotimes (i 60) (setf (gethash (format nil "many/target~2,'0D.txt" i) tree) (text-octets (format nil "target file ~D" i))))

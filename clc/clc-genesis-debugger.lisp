@@ -110,7 +110,8 @@ interpreted function interpreted; the debugger's :DIS marks the call of the sele
 (defgeneric step-area (x))
 (defmethod step-area ((x integer)) (declare (optimize (debug 3))) (+ x 100))
 (defun step-script (commands f &rest args)
-  (let ((*standard-input* (make-string-input-stream (format nil \"~{~S~%~}\" commands))))
+  (let ((*debug-io* (make-two-way-stream (make-string-input-stream (format nil \"~{~S~%~}\" commands))
+                                         *standard-output*)))
     (apply #'step-function f args)))
 (defun step-quietly (n command f &rest args)
   (let ((result nil))
@@ -253,6 +254,33 @@ works at the debugger's prompt; and afterwards nothing is stepped or masked."
                      "(list :inside" "Debugger level 1 --" ":step" "DBG-INNER +" "(:INSIDE (:OUTER (4 8) 10))"
                      "Keyboard interrupt" "(dbg-spin 4)" "      I = " ":step" "DBG-SPIN +" "RAX " "(:SPUN 4)"
                      "(:END 8 0)"))
+      (let ((at (search s output :start2 start)))
+        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
+        (when at (setq start (+ at (length s))))))))
+
+;;; What the program does with its streams is no business of the debugger's (D220).
+
+(test debugger-with-redirected-streams
+  "The debugger and the stepper talk on *DEBUG-IO*: they are seen when the program discards its output, stay out of
+output it collects, and leave alone the input it reads; the program's own streams are back when it goes on."
+  (let ((output (listener-session
+                 (build-genesis-disk! (merge-pathnames "djos-debug-streams/" (uiop:temporary-directory))
+                                      :extra-files (list (cons "/src/steps.lisp" *debugger-step-source*)))
+                 '("(fasload (compile-file \"/boot-volume/src/steps.lisp\" :output-file \"/tmp/steps.fasl\"))"
+                   "(defmacro silently (&body body) `(let* ((*standard-output* (make-broadcast-stream)) (*error-output* *standard-output*) (*trace-output* *standard-output*)) ,@body))"
+                   "(silently (print :unseen) (dbg-car 5))" "(list :typed (+ 1 2))" ":a"
+                   "(list :kept (with-output-to-string (*standard-output*) (princ \"one\") (cerror \"Go on.\" \"Between\") (princ \" two\")))" ":c"
+                   "(list :read (with-input-from-string (*standard-input* \"17\") (cerror \"Go on.\" \"Before reading\") (read)))" ":c"
+                   "(list :stepped (silently (step (dbg-double 21))))" ":c"
+                   "(quit)")
+                 :memory 2048 :timeout 150))
+        (start 0))
+    (is (not (search (format nil "~%:UNSEEN") output)) "what the program discards must stay discarded")
+    (dolist (s (list "Debugger level 1 --" "The value 5 is not of type LIST." "In (dbg-car 5)" "debug[1]> (list :typed" "(:TYPED 3)"
+                     ";; back in the listener"
+                     "Debugger level 1 --" "Between" "(:KEPT \"one two\")"
+                     "Debugger level 1 --" "Before reading" "(:READ 17)"
+                     "DBG-DOUBLE +" "step> :c" "(:STEPPED 42)"))
       (let ((at (search s output :start2 start)))
         (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
         (when at (setq start (+ at (length s))))))))

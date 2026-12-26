@@ -892,8 +892,11 @@ input."
           (t (mapc #'debugger-evaluate forms)))))
 
 (defun run-debugger (condition)
-  "The interactive debugger for CONDITION.  Returns only when its input ends and there is no ABORT restart."
-  (let* ((level (1+ *debugger-level*))
+  "The interactive debugger for CONDITION.  Returns only when its input ends and there is no ABORT restart.
+It talks on *DEBUG-IO*, whatever the program has done with the standard streams: one that discards its output, as
+QUICKLOAD does with :SILENT, would otherwise stop at a prompt that nobody sees (D220)."
+  (let* ((*standard-input* *debug-io*) (*standard-output* *debug-io*) (*error-output* *debug-io*)
+         (level (1+ *debugger-level*))
          (*debugger-level* level)
          (*debugger-hook* nil)
          (*debugger-locations* (make-hash-table))

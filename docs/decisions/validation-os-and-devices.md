@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A changed file is stored by the blocks that change, and the debugger talks on `*debug-io*` (D220, D221, 2026-12-26).
+  - `binary-file-ranges`: one character overwritten in a file of 100,000 on FAT32 writes 6 sectors, not 207.
+  - `changed-file-crashes` cuts the power in the middle of every write of six changes on FAT32: 75 runs, each leaving the old
+    file or the new one. The same test on a version that writes in place finds a mixture in three of the six.
+  - `lfs-changed-files` and `ntfs-changed-files` make 500 and 300 random edits on the host: contents, CRCs and free space are
+    right after each. One byte changed on LFS writes three blocks. `lfs-crash-consistency` has such a change too.
+  - `lfs-volume` and `ntfs-volume` change bytes inside a file on the target.
+  - `debugger-with-redirected-streams` fails on the code before. A `quickload` with `:silent t` of a system that fails to load
+    shows the debugger. The `stepper` test and a form of the corpora scripted the stepper through
+    `*standard-input*`; they bind `*debug-io*` now.
+  - `corpora` and `runtime-build-fixed-point` pass, and CLC-WINDOWS: `chkdsk` finds nothing wrong on the NTFS volumes that the
+    host and the target changed. Nothing has checked a FAT32 volume with `chkdsk` after a crash. Not run: Hyper-V.
 - TECHNICAL-DEBT.md 14-19 and 21-23: certificates, clocks, closed streams, HTTP, TCP and appends (D218, D219, 2026-12-26).
   - `certificate-constraints` makes chains with OpenSSL and compares its verdicts with `certificate-chain`'s. Before, five
     chains that OpenSSL refuses were `:ok`.

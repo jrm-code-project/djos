@@ -103,3 +103,11 @@ ended it."
   (put-be16 v i (ldb (byte 16 32) n))
   (put-be32 v (+ i 2) (ldb (byte 32 0) n))
   n)
+
+(defun changed-blocks (old-size new-size prefix suffix block)
+  "Where a file of OLD-SIZE bytes in blocks of BLOCK bytes changes when it becomes one of NEW-SIZE, the first PREFIX and
+the last SUFFIX bytes staying the same (and not overlapping): the number of the first block that changes, then the end of
+the changed blocks in the old file and in the new one.  The blocks after them can only be kept when their bytes move by
+whole blocks."
+  (let ((suffix (if (zerop (mod (- new-size old-size) block)) suffix 0)))
+    (values (floor prefix block) (ceiling (- old-size suffix) block) (ceiling (- new-size suffix) block))))

@@ -187,6 +187,48 @@ tree; the in-memory bitmap and next-fit head guide allocation for copy-on-write 
                         (list start count (lfs-crc32 data)))))
                   (lfs-allocate fs (ceiling bytes +lfs-block+))))))
 
+(defconstant +lfs-file-extents+ 64
+  "The most extents a file may keep from its old contents when some of its blocks change; one in more pieces is written
+anew, since its directory, which lists them, is itself written at every change.")
+
+(defun lfs-cut-extents (extents start end)
+  "The extents of the blocks from number START to before END of the object with EXTENTS.  One that had to be cut has NIL
+in place of its CRC."
+  (let next ((extents extents) (at 0) (part '()))
+    (if (or (endp extents) (>= at end))
+        (nreverse part)
+        (destructuring-bind (first count crc) (first extents)
+          (let ((a (max at start)) (b (min (+ at count) end)))
+            (next (rest extents) (+ at count)
+                  (if (< a b)
+                      (cons (list (+ first (- a at)) (- b a) (and (= (- b a) count) crc)) part)
+                      part)))))))
+
+(defun lfs-complete-extents (extents octets)
+  "EXTENTS, which hold the object OCTETS, with the CRCs that are missing computed."
+  (let ((at 0))
+    (mapcar (lambda (extent)
+              (destructuring-bind (first count crc) extent
+                (let ((start (* at +lfs-block+)) (bytes (* count +lfs-block+)))
+                  (setq at (+ at count))
+                  (list first count
+                        (or crc (lfs-crc32 (replace (zero-octets bytes) octets
+                                                    :start2 start :end2 (min (length octets) (+ start bytes)))))))))
+            extents)))
+
+(defun lfs-rewrite-object (fs ref octets prefix suffix)
+  "Write the object OCTETS, whose first PREFIX and last SUFFIX bytes are those of the object REF: new blocks for the part
+between, REF's own for the others (D221).  Its reference, then a reference to the blocks of REF that it does not use."
+  (multiple-value-bind (first old-end new-end) (changed-blocks (car ref) (length octets) prefix suffix +lfs-block+)
+    (let ((head (lfs-cut-extents (cdr ref) 0 first))
+          (tail (lfs-cut-extents (cdr ref) old-end (lfs-ref-blocks ref))))
+      (if (> (+ (length head) (length tail)) +lfs-file-extents+)
+          (values (lfs-write-object fs octets) ref)
+          (let* ((start (* first +lfs-block+)) (end (min (length octets) (* new-end +lfs-block+)))
+                 (changed (lfs-write-object fs (replace (zero-octets (- end start)) octets :start2 start :end2 end))))
+            (values (cons (length octets) (lfs-complete-extents (append head (cdr changed) tail) octets))
+                    (cons 0 (lfs-cut-extents (cdr ref) first old-end))))))))
+
 (defun lfs-ref-size (ref)
   "Return the encoded byte length of REF, including the size and extent count fields."
   (+ 12 (* 16 (length (cdr ref)))))
@@ -531,17 +573,21 @@ live blocks; signals LFS-ERROR on damage."
     (unless nodes (signal-lfs-error "no directory for ~A" rest))
     (values nodes (car (last parts)))))
 
-(defun lfs-store (fs rest octets)
-  "Creates or replaces the file REST with OCTETS; the commit's sequence."
+(defun lfs-store (fs rest octets &optional (prefix 0) (suffix 0))
+  "Creates or replaces the file REST with OCTETS; the commit's sequence.  The caller knows that the first PREFIX and the
+last SUFFIX bytes, which do not overlap, are the old file's: whole blocks of them are kept and not written again."
   (lfs-change fs
     (lambda (root)
       (multiple-value-bind (nodes name) (lfs-parent fs root rest)
         (let ((old (lfs-find (car (last nodes)) name)))
           (when (and old (= (lfs-entry/kind old) 2)) (signal-lfs-error "~A is a directory" rest))
-          (let ((ref (lfs-write-object fs octets)))
+          (multiple-value-bind (ref replaced)
+              (if old
+                  (lfs-rewrite-object fs (lfs-entry/ref old) octets prefix suffix)
+                  (lfs-write-object fs octets))
             (lfs-touch nodes)
             (lfs-insert (car (last nodes)) (make-lfs-entry name 1 (get-universal-time) ref))
-            (and old (list (lfs-entry/ref old)))))))))
+            (and replaced (list replaced))))))))
 
 (defun lfs-make-directory (fs rest)
   "Makes the directory REST in its existing parent; NIL if it exists already."

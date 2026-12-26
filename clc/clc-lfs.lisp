@@ -195,6 +195,10 @@ tree after it; nothing written before the final flush shows without the superblo
     (djos-lfs::lfs-store fs "a/one" (text-octets "one"))
     (dolist (change (list (lambda (fs) (djos-lfs::lfs-store fs "a/two" (make-array 9000 :element-type '(unsigned-byte 8) :initial-element 7)))
                           (lambda (fs) (djos-lfs::lfs-store fs "a/one" (text-octets "ONE, replaced")))
+                          (lambda (fs)     ; the middle block of three (D221)
+                            (let ((v (make-array 9000 :element-type '(unsigned-byte 8) :initial-element 7)))
+                              (setf (aref v 5000) 8)
+                              (djos-lfs::lfs-store fs "a/two" v 5000 3999)))
                           (lambda (fs) (djos-lfs::lfs-make-directory fs "a/b/"))
                           (lambda (fs) (djos-lfs::lfs-rename fs "a/one" "a/b/one"))
                           (lambda (fs) (djos-lfs::lfs-delete fs "a/two"))
@@ -214,6 +218,56 @@ tree after it; nothing written before the final flush shows without the superblo
                 (incf bad)))))))
     (is (> points 40))
     (is (= bad 0) "~D of ~D crash points left a bad volume" bad points)))
+
+(defun random-edit (old state)
+  "A random change of the octets OLD: the new octets, some bytes overwritten, inserted, deleted, added at the end or cut
+off, at times by whole blocks; then how many bytes at the start and at the end are the same, not overlapping."
+  (flet ((octets (n)
+           "N random octets."
+           (let ((v (make-array n :element-type '(unsigned-byte 8)))) (dotimes (i n v) (setf (aref v i) (random 256 state))))))
+    (let* ((size (length old)) (at (random (+ size 1) state))
+           (n (if (zerop (random 3 state)) (* 4096 (+ 1 (random 3 state))) (random 6000 state)))
+           (end (min size (+ at n)))
+           (new (ecase (random 5 state)
+                  (0 (concatenate '(vector (unsigned-byte 8)) (subseq old 0 at) (octets (- end at)) (subseq old end)))
+                  (1 (concatenate '(vector (unsigned-byte 8)) (subseq old 0 at) (octets n) (subseq old at)))
+                  (2 (concatenate '(vector (unsigned-byte 8)) (subseq old 0 at) (subseq old end)))
+                  (3 (concatenate '(vector (unsigned-byte 8)) old (octets n)))
+                  (4 (subseq old 0 at))))
+           (prefix (or (mismatch old new) (length new)))
+           (rest (- (min size (length new)) prefix))
+           (different (mismatch old new :from-end t)))
+      (values new prefix (if different (min rest (- size different)) rest)))))
+
+(test lfs-changed-files
+  "Five hundred random edits store only the blocks they change (D221), and every file is right, with every CRC and the
+free map; edits that would leave a file in too many pieces write it whole."
+  (let* ((disk (make-memory-disk 512)) (fs (lfs-format-memory disk)) (state (sb-ext:seed-random-state 221))
+         (contents (make-array 100000 :element-type '(unsigned-byte 8) :initial-element 9)) (bad 0) (most 0))
+    (djos-lfs::lfs-store fs "f" contents)
+    (dotimes (k 500)
+      (multiple-value-bind (new prefix suffix) (random-edit contents state)
+        (when (< 20000 (length new) 300000)
+          (djos-lfs::lfs-store fs "f" new prefix suffix)
+          (setq contents new
+                most (max most (length (cdr (djos-lfs::lfs-entry/ref (djos-lfs::lfs-file-entry fs "f"))))))
+          (unless (and (equalp new (car (djos-lfs::lfs-file fs "f")))
+                       (ignore-errors (djos-lfs::lfs-verify fs))
+                       (null (djos-lfs::lfs-volume/read-only (lfs-open-memory disk))))
+            (incf bad)))))
+    (is (zerop bad))
+    (is (< 4 most 68) "~D extents" most)
+    (is (equalp contents (car (djos-lfs::lfs-file (lfs-open-memory disk) "f"))))
+    ;; a byte in the middle: one block of data, one directory, one superblock
+    (djos-lfs::lfs-store fs "f" contents)
+    (setf (memory-disk/log disk) '())
+    (setf (aref contents 9000) (logxor 255 (aref contents 9000)))
+    (djos-lfs::lfs-store fs "f" contents 9000 (- (length contents) 9001))
+    (is (= 3 (count :flush (memory-disk/log disk) :test-not #'eq)))
+    (is (= (* 3 4096) (fold-left (lambda (sum entry) (if (consp entry) (+ sum (length (cdr entry))) sum)) 0
+                                 (memory-disk/log disk))))
+    (setf (memory-disk/log disk) :off)
+    (is (equalp contents (car (djos-lfs::lfs-file (lfs-open-memory disk) "f"))))))
 
 (in-suite clc-qemu)
 
@@ -260,6 +314,12 @@ every CRC holds."
                               (format s "written on DJOS~%~A~%" (make-string 3000 :initial-element #\x)))
                             (with-open-file (s "/lfsdata/out/deeper/data.bin" :direction :output :element-type '(unsigned-byte 8))
                               (dotimes (i 70000) (write-byte (mod i 251) s)))
+                            (let ((writes (djos-system::block-device/writes (first ds))))   ; one byte changed (D221)
+                              (with-open-file (s "/lfsdata/out/deeper/data.bin" :direction :output :if-exists :overwrite
+                                                                                :element-type '(unsigned-byte 8))
+                                (file-position s 40000)
+                                (write-byte 252 s))
+                              (format t "~&CHANGED ~S~%" (< 0 (- (djos-system::block-device/writes (first ds)) writes) 100)))
                             (with-open-file (s "/lfsdata/notes.txt" :direction :output) (write-line "first" s))
                             (with-open-file (s "/lfsdata/notes.txt" :direction :output :if-exists :supersede) (write-line "replaced" s))
                             (rename-file "/lfsdata/readme.txt" "/lfsdata/out/readme-moved.txt")
@@ -287,6 +347,7 @@ every CRC holds."
              (has "(LFS \"lfsdata\", 16 MiB, commit 4) at /lfsdata/")
              (has "README \"hello from the host\" \"second line\"")
              (has "LOADED (:HELLO 55)")
+             (has "CHANGED T")
              (has "PROBE NIL T")
              (has "DATE SOME")
              (has "AFTER (\"/lfsdata/notes.txt\" \"/lfsdata/out/Result File.txt\" \"/lfsdata/out/deeper/data.bin\" \"/lfsdata/out/readme-moved.txt\")")
@@ -302,7 +363,7 @@ every CRC holds."
              (is (equal files '("notes.txt" "out/Result File.txt" "out/deeper/data.bin" "out/readme-moved.txt")))
              (is (equal (map 'string #'code-char (car (djos-lfs::lfs-file fs "notes.txt"))) (format nil "replaced~%")))
              (let ((data (car (djos-lfs::lfs-file fs "out/deeper/data.bin"))))
-               (is (and (= (length data) 70000) (dotimes (i 70000 t) (unless (= (aref data i) (mod i 251)) (return nil))))))
+               (is (and (= (length data) 70000) (dotimes (i 70000 t) (unless (= (aref data i) (if (= i 40000) 252 (mod i 251))) (return nil))))))
              (is (equal (multiple-value-list (djos-lfs::lfs-verify fs)) (list 4 4 (djos-lfs::lfs-volume/live fs)))))
            (let ((fs (lfs-open-memory (memory-disk-from (read-octets-file b)))))
              (is (equal (djos-lfs::lfs-volume/label fs) "fresh"))

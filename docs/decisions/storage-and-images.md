@@ -1082,3 +1082,30 @@ This holds where the heap lies above 4 GiB. In a small guest (4 GiB) it lies
 below, the staged image takes room from it, and a restore can still be
 refused. The limit is the checkpoint's own kernel's, so older checkpoints
 keep the old one: they need more memory (20 GiB for the one above).
+
+## D221. A changed file is stored by the blocks that change (DATA-DISK.md 6.5, LFS.md; D50, D55, D71, D90)
+
+**Problem.** Closing a changed file wrote all of it again, unless bytes had only been added at its end on FAT32. Writing the
+changed bytes in place would have been cheap, but a crash could then leave a file half old and half new.
+
+**Decision.** `store-changed-file` counts the bytes that the old and the new contents share at the start and at the end, and
+hands both counts to a volume that has the operation `:store-changed`. The part between goes to free blocks, never over old ones.
+
+- **LFS** keeps the extents of the shared blocks and makes new ones for the rest; the commit is as before. An extent that is cut
+  gets a new CRC. A file that would keep more than 64 extents is written whole, since its directory lists them.
+- **NTFS** keeps the runs of the shared clusters. A file that is resident, compressed, sparse or not wholly initialized is
+  replaced, as is one whose runs no longer fit its MFT record.
+- **FAT32** chains clusters, so there is one link to change: the new clusters are written, flush; they are linked to each other
+  and to the first unchanged cluster after them, flush; then the link that led to the first changed cluster is switched, flush.
+  It is a FAT entry of the cluster before, or the directory entry. Last come the date and freeing the old clusters. An addition
+  at the end is written as a range, as before.
+
+**Limits.**
+- On FAT32 a change in the middle that also changes the length replaces the file: only one link leads to a cluster, so the two
+  versions cannot share a chain. On LFS and NTFS the blocks before such a change are kept, and those after it only when they
+  move by whole blocks.
+- Changes at two ends of a file count as one from the first to the last.
+- The whole file is still read and held in memory while it is open for output.
+- A crash on FAT32 between the second flush and the last leaves clusters that belong to no file, as replacing one does, but here
+  their chain leads into the file's. A crash just after the switch may leave the old date.
+- NTFS has no log of DJOS's changes (D71): a crash leaves the volume marked dirty, for Windows to check.

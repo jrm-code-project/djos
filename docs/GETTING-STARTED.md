@@ -351,7 +351,9 @@ debug[1]>
 ```
 
 At `debug[1]> ` type a restart's number, a command, or forms to evaluate. An error in such a form opens level 2,
-and so on; the number in the prompt is the level. `:help` lists the commands. A name may be shortened as long
+and so on; the number in the prompt is the level. The debugger and the stepper always use the console
+(`*debug-io*`), even when the program has redirected or silenced its own output, as `(ql:quickload ... :silent t)`
+does (D220). `:help` lists the commands. A name may be shortened as long
 as it stays unambiguous.
 
 The debugger uses color, in the window and in the terminal on COM1, by ANSI escape sequences. `*debugger-colors*` holds the
@@ -450,7 +452,8 @@ when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the o
 - A disk from Windows mounts the same way, and DJOS writes NTFS too (DECISIONS.md D69, D71)
   when Windows shut the volume down cleanly; otherwise, as with Windows' Fast Startup, it
   mounts read-only and says why. Unmount it (or quit) before Windows gets the disk back.
-- Files are read and written whole, so they must fit in memory. `(map-file path :direction
+- A file open for output is held whole in memory, so it must fit there; closing it writes the blocks
+  that changed (D221). `(map-file path :direction
   :io)` maps a file into memory (DECISIONS.md D72, D73): its pages are filled when first
   touched, and `unmap-file` or `sync-mapped-file` writes the changed ones back.
 - Quit with `(quit)` rather than by closing QEMU or with `(reboot)`, so that the volume is

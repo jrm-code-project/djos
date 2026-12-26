@@ -796,6 +796,46 @@ with ADD, (reference key) lists."
       (when (cdr c) (ntfs-free-runs fs (cdr c)))))
   (signal-ntfs-error "no room in MFT record ~D for the file's data" n))
 
+(defun ntfs-cut-runs (runs start end)
+  "The clusters from number START to before END of the attribute with RUNS, (vcn count lcn) lists: (lcn count) lists."
+  (mapcan (lambda (run)
+            (destructuring-bind (vcn count lcn) run
+              (let ((a (max vcn start)) (b (min (+ vcn count) end)))
+                (when (< a b) (list (list (+ lcn (- a vcn)) (- b a)))))))
+          runs))
+
+(defun ntfs-plain-data? (data)
+  "Whether the $DATA attribute DATA (NIL when there is none) is non-resident and neither compressed, sparse nor encrypted,
+with every byte of it written."
+  (and data
+       (not (ntfs-blob-resident? data))
+       (zerop (u16 data 12))
+       (= (u64 data #x30) (u64 data #x38))
+       (every #'third (ntfs-blob-runs data))))
+
+(defun ntfs-replace-clusters (fs n v blobs-without-data data octets prefix suffix)
+  "Write record N as V with BLOBS-WITHOUT-DATA and OCTETS' $DATA, whose first PREFIX and last SUFFIX bytes are those of
+the attribute DATA (NTFS-PLAIN-DATA?): new clusters for the part between, DATA's own for the others (D221).  The record,
+or NIL, with nothing changed, when it has no room for that many runs."
+  (let ((cb (ntfs-volume/cluster-bytes fs)) (old (ntfs-blob-runs data)) (old-size (u64 data #x30)))
+    (multiple-value-bind (first old-end new-end) (changed-blocks old-size (length octets) prefix suffix cb)
+      (let* ((start (* first cb)) (end (min (length octets) (* new-end cb))) (old-clusters (ceiling old-size cb))
+             (new (ntfs-vcn-runs (ntfs-allocate fs (- new-end first))))
+             (runs (ntfs-vcn-runs (append (ntfs-cut-runs old 0 first)
+                                          (ntfs-cut-runs new 0 (- new-end first))
+                                          (ntfs-cut-runs old old-end old-clusters))))
+             (out (ntfs-build-record fs v (append blobs-without-data
+                                                  (list (ntfs-new-blob (ntfs-nonresident-blob #x80 "" runs (length octets)
+                                                                                              :cluster-bytes cb)))))))
+        (cond (out
+               (ntfs-write-clusters fs new (replace (zero-octets (- end start)) octets :start2 start :end2 end))
+               (ntfs-write-record fs n out)
+               ;; and the clusters past the old end, which Windows may have reserved
+               (ntfs-free-runs fs (ntfs-vcn-runs (append (ntfs-cut-runs old first old-end)
+                                                         (ntfs-cut-runs old old-clusters (ntfs-total-clusters fs)))))
+               out)
+              (t (ntfs-free-runs fs new) nil))))))
+
 (defun ntfs-data-sizes (fs n)
   "The allocated and data sizes of file N's unnamed $DATA, as an index key gives them."
   (let ((data (ntfs-find (ntfs-attributes fs n) #x80)))
@@ -823,10 +863,11 @@ with ADD, (reference key) lists."
 
 ;;; ---- the operations
 
-(defun ntfs-store (fs rest octets)
+(defun ntfs-store (fs rest octets &optional (prefix 0) (suffix 0))
   "Makes the file REST hold OCTETS, creating it in its existing directory or replacing what it held.
 A replaced file keeps its names, its other streams and its security; it is no longer compressed
-or sparse."
+or sparse.  The caller knows that the first PREFIX and the last SUFFIX bytes, which do not overlap, are the
+old file's: whole clusters of them are kept and not written again."
   (ntfs-change
    fs
    (lambda ()
@@ -841,8 +882,11 @@ or sparse."
                  (signal-ntfs-error "~A has an attribute list: DJOS does not change such files" rest))
                (let ((data (find-if (lambda (b) (ntfs-blob-is b #x80)) blobs)))
                  (when (and data (logtest (u16 data 12) #x4000)) (signal-ntfs-error "~A is encrypted" rest))
-                 (when (and data (not (ntfs-blob-resident? data))) (ntfs-free-runs fs (ntfs-blob-runs data)))
-                 (ntfs-place-data fs n v (ntfs-update-si (remove data blobs) time #xA00) octets))
+                 (let ((others (ntfs-update-si (remove data blobs) time #xA00)))
+                   (unless (and (plusp (+ prefix suffix)) (plusp (length octets)) (ntfs-plain-data? data)
+                                (ntfs-replace-clusters fs n v others data octets prefix suffix))
+                     (when (and data (not (ntfs-blob-resident? data))) (ntfs-free-runs fs (ntfs-blob-runs data)))
+                     (ntfs-place-data fs n v others octets))))
                (let ((names (remove-if-not (lambda (b) (= (ldb (byte 48 0) (u64 (ntfs-blob-value b) 0)) parent))
                                            (ntfs-fn-blobs fs n))))
                  (ntfs-change-index fs parent (list n)
