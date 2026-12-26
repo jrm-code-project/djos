@@ -22,14 +22,6 @@ binary used by the process and volume tests.  BUSYBOX-OCTETS checks the pin befo
 
 ;;; The pinned binary
 
-(defun read-octets-file (path)
-  "Read the entire binary file at PATH into a fresh unsigned-byte 8 vector, preserving
-the exact bytes used for digest checks and guest executables."
-  (with-open-file (in path :element-type '(unsigned-byte 8))
-    (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
-      (read-sequence b in)
-      b)))
-
 (defun busybox-octets ()
   "The pinned busybox, from build/busybox/VERSION/ (fetched with the host's curl when missing, and
 checked against its size and SHA-256 every time)."
