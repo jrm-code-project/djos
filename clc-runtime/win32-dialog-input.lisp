@@ -44,12 +44,12 @@
        (w-set-focus dialog control)
        (multiple-value-bind (start length) (w-track-span control)
          (let ((low (w-control/low control)) (span (- (w-control/high control) (w-control/low control)))
-               (along (if (w-style? control 2) (- py y start) (- px x start))))
+               (along (if (w-style? control +w-tbs-vert+) (- py y start) (- px x start))))
            (w-track-set dialog control (+ low (round (* span (max 0 (min length along))) length)) 4))))
       (:updown
-       (let ((first-half? (if (w-style? control #x40) (< px (+ x (floor width 2))) (< py (+ y (floor height 2))))))
+       (let ((first-half? (if (w-style? control +w-uds-horz+) (< px (+ x (floor width 2))) (< py (+ y (floor height 2))))))
          ;; up (vertical) or right (horizontal) is towards the high end
-         (w-updown-step dialog control (if (w-style? control #x40) (if first-half? -1 1) (if first-half? 1 -1)))))
+         (w-updown-step dialog control (if (w-style? control +w-uds-horz+) (if first-half? -1 1) (if first-half? 1 -1)))))
       ((:listview :treeview :tab :link)
        (w-set-focus dialog control)
        (w-common-press dialog control (- px x) (- py y))))))
@@ -88,7 +88,7 @@ button is pressed, or the label's next control takes the focus; the control whos
          (35 (w-track-set dialog focus (w-control/high focus) 7)))))
     (:edit
      (let ((spin (w-buddy-of dialog focus)))
-       (when (and spin (w-style? spin #x20) (member vk '(38 40)))     ; UDS_ARROWKEYS
+       (when (and spin (w-style? spin +w-uds-arrowkeys+) (member vk '(38 40)))
          (w-updown-step dialog spin (if (= vk 38) 1 -1)))))
     (:radio
      (when (member vk '(37 38 39 40))
@@ -107,7 +107,7 @@ closing a combo box's list, Space on a button, Backspace in a field, Ctrl+C, Ctr
       (setf (w-control/selection control) -1)
       (w-redraw-control control))
     (case vk
-      (13 (cond ((and (w-multiline? control) (w-style? control #x1000))
+      (13 (cond ((and (w-multiline? control) (w-style? control +w-es-wantreturn+))
                  (w-edit-insert dialog control (coerce '(#\Return #\Newline) 'string)))
                 (dropped? (w-combo-drop dialog control nil))))
       (27 (when dropped? (w-combo-drop dialog control nil)))
@@ -277,7 +277,7 @@ window keeps the keys its WM_GETDLGCODE wants.  True when it took the message, s
                           (w-give-focus (nth (mod (cond ((null k) (if back? -1 0)) (back? (1- k)) (t (1+ k))) (length stops)) stops))))
                       t))
                  (13 (cond ((wants? 4) nil)
-                           ((and focus (w-multiline? focus) (w-style? focus #x1000)) nil)
+                           ((and focus (w-multiline? focus) (w-style? focus +w-es-wantreturn+)) nil)
                            (dropped? nil)
                            ((member kind '(:button :default-button)) (w-control-click (w-control/dialog focus) focus) t)
                            (t (let ((button (find :default-button (w-tree-controls root) :key #'w-control/kind)))
@@ -312,7 +312,7 @@ WM_CLOSE and the close box are IDCANCEL; its title, wide or narrow; its result."
 (defun w-dialog-code (control)
   "WM_GETDLGCODE's answer for CONTROL: the keys and characters it wants and what button it is."
   (case (w-control/kind control)
-    (:edit (logior 1 2 #x80 (if (and (w-multiline? control) (w-style? control #x1000)) 4 0))) ; arrows, tab, chars, all keys
+    (:edit (logior 1 2 #x80 (if (and (w-multiline? control) (w-style? control +w-es-wantreturn+)) 4 0))) ; arrows, tab, chars, all keys
     ((:list :combo :trackbar :listview :treeview :tab) (logior 1 #x80))
     (:default-button #x2010)
     (:button #x2000)
@@ -341,7 +341,7 @@ W-CONTROL-MESSAGE serves; its result."
                                          (w-control-press dialog control x y)))
                          (w-control-press dialog control x y))
                      ;; a common control's double click (D159)
-                     (when (and (= message #x203) (w-common? control)) (w-common-double dialog control x y)))))
+                     (when (and (= message +w-wm-lbuttondblclk+) (w-common? control)) (w-common-double dialog control x y)))))
                0)
         (#x202 (multiple-value-bind (x y) (point)                         ; WM_LBUTTONUP
                  (let ((pressed (shiftf (w-dialog/pressed dialog) nil)))

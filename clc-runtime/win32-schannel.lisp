@@ -7,6 +7,10 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Results of the certificate functions
+(defconstant +w-crypt-e-not-found+ #x80092004 "CRYPT_E_NOT_FOUND.")
+(defconstant +w-crypt-e-bad-encode+ #x80092002 "CRYPT_E_BAD_ENCODE.")
+
 ;;; ---- statuses
 
 (defconstant +sec-e-ok+ 0 "SEC_E_OK.")
@@ -472,7 +476,7 @@ server's certificate (a CERT_CONTEXT the program frees) and the cipher's informa
   "Add a DER certificate to a store; the context, when asked for."
   (let ((object (w-store-handle-object store))
         (certificate (ignore-errors (parse-certificate (w-read encoded size)))))
-    (cond ((null certificate) (w-fail #x80092002 0))   ; CRYPT_E_ASN1_BADTAG... any decoding failure
+    (cond ((null certificate) (w-fail +w-crypt-e-bad-encode+ 0))   ; CRYPT_E_ASN1_BADTAG... any decoding failure
           (t (when object (w-store-add object certificate))
              (unless (eql result 0) (w-put-u64 result (w-certificate-context certificate store)))
              1))))
@@ -493,7 +497,7 @@ server's certificate (a CERT_CONTEXT the program frees) and the cipher's informa
          (next (if prior
                    (second (member (certificate/octets prior) certificates :key #'certificate/octets :test #'equalp))
                    (first certificates))))
-    (if next (w-certificate-context next store) (w-fail #x80092004 0))))   ; CRYPT_E_NOT_FOUND
+    (if next (w-certificate-context next store) (w-fail +w-crypt-e-not-found+ 0))))
 
 (define-win32 w-cert-find ("crypt32.dll" "CertFindCertificateInStore") (store nil nil (type :uint) parameter previous)
   "Find a certificate in a store: any (CERT_FIND_ANY), by subject's or issuer's name string, or by the same
@@ -511,12 +515,12 @@ certificate; after PREVIOUS."
                                         (and other (equalp (certificate/octets c) (certificate/octets other)))))
                              (t nil)))
                          candidates)))
-    (if found (w-certificate-context found store) (w-fail #x80092004 0))))
+    (if found (w-certificate-context found store) (w-fail +w-crypt-e-not-found+ 0))))
 
 (define-win32 w-cert-create-context ("crypt32.dll" "CertCreateCertificateContext") (nil encoded (size :uint))
   "A certificate context of DER bytes."
   (let ((certificate (ignore-errors (parse-certificate (w-read encoded size)))))
-    (if certificate (w-certificate-context certificate) (w-fail #x80092002 0))))
+    (if certificate (w-certificate-context certificate) (w-fail +w-crypt-e-bad-encode+ 0))))
 
 (define-win32 w-cert-free-context ("crypt32.dll" "CertFreeCertificateContext") (context)
   "Contexts live as long as the program."
@@ -536,7 +540,7 @@ certificate; after PREVIOUS."
         (and (< k count)
              (let ((at (+ extensions (* 32 k))))
                (if (string= (w-string (w-u64 at)) oid) at (next (1+ k))))))
-      (w-fail #x80092004 0)))
+      (w-fail +w-crypt-e-not-found+ 0)))
 
 (defun w-certificate-name (certificate type flags parameter)
   "CertGetNameString's text of CERTIFICATE for TYPE: the common name (or the first DNS name), a DNS name (all of
@@ -642,7 +646,7 @@ certificates, with its trust status."
   "CERT_CHAIN_POLICY_BASE and _SSL: the chain's trust, and for SSL the server's name in its leaf; the error goes
 in the CERT_CHAIN_POLICY_STATUS."
   (let* ((entry (gethash chain (win32/handles *w*)))
-         (error (cond ((not (and (consp entry) (eq (first entry) :chain))) #x80092004)
+         (error (cond ((not (and (consp entry) (eq (first entry) :chain))) +w-crypt-e-not-found+)
                       (t (destructuring-bind (leaf elements trust) (rest entry)
                            (declare (ignore elements))
                            (let* ((extra (if (eql parameters 0) 0 (w-u64 (+ parameters 8))))

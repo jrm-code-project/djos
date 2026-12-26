@@ -322,7 +322,7 @@ version 3 file's size being its low 32 bits)."
 (:lock-bytes . ILockBytes); a transacted one (STGM_TRANSACTED) keeps what was last committed to revert to."
   (let* ((com (w-storage-new node name mode)) (storage (w-com/state com)))
     (setf (w-storage/backing storage) backing)
-    (when (logtest mode #x10000) (setf (w-storage/snapshot storage) (w-storage-copy node)))
+    (when (logtest mode +w-stgm-transacted+) (setf (w-storage/snapshot storage) (w-storage-copy node)))
     com))
 
 (defun w-storage-writable? (storage)
@@ -415,7 +415,7 @@ program's own ILockBytes calls it)."
 S_OK, or STG_E_ACCESSDENIED for one opened to read."
   (let* ((storage (w-storage-of this)) (root (or (w-storage/root storage) storage)))
     (cond ((null (w-storage/backing root)) 0)
-          ((not (w-storage-writable? root)) #x80030005)
+          ((not (w-storage-writable? root)) +w-stg-e-access-denied+)
           (t (when (w-storage/snapshot root)
                (setf (w-storage/snapshot root) (w-storage-copy (w-storage/node root))))
              (w-storage-write-back root)
@@ -446,12 +446,12 @@ program's directory for temporary files."
 STG_E_FILEALREADYEXISTS when it is there without STGM_CREATE, STG_E_PATHNOTFOUND when its directory is not.  A NULL
 NAME makes a temporary docfile, as Windows does: a file of a new name in the directory for temporary files, which
 Stat names and which stays unless STGM_DELETEONRELEASE."
-  (cond ((zerop out) #x80030009)
+  (cond ((zerop out) +w-stg-e-invalid-pointer+)
         ((null name) (w-docfile-create (w-temporary-docfile-name) (logior mode #x1000) out))
-        ((and (w-find-file name) (not (logtest mode #x1000))) (w-put-u64 out 0) #x80030050)
+        ((and (w-find-file name) (not (logtest mode +w-stgm-create+))) (w-put-u64 out 0) +w-stg-e-file-already-exists+)
         (t (let ((key (w-new-path name)))
              (if (null key)
-                 (progn (w-put-u64 out 0) #x80030003)
+                 (progn (w-put-u64 out 0) +w-stg-e-path-not-found+)
                  (let ((com (w-storage-backed (w-storage-node-new) (w-windows-path (w-drive-path name)) mode
                                               (cons :file key))))
                    (w-storage-write-back (w-com/state com))
@@ -482,12 +482,12 @@ excluded (W-STORAGE-EXCLUDE): STG_E_FILENOTFOUND, or STG_E_FILEALREADYEXISTS for
 priority open (STGM_PRIORITY, to read) without sharing flags shares with everyone (STGM_SHARE_DENY_NONE), as
 Windows records it."
   (let ((key (and name (w-find-file name)))
-        (mode (if (and (logtest mode #x40000) (zerop (logand mode #x70))) (logior mode #x40) mode)))
-    (cond ((zerop out) #x80030009)
-          ((null key) (w-put-u64 out 0) #x80030002)
+        (mode (if (and (logtest mode +w-stgm-priority+) (zerop (logand mode #x70))) (logior mode #x40) mode)))
+    (cond ((zerop out) +w-stg-e-invalid-pointer+)
+          ((null key) (w-put-u64 out 0) +w-stg-e-file-not-found+)
           (t (let* ((octets (or (w-file-octets key) (zero-octets 0))) (node (cfb-node octets)))
                (if (null node)
-                   (progn (w-put-u64 out 0) #x80030050)
+                   (progn (w-put-u64 out 0) +w-stg-e-file-already-exists+)
                    (let ((com (progn (w-storage-exclude node snb)
                                      (w-storage-backed node (w-windows-path (w-drive-path name)) mode (cons :file key)))))
                      (setf (w-storage/written (w-com/state com)) octets)
@@ -499,13 +499,13 @@ Windows records it."
 D166: a priority open (STGM_PRIORITY) may only read (else STG_E_INVALIDFLAG); with no NAME, the file of the
 storage PRIORITY a priority open gave is opened again with MODE, PRIORITY released (STG_E_INVALIDNAME with
 neither)."
-  (cond ((zerop out) #x80030009)
-        ((and (logtest mode #x40000) (/= (logand mode 3) 0)) (w-put-u64 out 0) #x800300FF)
+  (cond ((zerop out) +w-stg-e-invalid-pointer+)
+        ((and (logtest mode +w-stgm-priority+) (/= (logand mode 3) 0)) (w-put-u64 out 0) +w-stg-e-invalid-flag+)
         (name (w-docfile-open name mode out snb))
-        ((zerop priority) (w-put-u64 out 0) #x800300FC)
+        ((zerop priority) (w-put-u64 out 0) +w-stg-e-invalid-name+)
         (t (let* ((storage (w-storage-of priority)) (backing (and storage (w-storage/backing storage))))
              (if (not (and backing (eq (car backing) :file)))
-                 (progn (w-put-u64 out 0) #x80030057)
+                 (progn (w-put-u64 out 0) +w-stg-e-invalid-parameter+)
                  (let ((file (w-storage/name storage)))
                    (w-com-unref (w-com-of priority))
                    (w-docfile-open file mode out snb)))))))
@@ -526,14 +526,14 @@ at OUT (its QueryInterface, the storage's own reference then let go); RESULT whe
   "STGFMT_FILE's answer on DJOS's volumes, as on a FAT volume of Windows', which keeps no property sets beside a
 file: STG_E_PATHNOTFOUND, whatever the interface IID (D167)."
   (declare (ignore iid))
-  #x80030003)
+  +w-stg-e-path-not-found+)
 
 (define-win32 w-stg-create-storage-ex ("ole32.dll" "StgCreateStorageEx")
     ((name :wide) (mode :uint) (format :uint) nil nil nil iid out)
   "A new compound file as StgCreateDocfile makes it (FORMAT STGFMT_STORAGE or STGFMT_DOCFILE), through the interface
 IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as on FAT (W-STORAGE-FILE-FORMAT),
 STG_E_INVALIDPARAMETER for another format."
-  (cond ((zerop out) #x80030009)
+  (cond ((zerop out) +w-stg-e-invalid-pointer+)
         ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
         ((not (member format '(0 5))) (w-put-u64 out 0) #x80030057)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-create name mode cell) cell iid out)))))
@@ -543,7 +543,7 @@ STG_E_INVALIDPARAMETER for another format."
   "A compound file opened as StgOpenStorage opens it (FORMAT STGFMT_STORAGE, STGFMT_ANY or STGFMT_DOCFILE), through
 the interface IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as on FAT (W-STORAGE-FILE-FORMAT),
 STG_E_INVALIDPARAMETER for another format."
-  (cond ((zerop out) #x80030009)
+  (cond ((zerop out) +w-stg-e-invalid-pointer+)
         ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
         ((not (member format '(0 4 5))) (w-put-u64 out 0) #x80030057)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-open name mode cell) cell iid out)))))
@@ -557,7 +557,7 @@ STG_E_INVALIDPARAMETER for another format."
     (bytes (mode :uint) nil out)
   "A new root storage at OUT on the ILockBytes BYTES, written into it now and through (D166).  S_OK."
   (if (zerop out)
-      #x80030009
+      +w-stg-e-invalid-pointer+
       (let ((com (w-storage-backed (w-storage-node-new) nil mode (cons :lock-bytes bytes))))
         (w-lock-bytes-hold bytes)
         (w-storage-write-back (w-com/state com))
@@ -569,8 +569,8 @@ STG_E_INVALIDPARAMETER for another format."
   "The compound file the ILockBytes BYTES holds opened as a root storage at OUT (D166), the elements SNB names
 excluded; STG_E_FILEALREADYEXISTS when it holds none."
   (let ((node (and (/= bytes 0) (cfb-node (w-lock-bytes-octets bytes)))))
-    (cond ((zerop out) #x80030009)
-          ((null node) (w-put-u64 out 0) #x80030050)
+    (cond ((zerop out) +w-stg-e-invalid-pointer+)
+          ((null node) (w-put-u64 out 0) +w-stg-e-file-already-exists+)
           (t (w-storage-exclude node snb)
              (w-lock-bytes-hold bytes)
              (w-put-u64 out (w-com/address (w-storage-backed node nil mode (cons :lock-bytes bytes))))
@@ -579,7 +579,7 @@ excluded; STG_E_FILEALREADYEXISTS when it holds none."
 (define-win32 w-stg-is-storage-file ("ole32.dll" "StgIsStorageFile") ((name :wide))
   "S_OK when the file NAME is a compound file, S_FALSE when not, STG_E_FILENOTFOUND."
   (let ((key (and name (w-find-file name))))
-    (cond ((null key) #x80030002)
+    (cond ((null key) +w-stg-e-file-not-found+)
           ((cfb-octets? (or (w-file-octets key) (zero-octets 0))) 0)
           (t 1))))
 

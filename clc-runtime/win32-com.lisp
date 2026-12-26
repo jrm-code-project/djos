@@ -5,6 +5,20 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Results and modes of structured storage
+(defconstant +w-stg-e-invalid-function+ #x80030001 "STG_E_INVALIDFUNCTION.")
+(defconstant +w-stg-e-file-not-found+ #x80030002 "STG_E_FILENOTFOUND.")
+(defconstant +w-stg-e-path-not-found+ #x80030003 "STG_E_PATHNOTFOUND.")
+(defconstant +w-stg-e-access-denied+ #x80030005 "STG_E_ACCESSDENIED.")
+(defconstant +w-stg-e-invalid-pointer+ #x80030009 "STG_E_INVALIDPOINTER.")
+(defconstant +w-stg-e-file-already-exists+ #x80030050 "STG_E_FILEALREADYEXISTS.")
+(defconstant +w-stg-e-invalid-parameter+ #x80030057 "STG_E_INVALIDPARAMETER.")
+(defconstant +w-stg-e-invalid-name+ #x800300FC "STG_E_INVALIDNAME.")
+(defconstant +w-stg-e-invalid-flag+ #x800300FF "STG_E_INVALIDFLAG.")
+(defconstant +w-stgm-create+ #x1000 "STGM_CREATE: replace what has the name.")
+(defconstant +w-stgm-transacted+ #x10000 "STGM_TRANSACTED.")
+(defconstant +w-stgm-priority+ #x40000 "STGM_PRIORITY.")
+
 ;;; ---- DJOS's own COM objects (D163): OleGetClipboard's IDataObject, CoCreateInstance's drag and drop helper
 
 (defstruct (w-com (:conc-name w-com/) (:constructor make-w-com (kind address)) (:copier nil))
@@ -119,7 +133,7 @@ object it stands for)."
 (defun w-com-query (com iid out)
   "QueryInterface of COM for the interface IID (a string) into OUT: S_OK, with a reference more, or E_NOINTERFACE."
   (let ((offset (cdr (assoc iid (rest (assoc (w-com/kind com) +w-com-interfaces+)) :test #'string=))))
-    (cond ((zerop out) #x80004003)                                                ; E_POINTER
+    (cond ((zerop out) +w-e-pointer+)
           (offset (w-put-u64 out (+ (w-com/address com) offset)) (incf (w-com/refs com)) 0)
           (t (w-put-u64 out 0) +w-e-no-interface+))))
 
@@ -467,7 +481,7 @@ a storage's stream opened to read (D166)."
   (let ((stream (w-stream-of this)))
     (unless (zerop done) (w-put-u32 done 0))
     (if (w-stream-read-only? stream)
-        #x80030005
+        +w-stg-e-access-denied+
         (progn (w-stream-put stream (w-read buffer count))
                (unless (zerop done) (w-put-u32 done count))
                0))))
@@ -478,7 +492,7 @@ at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
   (let* ((stream (w-stream-of this)) (move (if (logbitp 63 move) (- move (ash 1 64)) move))
          (base (case origin (0 0) (1 (w-stream/position stream)) (2 (w-stream-store/size (w-stream/store stream))))))
     (if (or (null base) (minusp (+ base move)))
-        #x80030001
+        +w-stg-e-invalid-function+
         (progn (setf (w-stream/position stream) (+ base move))
                (unless (zerop out) (w-put-u64 out (w-stream/position stream)))
                0))))
@@ -487,7 +501,7 @@ at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
   "IStream::SetSize: the stream SIZE bytes long (zeros added): S_OK; STG_E_ACCESSDENIED for a storage's stream
 opened to read (D166)."
   (let ((store (w-stream/store (w-stream-of this))))
-    (when (w-stream-read-only? (w-stream-of this)) (return-from w-stream-set-size #x80030005))
+    (when (w-stream-read-only? (w-stream-of this)) (return-from w-stream-set-size +w-stg-e-access-denied+))
     (w-stream-ensure store size)
     (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
     (setf (w-stream-store/size store) size)
@@ -514,7 +528,7 @@ at READ and WRITTEN: S_OK, or TARGET's failure."
 (define-win32 w-stream-commit ("ole32.dll" "DjosStreamCommit") ()
   "IStream::Commit and Revert: S_OK, a stream on an HGLOBAL having nothing to do; ILockBytes::Flush too (D165)." 0)
 (define-win32 w-stream-no-locks ("ole32.dll" "DjosStreamNoLocks") ()
-  "IStream::LockRegion and UnlockRegion: STG_E_INVALIDFUNCTION, as a stream on an HGLOBAL answers." #x80030001)
+  "IStream::LockRegion and UnlockRegion: STG_E_INVALIDFUNCTION, as a stream on an HGLOBAL answers." +w-stg-e-invalid-function+)
 
 (define-win32 w-stream-stat ("ole32.dll" "DjosStreamStat") (this statstg (flag :uint))
   "IStream::Stat: a STATSTG at STATSTG: STGTY_STREAM, its size, the mode it was opened with (STGM_READWRITE for one

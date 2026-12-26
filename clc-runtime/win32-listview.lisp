@@ -19,7 +19,7 @@
 
 (defun w-listview-header? (control)
   "Whether CONTROL shows a header: report view without LVS_NOCOLUMNHEADER."
-  (and (w-listview-report? control) (not (w-style? control #x4000))))
+  (and (w-listview-report? control) (not (w-style? control +w-lvs-nocolumnheader+))))
 
 (defun w-listview-rows-top (control)
   "Where CONTROL's first row starts, in its own pixels."
@@ -31,7 +31,7 @@
 
 (defun w-listview-count (control)
   "The number of CONTROL's items: an LVS_OWNERDATA list's count (D160)."
-  (if (w-style? control #x1000)
+  (if (w-style? control +w-lvs-ownerdata+)
       (w-listview/virtual-count (w-listview-of control))
       (length (w-listview/items (w-listview-of control)))))
 
@@ -39,7 +39,7 @@
   "CONTROL's item K, or NIL; an LVS_OWNERDATA list makes one for K the first time, its text and image asked for."
   (let ((view (w-listview-of control)))
     (cond ((not (and (integerp k) (< -1 k (w-listview-count control)))) nil)
-          ((w-style? control #x1000)
+          ((w-style? control +w-lvs-ownerdata+)
            (or (gethash k (w-listview/virtual view))
                (setf (gethash k (w-listview/virtual view))
                      (let ((item (make-w-lvitem :callback 0 (if (logtest (w-listview/extended view) 4) #x1000 0))))
@@ -118,7 +118,7 @@ collapsible group's (STATE's LVGS_COLLAPSIBLE, D163) with a chevron at its end, 
     (w-call-with-custom-drawing
      control ink field
      (lambda (dc answer)
-       (when (and dc (w-style? control #x1000) (< first last))
+       (when (and dc (w-style? control +w-lvs-ownerdata+) (< first last))
          (w-control-notify control -113 32 (lambda (block)                       ; LVN_ODCACHEHINT
                                              (w-put-u32 (+ block 24) first) (w-put-u32 (+ block 28) (1- last)))))
        (multiple-value-bind (lefts columns) (w-listview-columns-x control)
@@ -188,7 +188,7 @@ selecting an item of an LVS_SINGLESEL list view, or focusing one, takes that fro
       (dolist (j (w-listview-indices control)) (w-listview-set-state control j state mask))
       (let ((item (w-listview-item control k)))
         (when item
-          (let ((taken (logand mask state (logior 1 (if (w-style? control 4) 2 0)))))
+          (let ((taken (logand mask state (logior 1 (if (w-style? control +w-lvs-singlesel+) 2 0)))))
             (unless (zerop taken)
               (dolist (j (w-listview-indices control))
                 (let ((other (w-listview-item control j)))
@@ -295,7 +295,7 @@ opens or closes the group (D163)."
       (let* ((group (w-listview-group-at control px py))
              (k (w-listview-at control px py))
              (item (and (>= k 0) (w-listview-item control k)))
-             (ctrl? (and (not (w-style? control 4)) (member 17 (w-gui/keys (current-w-gui)))))
+             (ctrl? (and (not (w-style? control +w-lvs-singlesel+)) (member 17 (w-gui/keys (current-w-gui)))))
              (again? (and item (= (logand (w-lvitem/state item) 3) 3))))
         (w-listview-cancel-pending control)
         (setf (w-listview/press (w-listview-of control)) (and item (list k px py)))   ; a drag may begin (D161)
@@ -310,7 +310,7 @@ opens or closes the group (D163)."
                (w-listview-set-state control k (logxor (w-lvitem/state item) 2) 2)
                (w-listview-set-state control k 1 1))
               (item (w-listview-choose control k)
-                    (when (and again? (w-style? control #x200) (eq (w-listview-part control k px py) :label))   ; LVS_EDITLABELS
+                    (when (and again? (w-style? control +w-lvs-editlabels+) (eq (w-listview-part control k px py) :label))
                       (setf (w-listview/pending (w-listview-of control)) k)
                       (w-control-set-timer control 7 500)))
               ((not ctrl?) (w-listview-set-state control -1 0 2)))
@@ -342,7 +342,7 @@ selection as its view lays the items out, Space checks or unchecks a checkbox, F
                 (33 (- focus page)) (34 (+ focus page)) (t nil))))
       (cond ((and k (plusp n)) (w-listview-choose control (if (< focus 0) 0 (max 0 (min (1- n) k)))))
             ((and (= vk 32) (>= focus 0) (w-listview-checkboxes? control)) (w-listview-toggle-check control focus))
-            ((and (= vk 113) (>= focus 0) (w-style? control #x200)) (w-label-edit-begin control focus))
+            ((and (= vk 113) (>= focus 0) (w-style? control +w-lvs-editlabels+)) (w-label-edit-begin control focus))
             ((and (= vk 13) (>= focus 0)) (w-listview-activate control -114 focus 0 0))))))
 
 (defun w-read-lvitem (address)
@@ -359,14 +359,14 @@ text size, lParam and image."
 index (-1 for an LVS_OWNERDATA list, whose items are its count)."
   (multiple-value-bind (mask k subitem state state-mask text size param image) (w-read-lvitem address)
     (declare (ignore subitem size))
-    (if (w-style? control #x1000)
+    (if (w-style? control +w-lvs-ownerdata+)
         -1
         (let* ((items (w-listview/items (w-listview-of control)))
                (string (cond ((not (logtest mask 1)) "") ((eq text :callback) :callback) (t (w-text-at text wide?))))
                (key (if (stringp string) string ""))
                (item (make-w-lvitem string (if (logtest mask 4) param 0) (if (logtest mask 8) (logand state state-mask) 0)))
-               (at (cond ((w-style? control #x10) (or (position-if (lambda (i) (string-lessp key (w-lvitem-text i 0))) items) (length items)))
-                         ((w-style? control #x20) (or (position-if (lambda (i) (string-greaterp key (w-lvitem-text i 0))) items) (length items)))
+               (at (cond ((w-style? control +w-lvs-sortascending+) (or (position-if (lambda (i) (string-lessp key (w-lvitem-text i 0))) items) (length items)))
+                         ((w-style? control +w-lvs-sortdescending+) (or (position-if (lambda (i) (string-greaterp key (w-lvitem-text i 0))) items) (length items)))
                          (t (max 0 (min k (length items)))))))
           (when (logtest mask 2) (setf (w-lvitem/image item) image))
           (when (logtest mask #x100) (setf (w-lvitem/group item) (w-s32 (w-u32 (+ address 52)))))  ; LVIF_GROUPID
@@ -405,7 +405,7 @@ index (-1 for an LVS_OWNERDATA list, whose items are its count)."
 
 (defun w-listview-delete (control k)
   "Delete item K, telling CONTROL's parent first (LVN_DELETEITEM)."
-  (let ((item (and (not (w-style? control #x1000)) (w-listview-item control k))))
+  (let ((item (and (not (w-style? control +w-lvs-ownerdata+)) (w-listview-item control k))))
     (when item
       (w-control-notify control -103 64 (lambda (block)
                                   (w-put-u32 (+ block 24) k)
@@ -473,7 +473,7 @@ insertion sort, stable."
              -1)))
       (#x1013 (w-listview-ensure-visible control k) (w-redraw-control control) 1) ; ENSUREVISIBLE
       ((#x1014 #x1015 #x1016) (w-redraw-control control) 1)                       ; SCROLL, REDRAWITEMS, ARRANGE
-      (#x102F (when (w-style? control #x1000)                                     ; SETITEMCOUNT
+      (#x102F (when (w-style? control +w-lvs-ownerdata+)                                     ; SETITEMCOUNT
                 (setf (w-listview/virtual-count view) (max 0 k))
                 (maphash (lambda (j item) (declare (ignore item)) (when (>= j k) (remhash j (w-listview/virtual view))))
                          (w-listview/virtual view))
@@ -707,7 +707,7 @@ each group's items in rows under its own."
 (D162) when they are not in groups."
   (case (w-listview-view control)
     (:list t)
-    ((:icon :small) (and (w-style? control #x800) (not (w-listview-icon-groups? control))))
+    ((:icon :small) (and (w-style? control +w-lvs-alignleft+) (not (w-listview-icon-groups? control))))
     (t nil)))
 
 (defparameter +w-group-header-height+ 24
@@ -863,7 +863,7 @@ small-icon views down the columns under LVS_ALIGNLEFT, and the icon views in gro
 
 (defun w-listview-indices (control)
   "The indices of CONTROL's items, in order; an LVS_OWNERDATA list's those it has made."
-  (if (w-style? control #x1000)
+  (if (w-style? control +w-lvs-ownerdata+)
       (sort (let ((ks '())) (maphash (lambda (k item) (declare (ignore item)) (push k ks)) (w-listview/virtual (w-listview-of control))) ks)
             #'<)
       (map-range 0 (w-listview-count control) #'identity)))
@@ -952,7 +952,7 @@ LVN_GETDISPINFO, on the paint path; the text and the image."
 (defun w-lvitem-shown (control k item subitem)
   "Item K's (ITEM's) text in the column SUBITEM and its image as they show: asked of the program on the paint path
 when they are callbacks (or the list's items are, LVS_OWNERDATA), else the last answers."
-  (let* ((virtual? (w-style? control #x1000))
+  (let* ((virtual? (w-style? control +w-lvs-ownerdata+))
          (text (cond (virtual? :callback)
                      ((zerop subitem) (w-lvitem/text item))
                      (t (or (cdr (assoc subitem (w-lvitem/subitems item))) ""))))

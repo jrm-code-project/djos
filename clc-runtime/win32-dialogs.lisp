@@ -21,6 +21,26 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Styles of the dialog controls
+(defconstant +w-es-multiline+ 4 "ES_MULTILINE.")
+(defconstant +w-es-uppercase+ 8 "ES_UPPERCASE.")
+(defconstant +w-es-lowercase+ #x10 "ES_LOWERCASE.")
+(defconstant +w-es-password+ #x20 "ES_PASSWORD.")
+(defconstant +w-es-readonly+ #x800 "ES_READONLY.")
+(defconstant +w-es-wantreturn+ #x1000 "ES_WANTRETURN.")
+(defconstant +w-es-number+ #x2000 "ES_NUMBER.")
+(defconstant +w-ss-noprefix+ #x80 "SS_NOPREFIX.")
+(defconstant +w-lbs-notify+ 1 "LBS_NOTIFY.")
+(defconstant +w-lbs-sort+ 2 "LBS_SORT.")
+(defconstant +w-cbs-sort+ #x100 "CBS_SORT.")
+(defconstant +w-tbs-vert+ 2 "TBS_VERT.")
+(defconstant +w-uds-setbuddyint+ 2 "UDS_SETBUDDYINT.")
+(defconstant +w-uds-alignright+ 4 "UDS_ALIGNRIGHT.")
+(defconstant +w-uds-alignleft+ 8 "UDS_ALIGNLEFT.")
+(defconstant +w-uds-autobuddy+ #x10 "UDS_AUTOBUDDY.")
+(defconstant +w-uds-arrowkeys+ #x20 "UDS_ARROWKEYS.")
+(defconstant +w-uds-horz+ #x40 "UDS_HORZ.")
+
 ;;; ---- state
 
 (defstruct (w-control (:conc-name w-control/) (:predicate w-control?)
@@ -102,7 +122,7 @@ result.  An ordinary window with child controls has one too, not REAL? (D156): i
 
 (defun w-multiline? (control)
   "Whether CONTROL is a multi-line edit field (ES_MULTILINE)."
-  (and (eq (w-control/kind control) :edit) (w-style? control 4)))
+  (and (eq (w-control/kind control) :edit) (w-style? control +w-es-multiline+)))
 
 (defun w-combo-type (control)
   "A combo box's type: 1 simple (its list always shown), 2 drop-down (an edit field), 3 drop-down list."
@@ -257,7 +277,7 @@ field, and its list too when that is always shown."
 
 (defun w-track-span (control)
   "Where a trackbar's thumb travels, along its axis from the control's edge: the start and the length."
-  (values 8 (max 1 (- (if (w-style? control 2) (w-control/height control) (w-control/width control)) 16))))
+  (values 8 (max 1 (- (if (w-style? control +w-tbs-vert+) (w-control/height control) (w-control/width control)) 16))))
 
 (defun w-clamp (control value)
   "VALUE within CONTROL's range, LOW and HIGH in either order."
@@ -292,7 +312,7 @@ index of the mnemonic character in the result, or NIL."
   "The mnemonic character of CONTROL's label, or NIL: buttons, check boxes, radio buttons, group boxes and static
 text without SS_NOPREFIX have one."
   (when (or (member (w-control/kind control) '(:button :default-button :checkbox :radio :group))
-            (and (eq (w-control/kind control) :static) (not (w-style? control #x80))))
+            (and (eq (w-control/kind control) :static) (not (w-style? control +w-ss-noprefix+))))
     (multiple-value-bind (string index) (w-label-text (w-control/text control))
       (and index (char string index)))))
 
@@ -361,14 +381,14 @@ SB_THUMBPOSITION), then SB_ENDSCROLL."
 (defun w-tab-stops (dialog)
   "DIALOG's enabled controls that take the focus: WS_TABSTOP ones, else every one that can."
   (let ((focusable (remove-if-not #'w-focusable? (w-dialog/controls dialog))))
-    (or (remove-if-not (lambda (c) (w-style? c #x10000)) focusable) focusable)))
+    (or (remove-if-not (lambda (c) (w-style? c +w-ws-tabstop+)) focusable) focusable)))
 
 (defun w-radio-group (dialog control)
   "The radio buttons of CONTROL's group in DIALOG: from the last control with WS_GROUP before it to the next."
   (let* ((controls (w-dialog/controls dialog))
          (k (position control controls))
-         (start (or (position-if (lambda (c) (w-style? c #x20000)) controls :end (1+ k) :from-end t) 0))
-         (end (or (position-if (lambda (c) (w-style? c #x20000)) controls :start (1+ k)) (length controls))))
+         (start (or (position-if (lambda (c) (w-style? c +w-ws-group+)) controls :end (1+ k) :from-end t) 0))
+         (end (or (position-if (lambda (c) (w-style? c +w-ws-group+)) controls :start (1+ k)) (length controls))))
     (remove-if-not (lambda (c) (eq (w-control/kind c) :radio)) (subseq controls start end))))
 
 (defun w-control-click (dialog control)
@@ -461,7 +481,7 @@ controls' procedures take and their notifications have narrow text."
       (let ((first (first (w-tab-stops dialog))))
         (w-dialog-call dialog #x110 (if first (w-control/handle first) 0) param)
         (unless (w-dialog/focus dialog) (setf (w-dialog/focus dialog) first)))
-      (when (or modal? (logtest style #x10000000)) (w-show window t))
+      (when (or modal? (logtest style +w-ws-visible+)) (w-show window t))
       dialog)))
 
 (defun w-template-window-class (item)
@@ -474,25 +494,25 @@ control DJOS draws), else NIL."
 (defun w-setup-control (control)
   "Set up the new CONTROL from its style: WS_VISIBLE, WS_DISABLED, ES_READONLY, a simple combo box's list; CONTROL."
   (let ((style (w-control/style control)))
-    (setf (w-control/visible control) (logtest style #x10000000)
-          (w-control/enabled control) (not (logtest style #x8000000)))
-    (when (and (eq (w-control/kind control) :edit) (logtest style #x800)) (setf (w-control/read-only control) t))
+    (setf (w-control/visible control) (logtest style +w-ws-visible+)
+          (w-control/enabled control) (not (logtest style +w-ws-disabled+)))
+    (when (and (eq (w-control/kind control) :edit) (logtest style +w-es-readonly+)) (setf (w-control/read-only control) t))
     (when (w-simple-combo? control) (setf (w-control/dropped control) t))
     control))
 
 (defun w-attach-buddy (control before)
   "An up-down CONTROL with UDS_AUTOBUDDY takes BEFORE, the control before it, as its buddy, and UDS_ALIGNRIGHT or
 UDS_ALIGNLEFT puts it inside the buddy's edge, the buddy narrower by its width."
-  (when (and (eq (w-control/kind control) :updown) (w-style? control #x10))
+  (when (and (eq (w-control/kind control) :updown) (w-style? control +w-uds-autobuddy+))
     (setf (w-control/buddy control) before)
-    (when (w-style? control #xC)
+    (when (w-style? control (logior +w-uds-alignright+ +w-uds-alignleft+))
       (let ((width (w-control/width control)))
         (setf (w-control/width before) (max 0 (- (w-control/width before) width))
               (w-control/height control) (w-control/height before)
-              (w-control/x control) (if (w-style? control 4)
+              (w-control/x control) (if (w-style? control +w-uds-alignright+)
                                         (+ (w-control/x before) (w-control/width before))
                                         (w-control/x before)))
-        (when (w-style? control 8) (incf (w-control/x before) width))))))
+        (when (w-style? control +w-uds-alignleft+) (incf (w-control/x before) width))))))
 
 (defun w-forget-dialog (dialog)
   "DIALOG's window is gone: forget it and its controls."
@@ -525,7 +545,7 @@ program's other windows get their paints and timers, not their input."
                             (let* ((window (lookup-w-window hwnd)) (control (w-control-of hwnd))
                                    (target (or control window))
                                    (mine? (and target (w-descendant? (w-target-window target) (w-dialog/window dialog)))))
-                              (cond ((and (= message #x113) (/= lparam 0)) (%w-call-back lparam hwnd message wparam (w-get-tick-count)))
+                              (cond ((and (= message +w-wm-timer+) (/= lparam 0)) (%w-call-back lparam hwnd message wparam (w-get-tick-count)))
                                     ;; the dialog, its controls, its child windows and theirs (D158)
                                     ((and mine? (or control (w-input-message? message)))
                                      (w-deliver dialog target message wparam lparam))
@@ -677,13 +697,13 @@ error output gets the caption and text too, for programs run without a screen to
     (w-dialog-box template
                   (lambda (dialog message wparam lparam)
                     (declare (ignore lparam))
-                    (when (= message #x110)                       ; WM_INITDIALOG: the focus on the default button
+                    (when (= message +w-wm-initdialog+)                       ; WM_INITDIALOG: the focus on the default button
                       (w-set-focus dialog (find :default-button (w-dialog/controls dialog) :key #'w-control/kind)))
-                    (when (= message #x111)                       ; WM_COMMAND: a button, or Escape's IDCANCEL
+                    (when (= message +w-wm-command+)                       ; WM_COMMAND: a button, or Escape's IDCANCEL
                       (let ((id (ldb (byte 16 0) wparam)))
                         (cond ((member id ids) (setf (w-dialog/ended dialog) t (w-dialog/result dialog) id))
                               ((and (= id 2) escape) (setf (w-dialog/ended dialog) t (w-dialog/result dialog) escape)))))
-                    (= message #x111))
+                    (= message +w-wm-command+))
                   0 owner))))
 
 (define-win32-both w-message-box-call ("user32.dll" (:callback "MessageBoxA") (:callback "MessageBoxW"))

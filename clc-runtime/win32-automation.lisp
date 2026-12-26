@@ -6,6 +6,11 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Flags of a VARIANT type
+(defconstant +w-vt-vector+ #x1000 "VT_VECTOR.")
+(defconstant +w-vt-array+ #x2000 "VT_ARRAY.")
+(defconstant +w-vt-byref+ #x4000 "VT_BYREF.")
+
 ;;; ---- references to interfaces
 
 (defun w-interface-add-ref (address)
@@ -312,7 +317,7 @@ the interface (counted), for VARIANTs the VARIANT's address (copied), else the d
   "VariantCopy's work: the VARIANT at SOURCE copied to TARGET (an array, a BSTR, a DECIMAL copied, an interface
 counted, a reference as it is): S_OK, or DISP_E_BADVARTYPE for a type DJOS does not keep."
   (let ((type (w-u16 source)))
-    (cond ((or (member type '(9 13)) (logtest type #x4000))
+    (cond ((or (member type '(9 13)) (logtest type +w-vt-byref+))
            (when (member type '(9 13)) (w-interface-add-ref (w-u64 (+ source 8))))
            (w-write target (w-read source 24))
            0)
@@ -329,12 +334,12 @@ counted, a reference as it is): S_OK, or DISP_E_BADVARTYPE for a type DJOS does 
 (define-win32 w-variant-clear ("oleaut32.dll" "VariantClear") (variant)
   "Free what the VARIANT at VARIANT holds (a reference's target is not its) and make it VT_EMPTY: S_OK."
   (cond ((zerop variant) 0)
-        ((logtest (w-u16 variant) #x4000) (w-write variant (zero-octets 24)) 0)
+        ((logtest (w-u16 variant) +w-vt-byref+) (w-write variant (zero-octets 24)) 0)
         ((member (w-u16 variant) '(9 13)) (w-interface-release (w-u64 (+ variant 8))) (w-write variant (zero-octets 24)) 0)
         (t (w-clear-propvariant variant))))
 
 (define-win32 w-variant-copy ("oleaut32.dll" "VariantCopy") (target source)
   "TARGET freed (VariantClear), then a copy of the VARIANT at SOURCE (W-VARIANT-COPY-INTO): S_OK."
   (unless (= target source)
-    (if (logtest (w-u16 target) #x4000) (w-write target (zero-octets 24)) (w-clear-propvariant target))
+    (if (logtest (w-u16 target) +w-vt-byref+) (w-write target (zero-octets 24)) (w-clear-propvariant target))
     (w-variant-copy-into target source)))

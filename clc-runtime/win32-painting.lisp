@@ -30,7 +30,7 @@ covers its children, which paint after it (D157), unless it clips them (D158): t
   (when (w-shown? window)
     (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
       (declare (ignore x2 y2))
-      (let* ((clips? (logtest (w-window/style window) #x2000000))
+      (let* ((clips? (logtest (w-window/style window) +w-ws-clipchildren+))
              (showing (w-moved-rect (w-clip-rect window) (- x1) (- y1)))
              (r (if rect (w-intersection rect showing) showing))
              (children (remove-if-not #'w-window/visible (w-children window))))
@@ -52,7 +52,7 @@ covers its children, which paint after it (D157), unless it clips them (D158): t
     (when (> (length region) 32)
       (setf (w-window/region window) (list (w-bounds region)))
       ;; its painting covers more of its children than it did
-      (unless (logtest (w-window/style window) #x2000000)
+      (unless (logtest (w-window/style window) +w-ws-clipchildren+)
         (let ((client (w-client-rect window)))
           (dolist (child (w-children window))
             (when (w-window/visible child)
@@ -84,7 +84,7 @@ covers its children, which paint after it (D157), unless it clips them (D158): t
   "The screen rectangles RECTS now show the child WINDOW.  Windows has the parent paint them too, or, where it clips its
 children, sends it a WM_PAINT with nothing to paint."
   (let ((parent (w-window/parent window)))
-    (if (logtest (w-window/style parent) #x2000000)
+    (if (logtest (w-window/style parent) +w-ws-clipchildren+)
         (w-add-region parent '() nil)
         (dolist (rect rects) (w-invalidate-screen parent rect t)))))
 

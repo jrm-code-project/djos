@@ -12,14 +12,14 @@ there; its status, the octets' count and an action that stores them, and a datag
   (lambda ()
     (w-settle socket)
     (let ((size (fold-left (lambda (sum part) (+ sum (cdr part))) 0 parts)))
-      (cond ((eq (w-socket/state socket) :closed) #xC0000120)
-            ((and (w-socket/stream? socket) (not (eq (w-socket/state socket) :connected))) #xC0000140)
+      (cond ((eq (w-socket/state socket) :closed) +w-status-cancelled+)
+            ((and (w-socket/stream? socket) (not (eq (w-socket/state socket) :connected))) +w-status-invalid-connection+)
             ((not (w-readable? socket)) nil)
             ((w-socket/stream? socket)
              (let ((octets (if (and (= size 0) (not (w-end? socket))) '#() (w-take-stream socket (max size 0)))))
                (w-notify :sockets)
                (cond ((integerp octets) (w-wsa-status octets))
-                     ((and (eq (w-socket/family socket) :pipe) (= (length octets) 0) (> size 0)) #xC000014B) ; its other end closed
+                     ((and (eq (w-socket/family socket) :pipe) (= (length octets) 0) (> size 0)) +w-status-pipe-broken+) ; its other end closed
                      (t (when (and (logtest flags 2) (> (length octets) 0))
                           (setf (w-socket/ahead socket) (concatenate '(vector (unsigned-byte 8)) octets (or (w-socket/ahead socket) '#()))))
                         (values 0 (length octets) (lambda () (w-scatter parts octets)))))))
@@ -27,7 +27,7 @@ there; its status, the octets' count and an action that stores them, and a datag
                  (cond ((null octets) nil)
                        (t (when (logtest flags 2)
                             (call-with-sockets (lambda () (push (list octets address port) (w-socket/queue socket)))))
-                          (values (if (> (length octets) size) #x80000005 0) (min size (length octets))
+                          (values (if (> (length octets) size) +w-status-buffer-overflow+ 0) (min size (length octets))
                                   (lambda ()
                                     (w-scatter parts octets)
                                     (when (and address (/= from-address 0) (/= from-length 0))
@@ -39,16 +39,16 @@ there; its status, the octets' count and an action that stores them, and a datag
   (let ((sent 0))
     (lambda ()
       (w-settle socket)
-      (cond ((eq (w-socket/state socket) :closed) #xC0000120)
+      (cond ((eq (w-socket/state socket) :closed) +w-status-cancelled+)
             ((not (w-socket/stream? socket))
              (let ((n (if (or address (w-socket/peer socket))
                           (w-send-datagram socket octets (or address (w-socket/peer socket)) (if address port (w-socket/peer-port socket)))
                           (w-fail 10057 +w-socket-error+))))
                (if (eql n +w-socket-error+) (w-wsa-status (w-thread-error 10065)) (values 0 n))))
-            ((not (eq (w-socket/state socket) :connected)) #xC0000140)
+            ((not (eq (w-socket/state socket) :connected)) +w-status-invalid-connection+)
             (t (let ((n (if (= sent (length octets)) 0 (w-send-some socket octets sent))))
                  (when (and n (> n 0)) (incf sent n) (w-notify :sockets))
-                 (cond ((null n) (if (w-socket/finished? socket) #xC000020C #xC000020D))
+                 (cond ((null n) (if (w-socket/finished? socket) +w-status-graceful-disconnect+ +w-status-connection-reset+))
                        ((= sent (length octets)) (values 0 sent))
                        (t nil))))))))
 
@@ -63,7 +63,7 @@ waited for when the socket blocks: (values status bytes)."
     (cond ((null socket) (values +w-status-invalid-handle+ 0))
           ((or (/= overlapped 0) (/= routine 0))
            (let ((status (w-begin socket direction overlapped (funcall try-maker socket) :routine routine)))
-             (values status (if (or (= overlapped 0) (= status #x103)) 0 (w-u64 (+ overlapped 8))))))
+             (values status (if (or (= overlapped 0) (= status +w-status-pending+)) 0 (w-u64 (+ overlapped 8))))))
           (t (let* ((try (funcall try-maker socket)) (result nil)
                     (how (multiple-value-bind (status bytes action) (funcall try)
                            (if status
@@ -80,8 +80,8 @@ waited for when the socket blocks: (values status bytes)."
                           (values status (or bytes 0))))
                  (:would-block (setf (w-socket/told socket) (logandc2 (w-socket/told socket) (if (eq direction :in) 1 2)))
                                (values (w-wsa-status 10035) 0))
-                 (:timeout (values #xC00000B5 0))
-                 (t (values #xC0000120 0))))))))
+                 (:timeout (values +w-status-io-timeout+ 0))
+                 (t (values +w-status-cancelled+ 0))))))))
 
 (define-win32 w-wsa-send ("ws2_32.dll" "WSASend") (handle buffers (count :uint) result nil overlapped routine)
   "Send several buffers, overlapped or not."
@@ -98,13 +98,13 @@ waited for when the socket blocks: (values status bytes)."
   "Receive into several buffers, overlapped or not."
   (let ((parts (w-buffers buffers count)) (how (if (= flags 0) 0 (w-u32 flags))))
     (multiple-value-bind (status bytes) (w-socket-operation handle overlapped routine :in (lambda (socket) (w-receive-try socket parts how 0 0)))
-      (when (and (/= flags 0) (/= status #x103)) (w-put-u32 flags 0))
+      (when (and (/= flags 0) (/= status +w-status-pending+)) (w-put-u32 flags 0))
       (w-wsa-result status bytes result))))
 (define-win32 w-wsa-recv-from ("ws2_32.dll" "WSARecvFrom") (handle buffers (count :uint) result flags from length overlapped routine)
   "Receive a datagram into several buffers, and from whom, overlapped or not."
   (let ((parts (w-buffers buffers count)) (how (if (= flags 0) 0 (w-u32 flags))))
     (multiple-value-bind (status bytes) (w-socket-operation handle overlapped routine :in (lambda (socket) (w-receive-try socket parts how from length)))
-      (when (and (/= flags 0) (/= status #x103)) (w-put-u32 flags 0))
+      (when (and (/= flags 0) (/= status +w-status-pending+)) (w-put-u32 flags 0))
       (w-wsa-result status bytes result))))
 
 (defun w-message (address)
@@ -118,8 +118,8 @@ waited for when the socket blocks: (values status bytes)."
       (declare (ignorable name-size))
       (multiple-value-bind (status bytes)
           (w-socket-operation handle overlapped routine :in (lambda (socket) (w-receive-try socket parts (w-u32 flags) name length)))
-        (unless (= status #x103) (w-put-u32 flags (if (= status #x80000005) #x100 0)))
-        (w-wsa-result (if (= status #x80000005) 0 status) bytes result)))))
+        (unless (= status +w-status-pending+) (w-put-u32 flags (if (= status +w-status-buffer-overflow+) #x100 0)))
+        (w-wsa-result (if (= status +w-status-buffer-overflow+) 0 status) bytes result)))))
 (defun w-send-msg (handle message result overlapped routine)
   "WSASendMsg: a datagram to the message's name, or the peer."
   (multiple-value-bind (name name-size parts) (w-message message)
@@ -138,8 +138,8 @@ waited for when the socket blocks: (values status bytes)."
 first octets, which go to BUFFER, and puts the two addresses after them."
   (let ((connection nil))
     (lambda ()
-      (cond ((eq (w-socket/state listener) :closed) #xC0000120)
-            ((eq (w-socket/state accept) :closed) #xC0000120)
+      (cond ((eq (w-socket/state listener) :closed) +w-status-cancelled+)
+            ((eq (w-socket/state accept) :closed) +w-status-cancelled+)
             ((and (null connection) (null (setq connection (w-next-connection listener)))) nil)
             (t (when (eq (w-socket/state accept) :new) (w-adopt accept connection))
                (let ((octets (cond ((= size 0) '#())
@@ -199,7 +199,7 @@ first octets, which go to BUFFER, and puts the two addresses after them."
         (:connected (if (= (length octets) 0)
                         0
                         (funcall (or send (setq send (w-send-try socket octets))))))
-        (:closed #xC0000120)
+        (:closed +w-status-cancelled+)
         (t (w-wsa-status (if (= (w-socket/failure socket) 0) 10061 (w-socket/failure socket))))))))
 
 (define-win32 w-connect-ex ("mswsock.dll" "DjosConnectEx") (handle address nil buffer (size :uint) result overlapped)

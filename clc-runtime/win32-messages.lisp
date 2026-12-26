@@ -55,7 +55,7 @@ key's scan code, plus 256 for an extended one."
                          (list (w-window/handle window) message buttons
                                (logior (ldb (byte 16 0) (- x x1)) (ash (ldb (byte 16 0) (- y y1)) 16)))))
                     ;; a left click on the close box
-                    ((and (= message #x202) (w-has-caption? (w-window/style window)) (null (w-window/parent window))
+                    ((and (= message +w-wm-lbuttonup+) (w-has-caption? (w-window/style window)) (null (w-window/parent window))
                           (let ((cx (- x2 18)) (top (+ (w-window/y window) +w-border+)))
                             (and (<= cx x (+ cx 15)) (<= (+ top 2) y (+ top 15)))))
                      (list (w-window/handle window) #x112 #xF060 0))
@@ -97,13 +97,13 @@ region, which W-INVALIDATE makes anew, and a timer's the time it was due.  Call 
   (let ((now (get-internal-real-time)))
     (append (mapcar (lambda (request) (cons #x40 request)) (w-gui/requests gui))                 ; QS_SENDMESSAGE
             (mapcar (lambda (event)                                      ; QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON
-                      (cons (cond ((not (eq (first event) :mouse)) 1) ((= (fourth event) #x200) 2) (t 4)) event))
+                      (cons (cond ((not (eq (first event) :mouse)) 1) ((= (fourth event) +w-wm-mousemove+) 2) (t 4)) event))
                     (w-gui/input gui))
             ;; QS_POSTMESSAGE and QS_ALLPOSTMESSAGE; input PeekMessage left here is still input too
             (mapcar (lambda (m)
                       (let ((message (second m)))
-                        (cons (logior #x108 (cond ((<= #x100 message #x109) 1) ((= message #x200) 2)
-                                                  ((<= #x201 message #x20E) 4) ((= message #x113) #x10) (t 0)))
+                        (cons (logior #x108 (cond ((<= #x100 message #x109) 1) ((= message +w-wm-mousemove+) 2)
+                                                  ((<= #x201 message #x20E) 4) ((= message +w-wm-timer+) #x10) (t 0)))
                               m)))
                     (w-gui/posted gui))
             (and (w-gui/quit gui) (list (cons #x108 :quit)))
@@ -221,7 +221,7 @@ down that types a character, its WM_CHAR, or with Alt WM_SYSCHAR, is the next me
   (let ((typed (and (member message '(#x100 #x104)) (assoc vk (w-gui/typed gui)))))
     (when typed
       (call-with-mutex (w-gui/lock gui)
-        (lambda () (push (list :char (cdr typed) handle (= message #x104)) (w-gui/input gui)))))))
+        (lambda () (push (list :char (cdr typed) handle (= message +w-wm-syskeydown+)) (w-gui/input gui)))))))
 
 (defun w-translate-message ()
   "TranslateMessage (msg): the character of a key that went down (W-TRANSLATE-KEY); 1 for a key's message, else 0."
@@ -236,7 +236,7 @@ down that types a character, its WM_CHAR, or with Alt WM_SYSCHAR, is the next me
 WM_PAINT."
   (let* ((b (w-read (%w-arg 0) 32))
          (hwnd (u64 b 0)) (message (little-endian-u32 b 8)) (wparam (u64 b 16)) (lparam (u64 b 24)))
-    (if (and (= message #x113) (/= lparam 0))
+    (if (and (= message +w-wm-timer+) (/= lparam 0))
         (%w-call-back lparam hwnd message wparam (w-get-tick-count))
         (let ((window (lookup-w-window hwnd)))
           (cond ((null window) 0)

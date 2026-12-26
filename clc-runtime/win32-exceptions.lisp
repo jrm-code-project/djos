@@ -290,7 +290,7 @@ on where one of them says, or ends with the exception's code."
                 (-1 (resume))
                 (1 (w-close-all) (w-exit-with code) (throw '%w-stop nil))))))
       ;; the stack is damaged or full: nothing on it can be asked
-      (w-fault () (setq code (if (= code +w-status-access-violation+) #xC00000FD code))))
+      (w-fault () (setq code (if (= code +w-status-access-violation+) +w-status-stack-overflow+ code))))
     (w-stop-program code (format nil "exception ~8,'0X at ~X~@[~A~] was not handled" code (u64 context +w-context-rip+)
                                  (and (= (little-endian-u32 record 0) +w-status-access-violation+) (>= (little-endian-u32 record 24) 2)
                                       (format nil " (~[reading~;writing~:;running~] ~X)" (u64 record 32) (u64 record 40)))))))
@@ -360,7 +360,7 @@ the jump buffer."
               (0 #xC0000094) (1 #x80000004) (3 #x80000003) (4 #xC0000095) (5 #xC000008C) (6 #xC000001D) (17 #x80000002)
               (13 (case called (3 #x80000003) (#x2C #xC0000420) (t (values +w-status-access-violation+ '(0 #xFFFFFFFFFFFFFFFF)))))
               (14 (if (<= (- low 65536) address (1- low))
-                      #xC00000FD
+                      +w-status-stack-overflow+
                       (values +w-status-access-violation+ (list (cond ((logbitp 4 code) 8) ((logbitp 1 code) 1) (t 0)) address))))
               (16 (w-math-status (u16 context #x102) (logand (u16 context #x100) 63)))
               (19 (let ((mxcsr (little-endian-u32 context #x34))) (w-math-status mxcsr (ldb (byte 6 7) mxcsr))))

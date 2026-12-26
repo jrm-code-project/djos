@@ -9,6 +9,9 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Pen styles
+(defconstant +w-ps-geometric+ #x10000 "PS_GEOMETRIC.")
+
 (defun w-counted-text (address count wide?)
   "The text at ADDRESS: COUNT characters, or up to the NUL when COUNT is -1; UTF-16 when WIDE?, else narrow, COUNT its bytes (W-NARROW-TEXT)."
   (cond ((= address 0) "")
@@ -108,17 +111,17 @@ PS_INSIDEFRAME."
 (defun w-pen-stroke (pen)
   "How the W-PEN PEN draws, a W-STROKE, or NIL for PS_NULL."
   (let* ((style (w-pen/style pen)) (kind (logand style 15)) (width (max 1 (w-pen/width pen)))
-         (geometric? (or (logtest style #x10000) (> width 1)))
-         (scale (if (logtest style #x10000) width 1)))
+         (geometric? (or (logtest style +w-ps-geometric+) (> width 1)))
+         (scale (if (logtest style +w-ps-geometric+) width 1)))
     (unless (= kind 5)
       (make-w-stroke (w-colorref-pixel (w-pen/color pen)) (if geometric? width 1)
                      ;; CreatePen's wide pens are solid; ExtCreatePen's geometric ones dash, the dashes as long as wide
-                     (and (or (= width 1) (logtest style #x10000))
+                     (and (or (= width 1) (logtest style +w-ps-geometric+))
                           (case kind
-                            (1 (if (logtest style #x10000) (list (* 3 scale) scale) '(18 6)))
-                            (2 (if (logtest style #x10000) (list scale scale) '(3 3)))
-                            (3 (if (logtest style #x10000) (list (* 3 scale) scale scale scale) '(9 6 3 6)))
-                            (4 (if (logtest style #x10000) (list (* 3 scale) scale scale scale scale scale) '(9 3 3 3 3 3)))
+                            (1 (if (logtest style +w-ps-geometric+) (list (* 3 scale) scale) '(18 6)))
+                            (2 (if (logtest style +w-ps-geometric+) (list scale scale) '(3 3)))
+                            (3 (if (logtest style +w-ps-geometric+) (list (* 3 scale) scale scale scale) '(9 6 3 6)))
+                            (4 (if (logtest style +w-ps-geometric+) (list (* 3 scale) scale scale scale scale scale) '(9 3 3 3 3 3)))
                             (7 (w-pen/dashes pen))
                             (8 '(1 1))
                             (t nil)))
@@ -189,7 +192,7 @@ color (BS_NULL: the null pen); PS_USERSTYLE's COUNT lengths on and off at DASHES
   (let ((b (w-read logbrush 8)))
     (if (= (little-endian-u32 b 0) 1)
         (+ +w-stock-base+ (* 4 8))
-        (w-new-handle (make-w-pen style (if (logtest style #x10000) (max 1 width) 1) (ldb (byte 24 0) (little-endian-u32 b 4))
+        (w-new-handle (make-w-pen style (if (logtest style +w-ps-geometric+) (max 1 width) 1) (ldb (byte 24 0) (little-endian-u32 b 4))
                                   (and (= (logand style 15) 7) (plusp count)
                                        (let ((d (w-read dashes (* 4 count))))
                                          (map-range 0 count

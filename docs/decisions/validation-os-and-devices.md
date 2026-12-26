@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Win32's numbers have Windows' names (2026-12-26): 85 constants, `+w-lvs-ownerdata+`, `+w-stg-e-access-denied+`,
+  `+w-status-cancelled+`, `+w-wm-timer+` and so on, for the styles of windows and controls, the results of structured
+  storage, asynchronous I/O and certificates, VARIANT type flags and the commonest messages, used 241 times in 29 files.  Each
+  family is defined in the first file that needs it.  With the constants replaced by their values the 1,620 forms of those
+  files are what they were, and the runtime's 183 units compile to the same bytes with names and with numbers.  CASE keys,
+  tables of codes and most numbers used once keep their digits.  28 tests, nearly all of Win32 programs, and CLC-SMOKE
+  pass.
 - Duplicates, pointless wrappers and dead code are gone (2026-12-26), 280 lines net.  In the runtime: the parameters of `~F`,
   `~E` and `~G` are read in one place (`format-float`), a changed FAT entry is written by `vol-patch-dirent` alone,
   KeSetTimer and KeSetTimerEx share `nt-arm-timer`, calls into ring 3 with any number of arguments go through

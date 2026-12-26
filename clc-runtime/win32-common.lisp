@@ -23,6 +23,25 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Styles of the common controls
+(defconstant +w-lvs-singlesel+ 4 "LVS_SINGLESEL.")
+(defconstant +w-lvs-showselalways+ 8 "LVS_SHOWSELALWAYS.")
+(defconstant +w-lvs-sortascending+ #x10 "LVS_SORTASCENDING.")
+(defconstant +w-lvs-sortdescending+ #x20 "LVS_SORTDESCENDING.")
+(defconstant +w-lvs-editlabels+ #x200 "LVS_EDITLABELS.")
+(defconstant +w-lvs-ownerdrawfixed+ #x400 "LVS_OWNERDRAWFIXED.")
+(defconstant +w-lvs-alignleft+ #x800 "LVS_ALIGNLEFT.")
+(defconstant +w-lvs-ownerdata+ #x1000 "LVS_OWNERDATA: a virtual list, whose texts its parent keeps.")
+(defconstant +w-lvs-nocolumnheader+ #x4000 "LVS_NOCOLUMNHEADER.")
+(defconstant +w-tvs-hasbuttons+ 1 "TVS_HASBUTTONS.")
+(defconstant +w-tvs-haslines+ 2 "TVS_HASLINES.")
+(defconstant +w-tvs-linesatroot+ 4 "TVS_LINESATROOT.")
+(defconstant +w-tvs-editlabels+ 8 "TVS_EDITLABELS.")
+(defconstant +w-tvs-showselalways+ #x20 "TVS_SHOWSELALWAYS.")
+(defconstant +w-tvs-checkboxes+ #x100 "TVS_CHECKBOXES.")
+(defconstant +w-tcs-ownerdrawfixed+ #x2000 "TCS_OWNERDRAWFIXED.")
+(defconstant +w-tts-balloon+ #x40 "TTS_BALLOON.")
+
 ;;; ---- common to all four
 
 (defun w-common? (control)
@@ -229,7 +248,7 @@ address too, reads what the answer left there before the block goes.  The answer
   "The ink and paper of CONTROL's selected items: white on navy while it has the focus, black on light gray with
 LVS_SHOWSELALWAYS or TVS_SHOWSELALWAYS, else NIL (not shown)."
   (cond (focus? (cons (w-color 255 255 255) (w-color 0 0 128)))
-        ((w-style? control (if (eq (w-control/kind control) :listview) 8 #x20))
+        ((w-style? control (if (eq (w-control/kind control) :listview) +w-lvs-showselalways+ +w-tvs-showselalways+))
          (cons (w-color 0 0 0) (w-color 192 192 192)))
         (t nil)))
 
@@ -327,7 +346,7 @@ of a tree view's selected item (NIL: none), a tab control's selected tab, a tool
 (NM_CUSTOMDRAW, texts and images asked for, owner drawing) and tab controls their owners draw."
   (case (w-control/kind control)
     ((:listview :treeview) t)
-    (:tab (w-style? control #x2000))
+    (:tab (w-style? control +w-tcs-ownerdrawfixed+))
     (t nil)))
 
 (defun w-each-piece (thunk)
@@ -552,13 +571,13 @@ selected?) each, and its check; a tab control's (selection texts)."
                                                      (lambda (j) (w-lvitem-text item j))))
                                              (logtest (w-lvitem/state item) 2) (logtest (w-lvitem/state item) 1))
                                        (and (w-listview-checkboxes? control) (list (= (ldb (byte 4 12) (w-lvitem/state item)) 2))))))
-                           (if (w-style? control #x1000)
+                           (if (w-style? control +w-lvs-ownerdata+)
                                (sort (copy-list (w-listview-indices control)) #'<)
                                (map-range 0 (w-listview-count control) #'identity))))
         (:treeview (mapcar (lambda (item)
                              (append (list (w-tvitem-depth item) (w-tvitem-label item) (w-tvitem-expanded? item)
                                            (eq item (w-tree/selection (w-tree-of control))))
-                                     (and (w-style? control #x100) (list (= (ldb (byte 4 12) (w-tvitem/state item)) 2)))))
+                                     (and (w-style? control +w-tvs-checkboxes+) (list (= (ldb (byte 4 12) (w-tvitem/state item)) 2)))))
                            (w-tree-visible control)))
         (:tab (list (w-tabs/selection (w-tabs-of control)) (map 'list #'car (w-tabs/items (w-tabs-of control)))))
         (t nil)))))

@@ -47,7 +47,7 @@
 
 (defun w-tree-level (control item)
   "The indentation of ITEM in CONTROL, in steps of 16 pixels: its depth, one more with TVS_LINESATROOT."
-  (+ (w-tvitem-depth item) (if (w-style? control 4) 1 0)))
+  (+ (w-tvitem-depth item) (if (w-style? control +w-tvs-linesatroot+) 1 0)))
 
 (defun w-paint-tree (control canvas x y width height ink field focus?)
   "Draw the tree view CONTROL: its rows in sight with their lines (TVS_HASLINES), buttons, state images and images."
@@ -135,7 +135,7 @@ changed."
       (let ((level (w-tree-level control item)))
         (multiple-value-bind (state-x image-x text-x) (w-tree-parts control item)
           (values item
-                  (and (w-style? control 1) (w-tvitem-button? item) (plusp level)
+                  (and (w-style? control +w-tvs-hasbuttons+) (w-tvitem-button? item) (plusp level)
                        (<= (+ 2 (* 16 (1- level))) px) (< px (+ 2 (* 16 level))))
                   (cond ((and state-x (<= state-x px) (< px (+ state-x 16))) :state)
                         ((and image-x (<= image-x px) (< px (- text-x 2))) :image)
@@ -151,10 +151,10 @@ of a TVS_EDITLABELS tree view edits it half a second later, unless a double clic
     (setf (w-tree/press (w-tree-of control)) (and item (not button?) (list item px py)))   ; a drag may begin (D161)
     (when (zerop (w-control-notify control -2 24))                              ; NM_CLICK
       (cond (button? (w-tree-expand control item (not (w-tvitem-expanded? item)) t))
-            ((and item (eq part :state) (w-style? control #x100)) (w-tree-toggle-check control item))
+            ((and item (eq part :state) (w-style? control +w-tvs-checkboxes+)) (w-tree-toggle-check control item))
             (item (let ((again? (eq item (w-tree/selection (w-tree-of control)))))
                     (w-tree-select control item 1)
-                    (when (and again? (eq part :label) (w-style? control 8))              ; TVS_EDITLABELS
+                    (when (and again? (eq part :label) (w-style? control +w-tvs-editlabels+))
                       (setf (w-tree/pending (w-tree-of control)) item)
                       (w-control-set-timer control 7 500))))))))
 
@@ -183,8 +183,8 @@ NM_RETURN."
                            ((w-tvitem/parent item) (w-tree-select control (w-tvitem/parent item) 2))))
                  (107 (w-tree-expand control item t t))
                  (109 (w-tree-expand control item nil t))
-                 (32 (when (w-style? control #x100) (w-tree-toggle-check control item)))
-                 (113 (when (w-style? control 8) (w-label-edit-begin control item)))
+                 (32 (when (w-style? control +w-tvs-checkboxes+) (w-tree-toggle-check control item)))
+                 (113 (when (w-style? control +w-tvs-editlabels+) (w-label-edit-begin control item)))
                  (13 (w-control-notify control -4 24))))))))                    ; NM_RETURN
 
 (defun w-tree-insert (control address wide?)
@@ -215,7 +215,7 @@ images given; a TVS_CHECKBOXES tree view's item starts unchecked (D160)."
                (new (append (subseq siblings 0 k) (list item) (nthcdr k siblings))))
           (when (logtest mask 2) (setf (w-tvitem/image item) (w-s32 (little-endian-u32 b 52))))
           (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (w-s32 (little-endian-u32 b 56))))
-          (when (and (w-style? control #x100) (zerop (ldb (byte 4 12) (w-tvitem/state item))))
+          (when (and (w-style? control +w-tvs-checkboxes+) (zerop (ldb (byte 4 12) (w-tvitem/state item))))
             (setf (w-tvitem/state item) (logior (w-tvitem/state item) #x1000)))
           (if parent (setf (w-tvitem/children parent) new) (setf (w-tree/roots tree) new))
           (setf (gethash handle (w-tree/items tree)) item)
@@ -368,7 +368,7 @@ selection), lParam, cChildren, images."
 and the text's x."
   (let* ((lists (w-tree/images (w-tree-of control)))
          (x (+ 2 (* 16 (w-tree-level control item))))
-         (state-x (when (or (/= (aref lists 2) 0) (w-style? control #x100)) (prog1 x (incf x 16))))
+         (state-x (when (or (/= (aref lists 2) 0) (w-style? control +w-tvs-checkboxes+)) (prog1 x (incf x 16))))
          (image-x (when (/= (aref lists 0) 0) (prog1 x (incf x (+ 2 (w-image-list-width (aref lists 0))))))))
     (values state-x image-x (+ x 2))))
 

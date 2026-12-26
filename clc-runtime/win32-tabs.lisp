@@ -29,7 +29,7 @@ by it (D160)."
   "Draw the tab control CONTROL: the page below, then the tabs, the selected one raised over the page's edge, with
 their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_DRAWITEM, D160)."
   (let* ((tabs (w-tabs-of control)) (selection (w-tabs/selection tabs)) (rects (w-tab-rects control))
-         (owner? (and *w-painting* (w-style? control #x2000))))
+         (owner? (and *w-painting* (w-style? control +w-tcs-ownerdrawfixed+))))
     (w-each-piece
      (lambda ()
        (fill-rectangle canvas x y width height face)

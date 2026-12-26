@@ -23,6 +23,25 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; Window styles and messages
+(defconstant +w-ws-clipchildren+ #x2000000 "WS_CLIPCHILDREN.")
+(defconstant +w-ws-clipsiblings+ #x4000000 "WS_CLIPSIBLINGS.")
+(defconstant +w-ws-child+ #x40000000 "WS_CHILD.")
+(defconstant +w-ws-visible+ #x10000000 "WS_VISIBLE.")
+(defconstant +w-ws-disabled+ #x8000000 "WS_DISABLED.")
+(defconstant +w-ws-tabstop+ #x10000 "WS_TABSTOP.")
+(defconstant +w-ws-group+ #x20000 "WS_GROUP.")
+(defconstant +w-wm-initdialog+ #x110 "WM_INITDIALOG.")
+(defconstant +w-wm-command+ #x111 "WM_COMMAND.")
+(defconstant +w-wm-timer+ #x113 "WM_TIMER.")
+(defconstant +w-wm-hscroll+ #x114 "WM_HSCROLL.")
+(defconstant +w-wm-vscroll+ #x115 "WM_VSCROLL.")
+(defconstant +w-wm-syskeydown+ #x104 "WM_SYSKEYDOWN.")
+(defconstant +w-wm-mousemove+ #x200 "WM_MOUSEMOVE.")
+(defconstant +w-wm-lbuttondown+ #x201 "WM_LBUTTONDOWN.")
+(defconstant +w-wm-lbuttonup+ #x202 "WM_LBUTTONUP.")
+(defconstant +w-wm-lbuttondblclk+ #x203 "WM_LBUTTONDBLCLK.")
+
 ;;; ---- state
 
 (defstruct (w-input (:conc-name w-input/) (:predicate w-input?) (:constructor make-w-input ()) (:copier nil))

@@ -135,7 +135,7 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
                  (w-draw-label canvas (+ x 8) y (+ x width) text mnemonic ink face))))
             (:static
              (multiple-value-bind (text mnemonic)
-                 (if (w-style? control #x80) (w-plain-text (w-control/text control)) (w-label-text (w-control/text control)))
+                 (if (w-style? control +w-ss-noprefix+) (w-plain-text (w-control/text control)) (w-label-text (w-control/text control)))
                (fill-rectangle canvas x y width height face)
                (let ((lines (w-wrap-lines text (max 1 (floor width 8)))) (align (logand (w-control/style control) 3)))
                  (let next ((lines lines) (ty y) (mnemonic mnemonic))
@@ -148,7 +148,7 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
              (w-draw-bevel canvas x y width height nil)
              (let* ((background (cond (colors field) ((w-control/read-only control) gray) (t white)))
                     (text (w-control/text control))
-                    (shown (if (w-style? control #x20) (make-string (length text) :initial-element #\*) (w-plain-text text)))
+                    (shown (if (w-style? control +w-es-password+) (make-string (length text) :initial-element #\*) (w-plain-text text)))
                     (columns (w-edit-columns control)))
                (if (w-multiline? control)
                    (let* ((rows (max 1 (floor (- height 4) 16)))
@@ -201,7 +201,7 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
              (multiple-value-bind (start length) (w-track-span control)
                (let* ((low (w-control/low control)) (span (- (w-control/high control) low))
                       (at (+ start (if (zerop span) 0 (round (* length (- (w-control/position control) low)) span)))))
-                 (if (w-style? control 2)
+                 (if (w-style? control +w-tbs-vert+)
                      (progn (w-draw-bevel canvas (+ x (floor width 2) -2) (+ y start) 4 length nil)
                             (fill-rectangle canvas (+ x 2) (+ y at -5) (- width 4) 10 gray)
                             (w-draw-bevel canvas (+ x 2) (+ y at -5) (- width 4) 10 t))
@@ -210,7 +210,7 @@ drawn on the paint path only; elsewhere it is to be drawn at its window's next W
                             (w-draw-bevel canvas (+ x at -5) (+ y 2) 10 (- height 4) t)))))
              (when focus? (fill-rectangle canvas x (+ y height -1) width 1 black)))
             (:updown
-             (if (w-style? control #x40)       ; UDS_HORZ
+             (if (w-style? control +w-uds-horz+)
                  (let ((half (floor width 2)))
                    (fill-rectangle canvas x y width height gray)
                    (w-draw-bevel canvas x y half height t)

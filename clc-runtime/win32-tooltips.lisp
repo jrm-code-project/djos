@@ -43,7 +43,7 @@ client area; NIL when that window is gone."
 (defun w-tooltips-see (window message x y)
   "Mouse MESSAGE at X, Y of WINDOW's client area, under the GUI's lock (W-MESSAGE-FOR-INPUT): the tooltip controls of
 WINDOW and of the windows it is inside get it as a message posted to them, the point on the screen."
-  (when (or (= message #x200) (member message '(#x201 #x204 #x207)))
+  (when (or (= message +w-wm-mousemove+) (member message '(#x201 #x204 #x207)))
     (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
       (declare (ignore x2 y2))
       (let ((point (logior (ldb (byte 16 0) (+ x1 x)) (ash (ldb (byte 16 0) (+ y1 y)) 16)))
@@ -90,7 +90,7 @@ TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after th
         (when target (w-control-notify control -521 24 nil target (w-tool/id tool)))     ; TTN_SHOW
         (let* ((canvas (w-screen)) (lines (w-tip-lines text (w-tips/max-width tips)))
                (title (w-tips/title tips)) (title? (plusp (length title))) (icon? (and title? (/= (w-tips/icon tips) 0)))
-               (balloon? (w-style? control #x40))
+               (balloon? (w-style? control +w-tts-balloon+))
                (pad (if balloon? 8 4))
                (width (+ (* 2 pad) (max (* 8 (fold-left #'max 0 (mapcar #'length lines)))
                                         (if title? (+ (* 8 (length title)) 1 (if icon? 20 0)) 0))))
@@ -130,11 +130,11 @@ TTM_SETMAXTIPWIDTH's width, D160), a balloon under TTS_BALLOON; it goes after th
 (the reshow delay from another tool's tip) before the tool's tip shows (D160); it goes when the mouse leaves the
 tool or a button goes down.  A tracking tip stays."
   (let* ((tips (w-tips-of control)) (shown (w-tips/shown tips))
-         (tool (and (= message #x200) (w-tool-at control x y))))
+         (tool (and (= message +w-wm-mousemove+) (w-tool-at control x y))))
     (cond ((and shown (logtest (w-tool/flags shown) #x20)) nil)
           ;; over a tip with links (D161): a click on one is TTN_LINKCLICK to the tool's window
           ((and shown (logtest (w-tool/flags shown) #x1000) (w-inside? (w-tips/rect tips) x y))
-           (when (and (= message #x201) (w-tip-link-at control x y))
+           (when (and (= message +w-wm-lbuttondown+) (w-tip-link-at control x y))
              (let ((target (w-target-of (w-tool/window shown))))
                (when target (w-control-notify control -523 24 nil target (w-tool/id shown))))  ; TTN_LINKCLICK
              (w-tip-hide control t)))
@@ -285,7 +285,7 @@ them."
         (if (and dc (logtest notify #x20))                                            ; CDRF_NOTIFYITEMDRAW
             (w-custom-draw control #x10001 dc rect k item-state (w-lvitem/param item) colors)
             (values 0 (car colors) (cdr colors)))
-      (cond ((and dc (eq kind :report) (w-style? control #x400))                      ; LVS_OWNERDRAWFIXED
+      (cond ((and dc (eq kind :report) (w-style? control +w-lvs-ownerdrawfixed+))
              (w-draw-item control 102 k item-state (list 0 (second rect) (w-control/width control) (fourth rect))
                           (w-lvitem/param item)))
             ((logtest answer 4) nil)
@@ -358,9 +358,9 @@ button, state image, image and text; NM_CUSTOMDRAW's item stages when NOTIFY ask
                    (list-handle (aref (w-tree/images tree) 0)))
               (w-each-piece
                (lambda ()
-                 (when (and (w-style? control 2) (plusp level))                    ; TVS_HASLINES
+                 (when (and (w-style? control +w-tvs-haslines+) (plusp level))
                    (w-tree-lines canvas x ry control item level gray))
-                 (when (and (w-style? control 1) (w-tvitem-button? item) (plusp level))      ; TVS_HASBUTTONS
+                 (when (and (w-style? control +w-tvs-hasbuttons+) (w-tvitem-button? item) (plusp level))
                    (let ((bx (+ x 2 (* 16 (1- level)) 3)) (by (+ ry 3)))
                      (fill-rectangle canvas bx by 9 9 white)
                      (w-draw-box canvas bx by 9 9 gray)
@@ -426,7 +426,7 @@ NIL for none."
 point it is for), its title in bold with its icon, its lines."
   (let* ((tips (w-tips-of control)) (canvas (w-screen))
          (paper (w-color 255 255 225)) (black (w-color 0 0 0))
-         (balloon? (w-style? control #x40)) (title (w-tips/title tips)) (pad (if balloon? 8 4)))
+         (balloon? (w-style? control +w-tts-balloon+)) (title (w-tips/title tips)) (pad (if balloon? 8 4)))
     (destructuring-bind (left top right bottom) (w-tips/rect tips)
       (let ((body-top (if balloon? (+ top 10) top)) (width (- right left)))
         (if balloon?
@@ -476,8 +476,8 @@ point it is for), its title in bold with its icon, its lines."
   "Where the links of the tip of CONTROL that shows are on the screen: (x y text) each, a link found on the first
 line holding its text (D161)."
   (let* ((tips (w-tips-of control)) (rect (w-tips/rect tips)) (text (w-tips/text tips))
-         (pad (if (w-style? control #x40) 8 4))
-         (top (+ (second rect) (if (w-style? control #x40) 10 0) 2 (if (plusp (length (w-tips/title tips))) 20 0))))
+         (pad (if (w-style? control +w-tts-balloon+) 8 4))
+         (top (+ (second rect) (if (w-style? control +w-tts-balloon+) 10 0) 2 (if (plusp (length (w-tips/title tips))) 20 0))))
     (when rect
       (remove nil
               (mapcar (lambda (link)
@@ -591,6 +591,6 @@ one boxed while it has the focus."
   (let* ((control (w-control-of handle)) (tips (and control (w-tips-of control))))
     (when (and tips (w-tips/rect tips))
       (destructuring-bind (left top right bottom) (w-tips/rect tips)
-        (list (w-tips/lines tips) (w-tips/title tips) (and (w-style? control #x40) t) (- right left) (- bottom top))))))
+        (list (w-tips/lines tips) (w-tips/title tips) (and (w-style? control +w-tts-balloon+) t) (- right left) (- bottom top))))))
 
 (import '(win32-tooltip-shape) "COMMON-LISP-USER")

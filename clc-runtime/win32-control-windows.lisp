@@ -45,7 +45,7 @@
 Windows has it; and the windows inside it."
   (let ((window (w-dialog/window (w-control/dialog control))) (rect (w-control-showing control)))
     (when rect
-      (if (logtest (w-window/style window) #x2000000)
+      (if (logtest (w-window/style window) +w-ws-clipchildren+)
           (let due ((c control)) (w-control-due c) (mapc #'due (w-control-children c)))
           (w-invalidate window rect t))
       (w-contents-appear control))))
@@ -62,7 +62,7 @@ control, a popup, belongs to its owner PARENT's window.  Its handle."
   (let* ((parent-control (w-control-of parent))
          (window (if parent-control (w-dialog/window (w-control/dialog parent-control)) (lookup-w-window parent)))
          (tooltip? (string= klass "TOOLTIPS_CLASS32")))
-    (if (or (null window) (not (or tooltip? (logtest style #x40000000))))      ; WS_CHILD of a window
+    (if (or (null window) (not (or tooltip? (logtest style +w-ws-child+))))      ; WS_CHILD of a window
         (w-fail 1406 0)
         (let* ((host (w-host window))
                (control (w-setup-control
@@ -152,9 +152,9 @@ released for the one pressed), its coordinates the control's; NIL for WINDOW its
                (not (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
                       (declare (ignore x2 y2))
                       (w-tip-covers? (+ x1 x) (+ y1 y)))))
-      (let ((control (or (and (= message #x202) (w-dialog/pressed dialog)) (w-control-at dialog x y))))
+      (let ((control (or (and (= message +w-wm-lbuttonup+) (w-dialog/pressed dialog)) (w-control-at dialog x y))))
         (when control
-          (list (w-control/handle control) (if (= message #x201) (w-double-click? control x y) message) buttons
+          (list (w-control/handle control) (if (= message +w-wm-lbuttondown+) (w-double-click? control x y) message) buttons
                 (logior (ldb (byte 16 0) (- x (w-control/x control))) (ash (ldb (byte 16 0) (- y (w-control/y control))) 16))))))))
 
 (defvar *w-last-press* nil "The control the left button last went down on, when and where: (handle time x y).")

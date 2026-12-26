@@ -103,7 +103,7 @@ there (DATADIR_GET only)."
 (define-win32 w-co-create-instance ("ole32.dll" "CoCreateInstance") (clsid nil nil iid out)
   "A new object of the class CLSID, through its interface IID, at OUT: DJOS has the Shell's drag and drop helper
 (CLSID_DragDropHelper: IDragSourceHelper and IDropTargetHelper); REGDB_E_CLASSNOTREG for any other."
-  (cond ((zerop out) #x80004003)
+  (cond ((zerop out) +w-e-pointer+)
         ((string= (w-guid clsid) "4657278A-411B-11D2-839A-00C04FD918D0")
          (let* ((com (w-com-new :drag-helper)) (result (w-com-query com (w-guid iid) out)))
            (decf (w-com/refs com))

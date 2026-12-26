@@ -159,7 +159,7 @@ the controls it or they are inside (D160)."
   "The rectangles WS_CLIPSIBLINGS takes from WINDOW: the siblings above it and above each ancestor, for those that
 have the style."
   (mapcan (lambda (w)
-            (if (and (w-window/parent w) (logtest (w-window/style w) #x4000000))
+            (if (and (w-window/parent w) (logtest (w-window/style w) +w-ws-clipsiblings+))
                 (mapcar #'w-window-rect (w-siblings-above w))
                 '()))
           (cons window (w-ancestors window))))
@@ -168,7 +168,7 @@ have the style."
   "The screen rectangles WINDOW's client area must not draw on (D158): its visible children under
 WS_CLIPCHILDREN, the siblings above it or above an ancestor with WS_CLIPSIBLINGS.  Other top-level windows have
 surfaces of their own."
-  (append (and (logtest (w-window/style window) #x2000000)
+  (append (and (logtest (w-window/style window) +w-ws-clipchildren+)
                (mapcan (lambda (child)
                          (if (w-window/visible child)
                              (list (w-window-rect child))

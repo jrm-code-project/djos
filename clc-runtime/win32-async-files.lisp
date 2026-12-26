@@ -17,13 +17,13 @@
             ((pipe? data)
              (multiple-value-bind (bytes end) (pipe-take data count)
                (cond (bytes (values 0 (length bytes) (lambda () (w-write buffer bytes))))
-                     ((or end (<= (w-file/refs file) 0)) #xC000014B)
+                     ((or end (<= (w-file/refs file) 0)) +w-status-pipe-broken+)
                      (t nil))))
             ((w-file/console file) (let ((v (w-handle-read file count))) (values 0 (length v) (lambda () (when (> (length v) 0) (w-write buffer v))))))
             (t (when offset (setf (w-file/position file) offset))
                (let ((v (w-file-read file count)))
                  (if (and (= (length v) 0) (> count 0))
-                     #xC0000011
+                     +w-status-end-of-file+
                      (values 0 (length v) (lambda () (w-write buffer v))))))))))
 
 (defun w-file-write-try (file octets offset)
@@ -34,7 +34,7 @@
         (cond ((w-socket? data) (funcall (w-send-try data octets)))
               ((pipe? data)
                (let ((n (pipe-put data octets done)))
-                 (cond ((null n) #xC000014B)
+                 (cond ((null n) +w-status-pipe-broken+)
                        (t (incf done n) (when (> n 0) (pipe-wake data)) (if (>= done (length octets)) (values 0 done) nil)))))
               (t (when offset (setf (w-file/position file) offset))
                  (let ((n (w-file-write file octets))) (if (< n 0) +w-status-access-denied+ (values 0 n)))))))))
@@ -45,11 +45,11 @@ success at the end of a file read at its position, ERROR_HANDLE_EOF overlapped, 
   (let ((object (w-handle-object handle)))
     (cond ((w-socket? object)
            (multiple-value-bind (status bytes) (w-socket-operation handle overlapped 0 :in (lambda (socket) (w-receive-try socket (list (cons buffer count)) 0 0 0)))
-             (w-overlapped-result (if (= status #xC0000140) #xC000014B status) bytes result)))
+             (w-overlapped-result (if (= status +w-status-invalid-connection+) +w-status-pipe-broken+ status) bytes result)))
           ((not (w-file? object)) (w-fail 6))
           ((/= overlapped 0)
            (let ((status (w-begin object :in overlapped (w-file-read-try object buffer count (and (null (w-file/console object)) (w-file-offset overlapped))))))
-             (when (= status #x103) (w-put-when result 0))
+             (when (= status +w-status-pending+) (w-put-when result 0))
              (w-overlapped-result status (w-u64 (+ overlapped 8)) result)))
           (t (let ((v (w-handle-read object count)))
                (when (> (length v) 0) (w-write buffer v))
@@ -121,7 +121,7 @@ ERROR_FILE_NOT_FOUND."
 
 (define-win32 w-connect-named-pipe ("kernel32.dll" "ConnectNamedPipe") (handle overlapped) "Wait for a client to connect to an instance."
   (let ((pipe (w-handle-object handle)))
-    (flet ((try () (case (w-socket/state pipe) (:connected 0) (:listening nil) (t #xC00000B0))))
+    (flet ((try () (case (w-socket/state pipe) (:connected 0) (:listening nil) (t +w-status-pipe-disconnected+))))
       (cond ((not (and (w-socket? pipe) (eq (w-socket/family pipe) :pipe))) (w-fail 6))
             ((eq (w-socket/state pipe) :connected) (w-fail 535))
             ((/= overlapped 0) (w-overlapped-result (w-begin pipe :other overlapped #'try) 0 0))

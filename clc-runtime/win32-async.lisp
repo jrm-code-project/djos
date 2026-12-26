@@ -35,7 +35,7 @@
   (or (third (assoc status +w-statuses+)) 10022))
 (defun w-wsa-status (code)
   "An NTSTATUS for the Winsock error CODE."
-  (or (first (find code +w-statuses+ :key #'third)) #xC0000001))
+  (or (first (find code +w-statuses+ :key #'third)) +w-status-unsuccessful+))
 
 ;;; ---- completion ports
 
@@ -248,7 +248,7 @@ the next deadline."
   "Try OP: true once it has finished."
   (multiple-value-bind (status bytes action)
       (if (w-operation/cancelled op)
-          #xC0000120
+          +w-status-cancelled+
           (handler-case (funcall (w-operation/try op))
             (w-fault () +w-status-access-violation+)))
     (when status (w-finish op status (or bytes 0) action) t)))
@@ -358,5 +358,5 @@ ERROR_IO_PENDING (997) for an operation that goes on."
 (define-win32 w-cancel-synchronous ("kernel32.dll" "CancelSynchronousIo") () "No call waits that this could end." (w-fail 1168))
 (define-win32 w-nt-cancel ("ntdll.dll" "NtCancelIoFileEx") (handle block status) "Cancel an operation of a handle by its status block."
   (let* ((object (w-handle-object handle)) (done (and object (= (w-cancel object block) 1))))
-    (unless (= status 0) (w-put-u64 status (if done 0 #xC0000225)) (w-put-u64 (+ status 8) 0))
-    (cond ((null object) +w-status-invalid-handle+) (done 0) (t #xC0000225))))
+    (unless (= status 0) (w-put-u64 status (if done 0 +w-status-not-found+)) (w-put-u64 (+ status 8) 0))
+    (cond ((null object) +w-status-invalid-handle+) (done 0) (t +w-status-not-found+))))

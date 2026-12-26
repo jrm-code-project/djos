@@ -107,11 +107,11 @@ file keeps no other)."
   "CreateStream or CreateStorage (KIND :stream or :storage) of the storage THIS: the element NAME made, or emptied
 and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT; STG_E_ACCESSDENIED in one opened to read."
   (let* ((storage (w-storage-of this)) (node (w-storage/node storage)))
-    (cond ((zerop out) #x80030009)                                                  ; STG_E_INVALIDPOINTER
-          ((w-storage-read-only? this) (w-put-u64 out 0) #x80030005)              ; STG_E_ACCESSDENIED
-          ((not (w-storage-name-ok? name)) (w-put-u64 out 0) #x800300FC)          ; STG_E_INVALIDNAME
-          ((and (w-storage-element node name) (not (logtest mode #x1000)))
-           (w-put-u64 out 0) #x80030050)                                            ; STG_E_FILEALREADYEXISTS
+    (cond ((zerop out) +w-stg-e-invalid-pointer+)
+          ((w-storage-read-only? this) (w-put-u64 out 0) +w-stg-e-access-denied+)
+          ((not (w-storage-name-ok? name)) (w-put-u64 out 0) +w-stg-e-invalid-name+)
+          ((and (w-storage-element node name) (not (logtest mode +w-stgm-create+)))
+           (w-put-u64 out 0) +w-stg-e-file-already-exists+)
           (t (let ((old (w-storage-element node name))
                    (contents (if (eq kind :stream) (make-w-stream-store (zero-octets 0) 0 0 nil) (w-storage-node-new))))
                (if old
@@ -143,9 +143,9 @@ W-STORAGE ROOT (or NIL)."
   "OpenStream or OpenStorage (KIND :stream or :storage) of the storage THIS: its element NAME, opened at OUT with
 MODE; STG_E_FILENOTFOUND when it has no such element of that kind."
   (let* ((storage (w-storage-of this)) (element (w-storage-element (w-storage/node storage) name)))
-    (cond ((zerop out) #x80030009)
+    (cond ((zerop out) +w-stg-e-invalid-pointer+)
           ((or (null element) (not (eq (w-storage-node-p (cdr element)) (eq kind :storage))))
-           (w-put-u64 out 0) #x80030002)
+           (w-put-u64 out 0) +w-stg-e-file-not-found+)
           (t (w-put-u64 out (w-com/address (w-storage-open-element (car element) (cdr element) mode (w-storage-root storage))))
              0))))
 
@@ -248,8 +248,8 @@ the SNB at SNB (at the top only) (D166)."
 STGMOVE_COPY (1), removed here (STG_E_ACCESSDENIED when this storage was opened to read)."
   (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
     (cond
-      ((null element) #x80030002)
-      ((and (/= flags 1) (w-storage-read-only? this)) #x80030005)
+      ((null element) +w-stg-e-file-not-found+)
+      ((and (/= flags 1) (w-storage-read-only? this)) +w-stg-e-access-denied+)
       (t
         (let ((holder (make-w-storage-node)))
           (setf (w-storage-node/elements holder) (list (cons new-name (cdr element))))
@@ -268,32 +268,32 @@ STGMOVE_COPY (1), removed here (STG_E_ACCESSDENIED when this storage was opened 
 (define-win32 w-storage-destroy-element ("ole32.dll" "DjosStorageDestroyElement") (this (name :wide))
   "IStorage::DestroyElement: the element NAME removed; STG_E_FILENOTFOUND, STG_E_ACCESSDENIED."
   (let* ((node (w-storage/node (w-storage-of this))) (element (w-storage-element node name)))
-    (cond ((w-storage-read-only? this) #x80030005)
+    (cond ((w-storage-read-only? this) +w-stg-e-access-denied+)
           (element (setf (w-storage-node/elements node) (remove element (w-storage-node/elements node))) 0)
-          (t #x80030002))))
+          (t +w-stg-e-file-not-found+))))
 
 (define-win32 w-storage-rename-element ("ole32.dll" "DjosStorageRenameElement") (this (old :wide) (new :wide))
   "IStorage::RenameElement: OLD named NEW; STG_E_FILENOTFOUND, STG_E_FILEALREADYEXISTS, STG_E_INVALIDNAME,
 STG_E_ACCESSDENIED."
   (let ((node (w-storage/node (w-storage-of this))))
     (let ((element (w-storage-element node old)))
-      (cond ((w-storage-read-only? this) #x80030005)
-            ((null element) #x80030002)
-            ((not (w-storage-name-ok? new)) #x800300FC)
-            ((w-storage-element node new) #x80030050)
+      (cond ((w-storage-read-only? this) +w-stg-e-access-denied+)
+            ((null element) +w-stg-e-file-not-found+)
+            ((not (w-storage-name-ok? new)) +w-stg-e-invalid-name+)
+            ((w-storage-element node new) +w-stg-e-file-already-exists+)
             (t (setf (car element) new) 0)))))
 
 (define-win32 w-storage-set-class ("ole32.dll" "DjosStorageSetClass") (this clsid)
   "IStorage::SetClass: the storage's CLSID: S_OK, STG_E_ACCESSDENIED."
   (if (w-storage-read-only? this)
-      #x80030005
+      +w-stg-e-access-denied+
       (progn (setf (w-storage-node/clsid (w-storage/node (w-storage-of this))) (w-read clsid 16))
              0)))
 
 (define-win32 w-storage-set-state-bits ("ole32.dll" "DjosStorageSetStateBits") (this (bits :uint) (mask :uint))
   "IStorage::SetStateBits: the bits of MASK set from BITS: S_OK, STG_E_ACCESSDENIED."
   (let ((node (w-storage/node (w-storage-of this))))
-    (when (w-storage-read-only? this) (return-from w-storage-set-state-bits #x80030005))
+    (when (w-storage-read-only? this) (return-from w-storage-set-state-bits +w-stg-e-access-denied+))
     (setf (w-storage-node/state-bits node) (logior (logand (w-storage-node/state-bits node) (lognot mask)) (logand bits mask)))
     0))
 
@@ -307,8 +307,8 @@ STG_E_FILENOTFOUND for a stream, which has no times, or no such element; STG_E_A
                      (and element (w-storage-node-p (cdr element)) (cdr element)))
                    (w-storage/node storage)))
          (backing (w-storage/backing storage)))
-    (cond ((null node) #x80030002)
-          ((w-storage-read-only? this) #x80030005)
+    (cond ((null node) +w-stg-e-file-not-found+)
+          ((w-storage-read-only? this) +w-stg-e-access-denied+)
           ((and (null name) backing (eq (car backing) :file))
            ;; a file's root: the file's own write time, at once, as Windows does (the others DJOS's volumes lack)
            (unless (zerop mtime) (file-set-date (cdr backing) (w-filetime-date (w-u64 mtime))))

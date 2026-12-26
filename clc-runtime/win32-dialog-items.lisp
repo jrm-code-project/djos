@@ -23,7 +23,7 @@ or NIL when it is not one of these."
            (string-in () (or (w-window-text lparam wide?) "")))
       (case message
         (#x180 (let ((text (string-in)))                                           ; LB_ADDSTRING
-                 (w-insert-item control (if (w-style? control (if (eq (w-control/kind control) :combo) #x100 2))
+                 (w-insert-item control (if (w-style? control (if (eq (w-control/kind control) :combo) +w-cbs-sort+ +w-lbs-sort+))
                                             (w-sorted-position control text)
                                             (length items))
                                 text)))

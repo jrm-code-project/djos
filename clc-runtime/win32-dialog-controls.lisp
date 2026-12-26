@@ -43,10 +43,10 @@ limit, unless it is read-only."
   "The character CODE typed into the field CONTROL: ES_NUMBER takes digits only; ES_UPPERCASE and ES_LOWERCASE
 change its case."
   (let ((c (code-char code)) (edit? (eq (w-control/kind control) :edit)))
-    (unless (and edit? (w-style? control #x2000) (not (digit-char-p c)))
+    (unless (and edit? (w-style? control +w-es-number+) (not (digit-char-p c)))
       (w-edit-insert dialog control
-                     (string (cond ((and edit? (w-style? control 8)) (char-upcase c))
-                                   ((and edit? (w-style? control #x10)) (char-downcase c))
+                     (string (cond ((and edit? (w-style? control +w-es-uppercase+)) (char-upcase c))
+                                   ((and edit? (w-style? control +w-es-lowercase+)) (char-downcase c))
                                    (t c)))))))
 
 (defun w-edit-backspace (dialog control)
@@ -62,7 +62,7 @@ change its case."
 (defun w-edit-copy (control)
   "WM_COPY in the edit field CONTROL: its selection (all of its text, or nothing) onto the clipboard as text, but
 not a password's (D163); whether it copied."
-  (and (w-edit-all? control) (not (w-style? control #x20)) (w-clipboard-set-text (w-control/text control))))
+  (and (w-edit-all? control) (not (w-style? control +w-es-password+)) (w-clipboard-set-text (w-control/text control))))
 
 (defun w-edit-clear (control)
   "WM_CLEAR in the edit field CONTROL: its selection deleted, unless it is read-only."
@@ -108,7 +108,7 @@ change is told to DIALOG: CBN_SELCHANGE, or LBN_SELCHANGE for a list box with LB
         (setf (w-control/text control) (if (>= k 0) (car (aref (w-control/items control) k)) "")))
       (w-scroll-to control)
       (w-redraw-control control)
-      (when (and notify? (or (eq (w-control/kind control) :combo) (w-style? control 1)))
+      (when (and notify? (or (eq (w-control/kind control) :combo) (w-style? control +w-lbs-notify+)))
         (w-dialog-command dialog (w-control/id control) 1 control)))
     k))
 
@@ -200,19 +200,19 @@ or with EXACT? is it, case ignored; -1 when none does."
 TB_ CODE, then TB_ENDTRACK."
   (setf (w-control/position control) (w-clamp control value))
   (w-redraw-control control)
-  (w-notify-scroll dialog control (if (w-style? control 2) #x115 #x114) code (w-control/position control)))
+  (w-notify-scroll dialog control (if (w-style? control +w-tbs-vert+) +w-wm-vscroll+ +w-wm-hscroll+) code (w-control/position control)))
 
 (defun w-updown-position (control)
   "The up-down control CONTROL's position: its buddy's number with UDS_SETBUDDYINT, else its own."
   (let ((buddy (w-control/buddy control)))
-    (or (and buddy (w-style? control 2) (ignore-errors (parse-integer (remove #\, (w-control/text buddy)))))
+    (or (and buddy (w-style? control +w-uds-setbuddyint+) (ignore-errors (parse-integer (remove #\, (w-control/text buddy)))))
         (w-control/position control))))
 
 (defun w-updown-set (control value)
   "Set the up-down control CONTROL's position to VALUE, and its buddy's text with UDS_SETBUDDYINT."
   (setf (w-control/position control) value)
   (let ((buddy (w-control/buddy control)))
-    (when (and buddy (w-style? control 2))
+    (when (and buddy (w-style? control +w-uds-setbuddyint+))
       (setf (w-control/text buddy) (princ-to-string value))
       (w-redraw-control buddy))))
 
@@ -222,7 +222,7 @@ TB_ CODE, then TB_ENDTRACK."
   (let* ((direction (if (<= (w-control/low control) (w-control/high control)) 1 -1))
          (new (w-clamp control (+ (w-updown-position control) (* delta direction)))))
     (w-updown-set control new)
-    (w-notify-scroll dialog control (if (w-style? control #x40) #x114 #x115) 4 new)))
+    (w-notify-scroll dialog control (if (w-style? control +w-uds-horz+) +w-wm-hscroll+ +w-wm-vscroll+) 4 new)))
 
 (defun w-buddy-of (dialog control)
   "The up-down control of DIALOG whose buddy is CONTROL, or NIL."

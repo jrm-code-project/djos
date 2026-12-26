@@ -259,7 +259,7 @@ console's."
   (let ((file (w-handle-file handle)))
     (when (and file (/= offset 0) (null (w-file/console file))) (w-file-seek file (w-u64 offset) 0))
     (let* ((v (if file (w-handle-read file count) '#()))
-           (code (cond ((null file) +w-status-invalid-handle+) ((and (= (length v) 0) (> count 0)) #xC0000011) (t 0))))
+           (code (cond ((null file) +w-status-invalid-handle+) ((and (= (length v) 0) (> count 0)) +w-status-end-of-file+) (t 0))))
       (when (> (length v) 0) (w-write buffer v))
       (w-put-u64 status code)
       (w-put-u64 (+ status 8) (length v))
