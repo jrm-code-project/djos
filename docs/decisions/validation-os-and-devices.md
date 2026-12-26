@@ -5,6 +5,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The debugger's table of code names is made in a tenth of the time (D115, 2026-12-26).
+  - Old and new `code-names`, both compiled, in one boot of the listener under QEMU, three runs each with 11,052 entries:
+    1,796-1,806 ms, of which `remove-duplicates` took 1,592-1,636 ms, against 159-166 ms. The tables are `equalp`. The first
+    backtrace after a boot took 503 ms, with other guests running, against 1,533 ms before.
+  - CLC-QEMU `debugger-commands`, `debugger-restarts`, `stepper`, `stepper-from-debugger`, `inspector` and `clc-smoke`, CLC
+    `ir-verifies-runtime`, `runtime-functions-defined-once` and `compiler-source-is-portable`, and CLC-SELFHOST
+    `runtime-build-fixed-point` pass. The other suites were not run.
 - One `executable-kernel` for the target's saves and the host's image disks (D100, D215, 2026-12-26).
   - On the listener disk's kernel its output equals that of both functions it replaces, byte for byte, for images of 1, 511,
     512, 513, 4096, 70,001 and 5,000,000 bytes. New host test `executable-images` (12 checks) states the header fields.

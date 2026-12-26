@@ -2168,6 +2168,9 @@ Making it asks for every symbol's SETF function, so `fboundp` must not intern th
 2026-12-25: each table added about as many symbols to DJOS-SYSTEM as there were already, and with the chatbot loaded the
 first error at the listener filled the heap and halted the machine (`arena exhausted`).
 
+The table is sorted first, and then only neighbors are compared to keep one name for each address (2026-12-26). Before,
+`remove-duplicates` compared every pair of the unsorted entries, which was nine tenths of the time.
+
 **Result.** See validation-os-and-devices.md, 2026-12-13.
 
 ## D116. Every run-time unmap is a synchronous TLB shootdown, the guards of new thread areas included (D64, D70; OS.md 8)

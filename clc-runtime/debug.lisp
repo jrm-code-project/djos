@@ -48,6 +48,15 @@ file compiled) makes it again, or the new unit's functions would be named after 
            (entry (%stack-word (+ (%address function) 5))))
       (if (= count (gc-count)) entry (next)))))
 
+(defun last-of-each-address (entries)
+  "ENTRIES, a list of (address . name) sorted by address, with only the last of those at one address.  CODE-NAMES pushes
+the marks of units last, so they come first, and a function's name wins over a unit's mark.  Neighbors are all there is
+to compare: REMOVE-DUPLICATES on the unsorted list compared every pair, which took most of the time."
+  (let next ((entries entries) (kept '()))
+    (cond ((endp entries) (nreverse kept))
+          ((and kept (eql (car (first entries)) (car (first kept)))) (next (rest entries) (cons (first entries) (rest kept))))
+          (t (next (rest entries) (cons (first entries) kept))))))
+
 (defun code-names ()
   "Build the address-sorted index of named function entries used for backtraces."
   (let ((entries '()))
@@ -68,10 +77,8 @@ file compiled) makes it again, or the new unit's functions would be named after 
                 (size (%stack-word (+ table 40 (* 32 i)))))
             (push (cons code :toplevel) entries)
             (push (cons (+ code size) nil) entries)))))
-    ;; the marks were pushed last, so they come first: REMOVE-DUPLICATES keeps the later entry,
-    ;; and at one address a function's name wins over a unit's mark
     (setq *code-names-units* (linked-unit-count))
-    (setq *code-names* (coerce (sort (remove-duplicates entries :key #'car) #'< :key #'car) 'vector))))
+    (setq *code-names* (coerce (last-of-each-address (stable-sort entries #'< :key #'car)) 'vector))))
 
 (defun code-name (address)
   "The name of the global function whose code holds ADDRESS (the nearest entry at or below it),
