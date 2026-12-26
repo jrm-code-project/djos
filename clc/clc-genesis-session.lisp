@@ -44,10 +44,7 @@ Use Shift for uppercase letters and signal an error for unsupported keys."
 
 (defun read-ppm (pathname)
   "Width, height and RGB octets of a binary PPM (P6) with maxval 255."
-  (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
-                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
-                    (read-sequence b in)
-                    b)))
+  (let* ((bytes (read-octets-file pathname))
          (position 0))
     (flet ((token ()
              "Skip header whitespace and consume one PPM field, leaving its delimiter unread."

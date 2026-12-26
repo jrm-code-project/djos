@@ -47,10 +47,7 @@ which find the boot volume; the modules after it are files on that volume.")
 
 (defun console-font-file ()
   "The octets of fonts/console.font (D188), made by tools/mkfont.py."
-  (with-open-file (in (asdf:system-relative-pathname "djos-clc" "fonts/console.font") :element-type '(unsigned-byte 8))
-    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
-      (read-sequence bytes in)
-      bytes)))
+  (read-octets-file (asdf:system-relative-pathname "djos-clc" "fonts/console.font")))
 
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
                                 image-file kernel-options boot-volume)
@@ -102,10 +99,7 @@ EXTRA-FILES."
       (apply #'djos-kernel::build-kernel! efi :bundle (member-frame genesis 0) :warm :esp
              :dma-pool-bytes *genesis-dma-pool-bytes* :console console :image-file image-file
              kernel-options)
-      (values (prog1 (with-open-file (in efi :element-type '(unsigned-byte 8))
-                       (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
-                         (read-sequence bytes in)
-                         bytes))
+      (values (prog1 (read-octets-file efi)
                 (ignore-errors (delete-file efi)))
               initrd
               (and boot-volume
@@ -213,10 +207,7 @@ That kernel finds the image in itself and boots it.  IMAGE is the image's octets
 returns the two pathnames."
   (let* ((image (if (typep image '(vector (unsigned-byte 8)))
                     image
-                    (with-open-file (in image :element-type '(unsigned-byte 8))
-                      (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
-                        (read-sequence b in)
-                        b))))
+                    (read-octets-file image)))
          (executable (executable-image (image-kernel image) image))
          (directory (uiop:ensure-directory-pathname directory))
          (raw (merge-pathnames (format nil "~A.img" name) directory))

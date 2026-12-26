@@ -35,11 +35,7 @@ not an image is reported and the initrd boots as usual."
                 (lacks (output s)
                   "Reject marker S when this boot should not take the indicated path."
                   (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-           (flet ((bytes (pathname)
-                    "Read PATHNAME as octets to distinguish the two kernel disks."
-                    (with-open-file (in pathname :element-type '(unsigned-byte 8))
-                      (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
-             (is (not (equalp (bytes disk-a) (bytes disk-b))) "the two disks' kernels are the same"))
+           (is (not (equalp (read-octets-file disk-a) (read-octets-file disk-b))) "the two disks' kernels are the same")
            ;; 1. disk A: the session that saves itself
            (let ((output (session disk-a 45940 '("(defvar *saved-at* (list :saved (+ 40 2)))"
                                                  "(defun image-greeting (name) (format nil \"hello ~A from ~S\" name *saved-at*))"
@@ -72,8 +68,7 @@ not an image is reported and the initrd boots as usual."
              (has output "DJOS: saved image /data/djos.core, "))
            ;; 2b. an image-only disk (M8): that image and the kernel it carries, no initrd, no data disk
            (let* ((core (djos-disk-image:read-disk-file
-                         (with-open-file (in data :element-type '(unsigned-byte 8))
-                           (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))
+                         (read-octets-file data)
                          "djos.core"))
                   (only (build-image-disk! core directory :name "djos-genesis-image-only"))
                   (output (listener-session only '("(list (image-greeting \"only\") *second-boot* (gethash \"key\" *table*))"
@@ -82,8 +77,7 @@ not an image is reported and the initrd boots as usual."
                                                    "(quit)")
                                             :port (djos-kernel::qemu-port 45956) :timeout 900)))
              (is (equalp (image-kernel core) (djos-disk-image:read-disk-file
-                                              (with-open-file (in disk-a :element-type '(unsigned-byte 8))
-                                                (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))
+                                              (read-octets-file disk-a)
                                               "EFI/BOOT/BOOTX64.EFI"))
                  "the image saved under the started kernel carries disk A's kernel")
              (is (equalp core (executable-image-core (djos-disk-image:read-disk-file

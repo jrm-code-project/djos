@@ -94,8 +94,7 @@ again, and that image boots too."
                           "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
                   (disk-file (name)
                     "Read a saved image by NAME from the latest disk contents, or NIL if absent."
-                    (let ((disk (with-open-file (in file :element-type '(unsigned-byte 8))
-                                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+                    (let ((disk (read-octets-file file)))
                       (let ((b (djos-disk-image:read-disk-file disk name)))
                         (and b (coerce b '(simple-array (unsigned-byte 8) (*)))))))
                   (boot-image (image expect)

@@ -178,8 +178,7 @@ and apply *ASDF-PATCHES* in memory, leaving the cached file unchanged."
 
 (defun quicklisp-client-sources (&key refresh)
   "The client's files: an alist from a file's name without directory or type (\"http\") to its text."
-  (let ((bytes (with-open-file (in (quicklisp-client-tar :refresh refresh) :element-type '(unsigned-byte 8))
-                 (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v))))
+  (let ((bytes (read-octets-file (quicklisp-client-tar :refresh refresh))))
     (mapcan (lambda (entry)
               (let ((name (car entry)) (data (cdr entry)))
                 (when (string-equal (pathname-type name) "lisp")

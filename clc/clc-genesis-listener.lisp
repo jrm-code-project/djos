@@ -259,8 +259,7 @@ volume is clean again after QUIT."
       (has "DJOS: listener done")
       (has "DJOS: reset requested"))
     ;; the host finds the source and its FASL on the data disk, and the volume clean
-    (let ((disk (with-open-file (in data :element-type '(unsigned-byte 8))
-                  (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
+    (let ((disk (read-octets-file data)))
       (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "sq.lisp") #()))
                  "(defun sq3 (x) (* x x x))"))
       (is (plusp (length (djos-disk-image:read-disk-file disk "sq.fasl"))))

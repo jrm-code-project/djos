@@ -78,8 +78,7 @@ while the host requests a QEMU screendump.")
   "Return width, height and packed RGB octets as three values from PATHNAME.
 Assume QEMU's binary PPM layout: four comment-free header fields, maxval 255
 and one whitespace byte separating the header from the raster."
-  (let* ((bytes (with-open-file (in pathname :element-type '(unsigned-byte 8))
-                  (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
+  (let* ((bytes (read-octets-file pathname))
          (position 0) (fields '()))
     (do () ((>= (length fields) 4))
       (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
