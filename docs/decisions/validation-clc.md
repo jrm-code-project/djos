@@ -4,6 +4,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Inferred types and unboxed double-floats (D217, 2026-12-26). Milliseconds before
+  and after under WHPX, with the collections in three runs: a DOTIMES sum of
+  10 million, 181 and 45 (77 and 0); the same by a local function, 183 and 60 (78
+  and 0); Mandelbrot, 210 and 33 (87 and 0); a dot product of a million, 37 and 5
+  (16 and 0); a million square roots, 96 and 10 (15 and 0); a million sines, 1294
+  and 348 (371 and 82). A fixnum loop did not change, nor in substance did EXP
+  and LOG, whose time goes to bignums. New tests: `inferred-types`,
+  `unboxed-choices`, `unboxed-code`, `unboxed-debugging`, the corpus
+  `unboxed-floats`, and unboxed values in `sls-listener-checkpoint`. The full suite
+  with `--selfhost` passed, the three fixed points included, but for `m8-exit`: one
+  form of the new corpus had a wrong declaration, which the interpreter does not
+  check. It is in `unboxed-code` now, and `m8-exit`, `corpora`, `unboxed-code` and
+  `clc-smoke` passed after that. Not run: Hyper-V, the Gabriel benchmarks.
 - Lists built by mapping and folding (2026-12-26). 26 functions of the runtime
   that pushed onto a variable in a loop and reversed it use MAPCAN, `map-range`,
   REMOVE and FOLD-LEFT, and `clc-pe.lisp` has lost its three REDUCEs. State

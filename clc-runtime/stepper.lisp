@@ -380,7 +380,8 @@ inside another with the same source."
 as a line of text.  Else NIL."
   (let ((record (stepper/record stepper)))
     (when (and record (= rbp (stepper/rbp stepper)) (= (second record) rip) (= (logand (third record) 7) 6))
-      (multiple-value-bind (object object?) (%saved-object (- frame 16))
+      (multiple-value-bind (object object?)
+          (if (raw-location? (third record)) (values (%stack-double (- frame 16)) t) (%saved-object (- frame 16)))
         (when object?
           (format nil "~A => ~A" (cdddr record)
                   (with-output-to-string (*standard-output*) (debugger-value object))))))))

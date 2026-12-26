@@ -26,7 +26,7 @@ assembler's SERIES shadows. Share CLC's LAP entry points with the host package."
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-lift.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-floats.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
+  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-lift.lisp" "clc-types.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-floats.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
     "lap.lisp" "lap-assembler-core.lisp" "lap-target.lisp" "lap-assembler.lisp"
     "lap-disassembler.lisp" "lap-disassembler-system.lisp" "lap-disassembler-legacy.lisp"
     "lap-disassembler-evex.lisp" "lap-disassembler-extra.lisp"

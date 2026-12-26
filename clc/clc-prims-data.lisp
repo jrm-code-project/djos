@@ -218,7 +218,8 @@ octet-vector widetag. The collector sizes both byte layouts identically."
 the first argument. The caller must ensure that the argument was supplied."
   (let ((k (const-node/value (first args))))
     (emit `(mov :rcx ,(slot 1))
-          `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k)))))))
+          `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k))))))
+    (when (and (parameter-raw? *fn* k) (not (member ctx '(:double :effect)))) (box-word)))
   (single ctx))
 
 (defprim djos-system::%arg-supplied? (1) (args ctx)

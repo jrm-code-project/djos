@@ -254,14 +254,38 @@ return NIL.  An interpreted function is compiled for this, but stays interpreted
             (prin1 value))
       (error () (write-string "#<unprintable>")))))
 
+(defun raw-location? (location)
+  "Whether the word a DBG1 LOCATION designates is an unboxed double-float (D217)."
+  (/= 0 (logand location #.djos-constants:+raw-double-location+)))
+
+(defun descriptor-location (location)
+  "LOCATION as if its word were an object: its kind and 8 times its index."
+  (logand location #.(1- djos-constants:+raw-double-location+)))
+
+(defun %stack-double (address)
+  "The double-float whose inverted bits are the stack word at ADDRESS."
+  (make-double-from-halves (logxor (%mem-ref32 (+ address 4)) #xFFFFFFFF) (logxor (%mem-ref32 address) #xFFFFFFFF)))
+
+(defun %frame-argument (rbp count index raw?)
+  "Argument INDEX of the COUNT that the function with the frame RBP was called with, an unboxed double-float if RAW?."
+  ;; pushed left to right above the caller's RBP
+  (let ((address (+ rbp 8 (* 8 (- count index)))))
+    (if raw? (%stack-double address) (%stack-object address))))
+
+(defun argument-record (index records)
+  "The one of RECORDS, (location . name), that names argument INDEX, or NIL."
+  (find (+ 1 (* 8 index)) records :key (lambda (record) (descriptor-location (car record)))))
+
 (defun %frame-variable-word (rbp location)
   "Read only a live CLC slot or capture described by LOCATION for the suspended RBP: the value, or
 the cons holding it if LOCATION is odd."
-  (let ((index (ash location -3)))
-    (if (logbitp 2 location)
-        (%lap ((:rax (%stack-object (- rbp 8))) (:rcx index :raw)) (:rax)
-          (mov :rax (@ (+ :rax (* :rcx 8) 5))))
-        (%stack-object (- rbp (* 8 (1+ index)))))))
+  (let ((index (ash (descriptor-location location) -3)))
+    (cond
+      ((raw-location? location) (%stack-double (- rbp (* 8 (1+ index)))))
+      ((logbitp 2 location)
+       (%lap ((:rax (%stack-object (- rbp 8))) (:rcx index :raw)) (:rax)
+         (mov :rax (@ (+ :rax (* :rcx 8) 5)))))
+      (t (%stack-object (- rbp (* 8 (1+ index))))))))
 
 (defun %frame-local (rbp location)
   "The value of the variable at LOCATION, with %FRAME-WORD's requirements."
@@ -304,14 +328,14 @@ address may lie past the end of either."
 (defun frame-arguments (frame)
   "The arguments FRAME's function was called with and T, or NIL and NIL for code that does not record them."
   (let* ((rbp (frame/rbp frame))
-         (count (and (< (%frame-pointer) rbp (control-stack-high)) (frame-locations (frame-pc frame))
-                     (%stack-object (- rbp 16)))))
+         (records (and (< (%frame-pointer) rbp (control-stack-high)) (frame-locations (frame-pc frame))))
+         (count (and records (%stack-object (- rbp 16)))))
     (if (and (typep count 'fixnum) (<= 0 count) (<= (+ rbp 16 (* 8 count)) (control-stack-high)))
-        ;; pushed left to right above the caller's RBP
         (let next ((i (1- count)) (arguments nil))
           (if (minusp i)
               (values arguments t)
-              (next (1- i) (cons (%stack-object (+ rbp 8 (* 8 (- count i)))) arguments))))
+              (let ((record (argument-record i records)))
+                (next (1- i) (cons (%frame-argument rbp count i (and record (raw-location? (car record)))) arguments)))))
         (values nil nil))))
 
 (defun interpreter-frame? (frame)
@@ -424,7 +448,7 @@ instruction asked about: the last byte of a call is still inside the lexical sco
                (unless arguments (write-string " (none)"))
                (let next ((i 0) (tail arguments))
                  (when tail
-                   (let ((name (cdr (assoc (+ 1 (* 8 i)) records))))
+                   (let ((name (cdr (argument-record i records))))
                      (when name (push (cons name (car tail)) names))
                      (format t " ~@[~A=~]" name)
                      (debugger-value (car tail))
@@ -437,7 +461,7 @@ instruction asked about: the last byte of a call is still inside the lexical sco
                            (value (%frame-local rbp location)))
                        ;; Suppress an unchanged parameter's duplicate slot, not a reassignment.
                        (when argument (setq names (remove argument names :count 1)))
-                       (unless (and argument (eq value (cdr argument)))
+                       (unless (and argument (eql value (cdr argument)))
                          (setq locals t)
                          (format t " ~A=" name)
                          (debugger-value value))))))

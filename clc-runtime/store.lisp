@@ -531,12 +531,13 @@ intervals retain the original slot-zero addresses and overlap checks."
 (defun capture-listener (base)
   "Capture the caller's frames up to the listener, not the boot loader or checkpoint machinery.
 Keep descriptors in a scanned vector. Record code addresses by unit and offset, and explicitly
-identify stack links so ordinary fixnums equal to a stack address are not rebased."
+identify stack links so ordinary fixnums equal to a stack address are not rebased. Unboxed double-floats (D217), which
+are no descriptors, are recorded by their halves."
   (let* ((high (car *listener-frame*)) (thread (%thread-block-address))
          (bindings (%word (+ thread #.(djos-constants:thread-offset :binding-sp))))
          (exits (%word (+ thread #.(djos-constants:thread-offset :catch-block))))
          (words (make-array (listener-word-index base high) :initial-element nil))
-         (units (image-units)) (links nil) (returns nil))
+         (units (image-units)) (links nil) (returns nil) (doubles nil))
     (dotimes (i #.djos-constants:+tls-slots+)
       (setf (svref words i) (%stack-object (+ thread #.djos-constants:+tls-start+ (* 8 i)))))
     (flet ((link (slot)
@@ -571,15 +572,20 @@ identify stack links so ordinary fixnums equal to a stack address are not rebase
           (next (link at)))))
     ;; Never expose an untagged return PC as a Lisp object during snapshot GC.
     (dotimes (i (ash (- high base) -3))
-      (let ((index (+ #.djos-constants:+tls-slots+ i)))
-        (unless (svref words index)
-          (setf (svref words index) (%stack-object (+ base (* 8 i)))))))
-    (list words links returns (when (plusp bindings) (- high bindings))
+      (let* ((index (+ #.djos-constants:+tls-slots+ i)) (address (+ base (* 8 i)))
+             (lower (%mem-ref32 address)) (upper (%mem-ref32 (+ address 4))))
+        (cond ((svref words index))
+              ;; no reference has these high bits, nor any other immediate object but a single-float
+              ((and (oddp lower) (>= upper #x10000) (/= lower #.(djos-constants:widetag :single-float)))
+               (push (list index upper lower) doubles)
+               (setf (svref words index) t))
+              (t (setf (svref words index) (%stack-object address))))))
+    (list words links returns doubles (when (plusp bindings) (- high bindings))
           (when (plusp exits) (- high exits)))))
 
 (defun resume-listener ()
   "Called only at the new listener boundary after genesis relocated the heap and linked the code."
-  (destructuring-bind (words links returns binding-distance exit-distance) *listener-continuation*
+  (destructuring-bind (words links returns doubles binding-distance exit-distance) *listener-continuation*
     (let* ((high (car *listener-frame*)) (units (image-units))
            (low (- high (* 8 (- (length words) #.djos-constants:+tls-slots+)))))
       (unless (and *sls* (< low high)
@@ -594,6 +600,12 @@ identify stack links so ordinary fixnums equal to a stack address are not rebase
             (%lap ((:rax words) (:rcx index :raw) (:rdx (+ (first entry) offset) :raw)) nil
               (shl :rcx 3)
               (mov (@ (+ :rax :rcx 1)) :rdx)))))
+      (dolist (double doubles)
+        (destructuring-bind (index high low) double
+          (%lap ((:rax words) (:rcx index :raw) (:rdx high :raw) (:r8 low :raw)) nil
+            (shl :rcx 3)
+            (mov (@ (+ :rax :rcx 1)) :r8d)
+            (mov (@ (+ :rax :rcx 5)) :edx))))
       (setq *listener-continuation* nil)
       (%resume-listener words high (if binding-distance (- high binding-distance) 0)
                         (if exit-distance (- high exit-distance) 0)))))

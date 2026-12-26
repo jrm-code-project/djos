@@ -259,8 +259,10 @@ includes its header, fixnum length, character bytes and at least one trailing ze
             `(mov :rax (@ (+ :rax ,(fun-element-offset (+ 2 (free-index var)))))))))
 
 (defun load-var (var)
-  "Emit a read of lexical VAR into RAX, following a shared cons cell's CAR for boxed variables."
+  "Emit a read of lexical VAR into RAX, following a shared cons cell's CAR for boxed variables, and making an
+object of an unboxed double-float."
   (load-var-cell var)
+  (when (var-raw? var) (box-word))
   (when (var-boxed? var) (emit '(mov :rax (@ (+ :rax -7))))))
 
 ;;; Pseudo-atomic sections (THREADS.md 6, D45 step 4).  A thread is preempted anywhere outside

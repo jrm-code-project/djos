@@ -706,7 +706,8 @@ ends the boot (test-hyperv-genesis.ps1)."
 (in-suite clc-qemu)
 
 (test sls-listener-checkpoint
-  "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The large
+  "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The first has unboxed double-floats
+in the frames it saves (D217).  The large
 image outgrows D144's 512 MiB staging limit; the two checkpoints use banks A then B (D168).  The
 large one is restored with 1 GiB of RAM below 4 GiB, which cannot hold it, and with 1.5 GiB, which can but
 then has no room for the DMA pool and the arena's start: EFI stages it above 4 GiB (D204).  With the anchor's
@@ -799,8 +800,9 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                     (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
            ;; Model the pre-fix ~V,V,'0R output in the saved runtime only.
            (session 45961 '("(defun djos-system::format-radix (s d) (declare (ignore d)) (write-string (make-string 8211 :initial-element #\\0) s) (write-char #\\4 s))"
-                            "(let ((x 73) (*print-base* 16)) (format t \"~A ~D\" (if (checkpoint!) :resumed :saved) (+ x *print-base*)))"
-                            "(quit)") "SAVED 89" :network t)
+                            "(defun hold (d) (declare (double-float d)) (let ((x 73) (*print-base* 16) (s (* d 0.5d0)) (r (* d 0.1d0))) (let ((state (if (checkpoint!) :resumed :saved))) (setq s (+ s s) r (- r)) (format t \"~A ~D ~D ~D\" state (+ x *print-base*) s r))))"
+                            "(hold 1d0)"
+                            "(quit)") "SAVED 89 1.0d0 -0.1d0" :network t)
            ;; Repeat real COFF data: unlike a constant fill, it exercises long
            ;; backward references interleaved with literal runs.
            (session 45963 `(,refresh
@@ -808,7 +810,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                             "(let ((p 0)) (dolist (u (djos-system::image-units)) (replace *large* (djos-system::%memory-bytes (third u) (fourth u)) :start1 p) (incf p (fourth u))) (let next ((n p)) (when (< n (length *large*)) (replace *large* *large* :start1 n :end2 n) (next (* 2 n)))))"
                             "(setf (aref *large* 17) 73 (aref *large* (1- (length *large*))) 91)"
                             "(let ((x (list 101)) (crc (djos-system::crc32 *large* 0 (length *large*)))) (when (checkpoint!) (format t \"latest ~D ~D ~D ~A\" (car x) (aref *large* 17) (aref *large* (1- (length *large*))) (= crc (djos-system::crc32 *large* 0 (length *large*))))))"
-                            "(quit)") "RESUMED 89" :restored :small :network t)
+                            "(quit)") "RESUMED 89 1.0d0 -0.1d0" :restored :small :network t)
            (session 45965 `(,refresh "(quit)") "latest 101 73 91 T" :restored :large
                     :machine "q35,max-ram-below-4g=1G" :high t)
            (revision! #\1)
@@ -1129,6 +1131,36 @@ exits, collections, nested uses and in other threads; and stepping ends with the
       (has (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
            "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
            "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
+
+(defparameter *unboxed-source*
+  "(defun ub-stop (x n)
+  (declare (double-float x))
+  (let ((sum 0d0)) (dotimes (i n) (setq sum (+ sum x))) (break \"unboxed\") (setq sum (* sum 2d0)) (list sum (- sum))))
+(defun ub-loop (n)
+  (labels ((ub-next (i total) (if (= i n) (progn (break \"in the loop\") total) (ub-next (+ i 1) (+ total 0.25d0))))) (* 2d0 (ub-next 0 1d0))))
+(defun ub-step (x) (declare (double-float x) (optimize (debug 3))) (let ((y (* x 0.5d0))) (setq y (+ y 1d0)) (setq y (* y y)) y))
+"
+  "Functions with unboxed double-floats for the test UNBOXED-DEBUGGING.")
+
+(test unboxed-debugging
+  "The debugger and the stepper show unboxed double-floats (D217) as numbers: variables, arguments of local functions and
+the values of expressions."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-unboxed/" (uiop:temporary-directory))
+                                     :extra-files (list (cons "/src/unboxed.lisp" *unboxed-source*))))
+         (output (listener-session
+                  image
+                  '("(fasload (compile-file \"/boot-volume/src/unboxed.lisp\" :output-file \"/tmp/unboxed.fasl\"))"
+                    "(ub-stop 1.5d0 3)" ":v" ":eval (* sum 10)" ":c"
+                    "(ub-loop 4)" ":b" ":v" ":c"
+                    "(step (ub-step 3d0))" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s"
+                    "(list :alive 1)" "(quit)")
+                  :memory 2048 :timeout 150))
+         (start 0))
+    (dolist (s '("SUM = 4.5d0" "X   = 1.5d0" ":eval (* sum 10)" "45.0d0" "(9.0d0 -9.0d0)"
+                 "4 2.0d0" "TOTAL = 2.0d0" "4.0d0" "(* x 0.5d0) => 1.5d0" "(+ y 1.0d0) => 2.5d0" "(* y y) => 6.25d0" "(:ALIVE 1)"))
+      (let ((at (search s output :start2 start)))
+        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
+        (when at (setq start (+ at (length s))))))))
 
 (defparameter *debugger-step-source*
   "(defun dbg-inner (x) (declare (optimize (debug 3))) (let ((y (+ x 1))) (break \"here\") (list y (* y 2))))

@@ -21,6 +21,8 @@
 ;;;   lifting and drifting           IR -> IR (D178-D180): gives local functions their free variables as
 ;;;     (clc-lift.lisp)              parameters, makes closures once or only where needed, and analyzes the
 ;;;                                  result again.
+;;;   inference                      finds the types of values and which double-floats are kept unboxed
+;;;     (clc-types.lisp)             (D217), changing no tree: it fills PLACE fields and nodes' TYPE.
 ;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
 ;;;     (clc-codegen.lisp)           annotations in the code-generation fields (frame slots, labels,
 ;;;                                  exit points).
@@ -57,6 +59,8 @@ decides capture and boxing before code generation assigns storage."
   ;; lifting: true if its value cell is passed to lifted functions; :GIVEN if it is a parameter that
   ;; receives such a cell. Assignments may then be in another root function: it always counts as assigned
   (shared nil)
+  ;; inference: the PLACE that holds its values' type and whether it is unboxed (clc-types.lisp)
+  (place nil)
   ;; code generation: the frame slot in its owner's frame
   (slot nil))
 
@@ -78,6 +82,8 @@ its IR body, free-variable ordering and generated entry."
   (free '())
   ;; lifting, in a unit's toplevel function: the local functions made root functions, newest first
   (lifted '())
+  ;; inference, in a lifted function: the PLACE of its result, and those of its arguments if every call passes as many
+  (result nil) (parameters '())
   ;; code generation: the entry label; whether its code has been generated
   (label nil) (compiled nil))
 
@@ -91,6 +97,8 @@ runtime identity in addition to the local continuation."
   (nonlocal nil) (idvar nil)
   ;; optimization: its RETURN nodes
   (returns 0)
+  ;; inference: the PLACE of its values
+  (place nil)
   ;; code generation: an EXIT-POINT
   (exit nil))
 
@@ -135,7 +143,9 @@ constant-vector index before code generation."
 layout and the metadata used by traversal and verification."
   (kind nil :read-only t)
   ;; the text of the source expression the node computes, where the function records its source (D196)
-  (source nil))
+  (source nil)
+  ;; inference: the VALUE-TYPE of the node's primary value, or NIL if not known
+  (type nil))
 
 (defvar *node-kinds* (make-hash-table :test #'eq)
   "Node kind -> its fields, a list of (name type accessor analysis-p).")

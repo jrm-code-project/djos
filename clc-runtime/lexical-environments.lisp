@@ -95,13 +95,13 @@ holds an assignable variable. MISSING says why there is no value."
     (when (and (typep count 'fixnum) (<= 0 count) (<= (+ rbp 16 (* 8 count)) (control-stack-high)))
       ;; an inner scope's records cover less code
       (dolist (record (stable-sort (frame-records pc (1+ pc)) #'< :key (lambda (r) (- (second r) (first r)))))
-        (let* ((location (third record)) (name (cdddr record)) (index (ash location -3)))
+        (let* ((location (third record)) (name (cdddr record)) (index (ash (descriptor-location location) -3)))
           (cond ((<= 2 (logand location 7) 5)
                  (let ((word (%frame-variable-word rbp location)))
                    (push (if (oddp location) (variable-binding name (car word) word) (variable-binding name word))
                          variables)))
                 ((and (= (logand location 7) 1) (< index count))
-                 (push (variable-binding name (%stack-object (+ rbp 8 (* 8 (- count index))))) arguments)))))
+                 (push (variable-binding name (%frame-argument rbp count index (raw-location? location))) arguments)))))
       ;; a parameter in use has a slot too, which holds its current value
       (append (reverse variables)
               (remove-if (lambda (a) (find (binding/name a) variables :key #'binding/name :test #'equal))

@@ -12,11 +12,16 @@
 ;;; internal: the Lisp runtime checks the types before using them.
 
 (defun emit-load-double (register xmm)
-  "Reassemble the two fixnum halves of the boxed double in REGISTER into XMM. Clobber R8 and
-RBX; the caller keeps the raw bits and XMM contents inside a pseudo-atomic section."
+  "XMM = the boxed double in REGISTER. Clobber R8 and RBX; the caller keeps the raw bits and XMM contents
+inside a pseudo-atomic section."
+  (emit-double-bits register)
+  (emit `(movq ,xmm :r8)))
+
+(defun emit-double-bits (register)
+  "Reassemble the two fixnum halves of the boxed double in REGISTER into R8, with EMIT-LOAD-DOUBLE's demands."
   (emit `(mov :r8 (@ (+ ,register ,(element-offset 0)))) '(sar :r8 1) '(shl :r8 32)
         `(mov :rbx (@ (+ ,register ,(element-offset 1)))) '(sar :rbx 1) '(mov :ebx :ebx)
-        '(or :r8 :rbx) `(movq ,xmm :r8)))
+        '(or :r8 :rbx)))
 
 (defun emit-box-double ()
   "Box XMM0 into a new double-float in RAX. Convert its high and low halves to fixnums before
@@ -29,69 +34,52 @@ allocation so the collector never scans untagged floating-point bits as payload 
         `(mov (@ (+ :rax ,(element-offset 0))) :rdx)
         `(mov (@ (+ :rax ,(element-offset 1))) :rdi)))
 
-(macrolet ((define-double-op (name instruction documentation)
-             "Define NAME as an unchecked binary double primitive using scalar SSE INSTRUCTION.
-Use DOCUMENTATION for the emitter and keep both unboxed inputs and the result pseudo-atomic."
-             `(defprim ,name (2) (args ctx)
+(macrolet ((define-double-op (name parameters documentation)
+             "Define NAME, an unchecked operation of PARAMETERS arguments whose result is a double: with the
+operations of its kind that feed it, one section of SSE instructions (CG-UNCHECKED-OPERATION)."
+             `(defprim ,name (,parameters) (args ctx)
                 ,documentation
-                (cg-args args)
-                (pa-begin)
-                (emit-load-double :rax :xmm0)
-                (emit-load-double :rcx :xmm1)
-                (emit '(,instruction :xmm0 :xmm1))
-                (emit-box-double)
-                (pa-end)
-                (single ctx))))
-  (define-double-op djos-system::%d+ addsd
+                (cg-unchecked-operation ',name args ctx))))
+  (define-double-op djos-system::%d+ 2
     "Add two known double-floats using scalar SSE and return a newly boxed sum.")
-  (define-double-op djos-system::%d- subsd
-    "Subtract the second boxed double from the first and box the scalar SSE difference.")
-  (define-double-op djos-system::%d* mulsd
+  (define-double-op djos-system::%d- 2
+    "Subtract the second known double from the first and box the scalar SSE difference.")
+  (define-double-op djos-system::%d* 2
     "Multiply two known double-floats using scalar SSE and return a newly boxed product.")
-  (define-double-op djos-system::%d/ divsd
-    "Divide the first boxed double by the second using scalar SSE and box the quotient."))
-
-(defprim djos-system::%dsqrt (1) (args ctx)
-  "Compute the scalar SSE square root of a known boxed double and return a freshly boxed result."
-  (cg-args args) (pa-begin) (emit-load-double :rax :xmm1) (emit '(sqrtsd :xmm0 :xmm1)) (emit-box-double) (pa-end)
-  (single ctx))
+  (define-double-op djos-system::%d/ 2
+    "Divide the first known double by the second using scalar SSE and box the quotient.")
+  (define-double-op djos-system::%dsqrt 1
+    "Compute the scalar SSE square root of a known double and return a freshly boxed result.")
+  (define-double-op djos-system::%fixnum-to-double 1
+    "Untag a signed fixnum, convert it to double precision with SSE and box the result.")
+  (define-double-op djos-system::%single-to-double 1
+    "Extract an immediate single's high 32 bits, widen to double precision and box the result."))
 
 (defprim djos-system::%d< (2) (args ctx)
   "Test strict ordering of two known doubles. Comparing the second above the first also rejects
 unordered comparisons involving NaN."
-  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (compute-unchecked args)
   (emit '(ucomisd :xmm1 :xmm0)) (boolean-result 'ja) (pa-end) (single ctx))
 
 (defprim djos-system::%d= (2) (args ctx)
   "Test two known doubles for numeric equality, rejecting unordered comparisons even when ZF is set."
-  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit-load-double :rcx :xmm1)
+  (compute-unchecked args)
   (let ((ordered (new-label "ORDERED")))
     ;; unordered (NaN) sets ZF and PF: clear ZF in that case
     (emit '(ucomisd :xmm0 :xmm1) `(jnp ,ordered) '(test :rsp :rsp) `(:label ,ordered)))
   (boolean-result 'je) (pa-end) (single ctx))
 
-(defprim djos-system::%fixnum-to-double (1) (args ctx)
-  "Untag a signed fixnum, convert it to double precision with SSE and box the result."
-  (cg-args args) (pa-begin) (emit '(sar :rax 1) '(cvtsi2sd :xmm0 :rax)) (emit-box-double) (pa-end) (single ctx))
-
 (defprim djos-system::%double-to-fixnum (1) (args ctx)
   "Truncate a boxed double toward zero and tag the integer. The caller ensures it fits a fixnum."
-  (cg-args args) (pa-begin) (emit-load-double :rax :xmm0) (emit '(cvttsd2si :rax :xmm0) '(shl :rax 1)) (pa-end)
+  (compute-unchecked args) (emit '(cvttsd2si :rax :xmm0) '(shl :rax 1)) (pa-end)
   (single ctx))
 
 (defprim djos-system::%double-to-single (1) (args ctx)
   "Round a boxed double to single precision and pack its IEEE bits into a single-float immediate."
-  (cg-args args) (pa-begin) (emit-load-double :rax :xmm1)
-  (emit '(cvtsd2ss :xmm0 :xmm1) '(movd :eax :xmm0) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float)))
+  (compute-unchecked args)
+  (emit '(cvtsd2ss :xmm0 :xmm0) '(movd :eax :xmm0) '(shl :rax 32) `(or :rax ,(djos-constants:widetag :single-float)))
   (pa-end)
   (single ctx))
-
-(defprim djos-system::%single-to-double (1) (args ctx)
-  "Extract an immediate single's high 32 bits, widen to double precision and box the result."
-  (cg-args args)
-  (pa-begin)
-  (emit '(shr :rax 32) '(movd :xmm1 :eax) '(cvtss2sd :xmm0 :xmm1))
-  (emit-box-double) (pa-end) (single ctx))
 
 (defprim djos-system::%single-bits (1) (args ctx)
   "Return an immediate single's 32 IEEE bits as a nonnegative fixnum, preserving its sign bit."

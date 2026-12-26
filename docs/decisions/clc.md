@@ -1054,3 +1054,42 @@ a function of a lower debugger level.
 
 **Limits.** Interpreted calls leave no frame of their own: their forms are shown after macro expansion, with the
 function's name. Runtime code that does not record its arguments shows as `(car ...)`.
+
+## D217. Inferred types, and double-floats kept unboxed
+**Problem.** D183 computes an expression of floats in registers, but its result was still an object: a loop that added to a
+double-float allocated 32 bytes a turn. Nothing carried what one expression proves to the next, so only declarations
+helped, and only within an expression.
+
+**Decision.** A phase between lifting (D178) and code generation, `clc-types.lisp`, infers types and chooses what to unbox.
+- **Types** are sets of number classes (integer, ratio, single and double, each float split at zero by its sign, everything
+  else) and a range of the integers among them. They come from literals, checked declarations, arithmetic, tests (`(< i n)`
+  narrows I in the branch where it holds; so do tests for fixnums and single-floats), followed through assignments, loops, exits and the calls of
+  lifted functions. A loop's types are found by repetition; a range that keeps growing loses its bound.
+- **Nothing is trusted that the program could change.** A global function's name proves nothing, except where the code checks
+  the result. Declared element types of arrays stay hints (D183).
+- **Places** are variables, parameters of lifted functions and their results. One can be unboxed if all its values are proved
+  double-floats and no closure reaches it. Boxing costs an allocation, so each place's savings and costs are counted, weighted
+  by the loops around them; places that lose are taken back until none does. A variable passed to a function on
+  every turn stays an object.
+- **The word** of an unboxed double-float is its 64 bits inverted. Stacks are scanned as ambiguous roots, and the bits of
+  a small denormalized number could be taken for a pointer and rewritten. Inverted, only a NaN that no operation makes looks
+  so, and that one's payload is changed. So the collector, thread switches and interrupts need no map of the frame.
+- **In registers** besides `+ - * /`: `sqrt`, `abs`, one-argument `-`, and `coerce` and `float` to a float format. The slow path
+  calls the global function, as before, so errors and complex roots are the same. The runtime's unchecked primitives
+  (`%d+` and the like) combine too, which speeds up `sin` and `cos`.
+- **INCF's temporary.** The optimizer puts a macro's temporary in the place of its only use if that is evaluated first
+  (`fold-temporary`). A sum of products then stays in registers even when array elements are not proved floats.
+  Only uninterned names are folded, so the debugger loses no variable of the source.
+- **Ranges** also drop overflow checks and slow paths that `integer-bounds` could not (D183's bounds saw one expression).
+- **Debugging.** Bit 30 of a DBG1 location (`+raw-double-location+`) marks an unboxed word. The debugger, the stepper,
+  lexical environments and the disassembler read it. A checkpoint (D138) saves such words as integers, since its
+  copy of the stack is scanned precisely.
+
+**Consequence.** A lifted function with an unboxed result makes a tail call only to others like it. A function that needs an
+object of that result calls it, then boxes: one more frame, not a chain of them, so D46 holds.
+
+**Relocations.** The compiler's own unit had 62,242 of the 65,535 relocations COFF can count, and this phase's source passed
+the limit. Calls of undefined functions now go through one jump in each unit, as allocations do.
+
+**Limits.** Global functions still take and return objects, arrays and structures hold objects, and single-floats are
+immediate already. `*infer-types*` false turns the phase off.

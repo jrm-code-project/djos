@@ -79,7 +79,7 @@ stubs, or else the address itself in hexadecimal."
                        (destructuring-bind (start end location name) record
                          (declare (ignore name))
                          (and (<= start address) (< address end)
-                              (<= 2 (logand location 7) 3) (= (ash location -3) slot))))
+                              (<= 2 (logand location 7) 3) (= (ash (djos-system::descriptor-location location) -3) slot))))
                      records))))
 
 (defun loads-constants? (instruction register)

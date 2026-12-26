@@ -35,6 +35,7 @@
 ;;;   - a BIND variable (not special) with no REF or SET whose value has no effect is no longer
 ;;;     bound (an unused FLET function, a propagated variable); a BIND left with none is its body;
 ;;;   - a LABELS function whose only use is its assignment is no longer bound;
+;;;   - a macro's temporary read once, before anything that could matter to its value, gives its place to that value;
 ;;;   - a BLOCK no RETURN exits is its body.
 
 (defvar *optimize* t "Whether the unit optimizes its functions (clc-unit.lisp PREPARE-FUNCTION).")
@@ -108,7 +109,8 @@ inlining eligible calls while preserving evaluation order."
     ((:ref)
      (let ((substitute (var/substitute (ref-node/var node))))
        (if substitute
-           (progn (optimizer-changed) substitute)
+           ;; a node of its own, since what is known of the variable differs from place to place
+           (progn (optimizer-changed) (if (ref-node? substitute) (make-ref-node (ref-node/var substitute)) substitute))
            node)))
     ((:if) (same-source node (simplify-if (simplify (if-node/test node)) (if-node/then node) (if-node/else node))))
     ((:seq) (same-source node (make-seq* (mapcar #'simplify (seq-node/nodes node)))))
@@ -316,9 +318,9 @@ effects and reachable local functions."
                    (progn (push var vars) (push (prune init) inits))))
              (bind-node/vars node) (bind-node/inits node))
        (let ((body (prune (bind-node/body node))))
-         (same-source node (if vars
-                               (make-bind-node (nreverse vars) (nreverse inits) body)
-                               body)))))
+         (same-source node (cond ((null vars) body)
+                                 ((and (null (rest vars)) (fold-temporary (first vars) (first inits) body)))
+                                 (t (make-bind-node (nreverse vars) (nreverse inits) body)))))))
     ((:block)
      (if (zerop (blk/returns (block-node/blk node)))
          (progn (optimizer-changed) (same-source node (prune (block-node/body node))))
@@ -329,6 +331,50 @@ effects and reachable local functions."
        (setf (fn/body fn) (prune (fn/body fn)))
        node))
     (t (map-node #'prune node))))
+
+;;; ---- Temporaries.  INCF binds its delta, then adds.  In (SETQ S (+ S (* X Y))) the product can stay in a register;
+;;; bound to a variable, it is an object unless inference proves its type.
+
+(defun fold-temporary (var init body)
+  "BODY with INIT in place of the only reference to VAR, a macro's temporary, if BODY evaluates that first; else NIL."
+  (when (and (null (symbol-package (var/name var)))
+             (not (var/special var)) (not (var/check var)) (not (var/assigned var)) (not (var/shared var))
+             (= (var/uses var) 1) (not (closure-node? init)))
+    (let ((folded (replace-first body var init)))
+      (when folded (optimizer-changed))
+      folded)))
+
+(defun replace-first (node var init)
+  "NODE with INIT in place of an operand of it that is a reference to VAR, if nothing evaluated before that could make a
+difference to INIT, or INIT to it; else NIL."
+  (flet ((operand (node)
+           (if (and (ref-node? node) (eq (ref-node/var node) var)) init (replace-first node var init)))
+         (indifferent? (node)
+           (or (const-node? node)
+               (and (ref-node? node) (not (eq (ref-node/var node) var))
+                    (let ((read (ref-node/var node)))
+                      (or (not (var/assigned read))
+                          (not (or (var/captured read) (var/shared read) (assigns? init read)))))))))
+    (case (node/kind node)
+      (:set (let ((value (operand (set-node/value node))))
+              (and value (same-source node (make-set-node (set-node/var node) value)))))
+      (:bind (let ((value (and (bind-node/inits node) (operand (first (bind-node/inits node))))))
+               (and value (same-source node (make-bind-node (bind-node/vars node) (cons value (rest (bind-node/inits node)))
+                                                            (bind-node/body node))))))
+      (:prim (when (member (prim-node/name node) '(+ - * / < > <= >= =))
+               (let next ((before '()) (args (prim-node/args node)))
+                 (when args
+                   (let ((value (operand (first args))))
+                     (cond (value (same-source node (make-prim-node (prim-node/name node) (revappend before (cons value (rest args))))))
+                           ((indifferent? (first args)) (next (cons (first args) before) (rest args)))))))))
+      (t nil))))
+
+(defun assigns? (node var)
+  "Does NODE itself, apart from the functions it makes, assign VAR?"
+  (or (and (set-node? node) (eq (set-node/var node) var))
+      (block children
+        (map-children (lambda (child) (when (assigns? child var) (return-from children t))) node)
+        nil)))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Clearing the analysis

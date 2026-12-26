@@ -575,7 +575,8 @@ across the entire unit. Interned symbols and other atomic constants need no tabl
 
 (defun prepare-function (fn)
   "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it, lifts its local functions and
-hoists and drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*.  Returns FN."
+hoists and drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*, and
+infers its types.  Returns FN."
   (when *verify-ir* (verify-ir fn))
   (analyze-function fn)
   (when *verify-ir* (verify-ir fn :analyzed t))
@@ -584,7 +585,8 @@ hoists and drifts its closures (each of which analyzes it again), verifying its 
     (when *verify-ir* (verify-ir fn :analyzed t))
     (unless (or (fn/raw fn) (null *lambda-lifting*))
       (lift-and-drift fn)
-      (when *verify-ir* (map-unit-functions (lambda (fn) (verify-ir fn :analyzed t)) fn))))
+      (when *verify-ir* (map-unit-functions (lambda (fn) (verify-ir fn :analyzed t)) fn))
+      (when *infer-types* (infer-and-unbox fn))))
   fn)
 
 (defun packed-literal-tree (tree)
@@ -974,6 +976,9 @@ only standalone raw entries, returning their verified byte bounds as a second va
              ;; relocation at each site would overflow COFF's 16-bit count in a unit the runtime's size
              (:label :clc-unit-alloc-trap)
              (jmp :generic-alloc-trap)
+             ;; so does every call of a global function that is not defined: most of the compiler's relocations were those
+             (:label :clc-unit-undefined-function)
+             (jmp :clc-undefined-function)
              ;; and so do its float operations reach the runtime's routines, those it uses
              ,@(mapcan (lambda (routine)
                          (when (member (first routine) *unit-float-routines*)

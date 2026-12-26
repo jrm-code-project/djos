@@ -48,25 +48,42 @@
   "Prove an inclusive fixnum interval for NODE's primary value. Never infer from global
 function names. Bound the lookahead so nested arithmetic takes linear compilation time."
   (when (and *optimize* (not *restricted-code*) (plusp depth))
-    (case (node/kind node)
-      (:const (let ((n (const-node/value node)))
-                (when (and (integerp n) (immediate-constant? n)) (cons n n))))
-      (:ref (let ((var (ref-node/var node)))
-              (or (var/bounds var) (and (member var *guarded-fixnums*) (check-bounds :fixnum)))))
-      (:checked (check-bounds (checked-node/check node)))
-      (:prim
-       (let ((op (prim-node/name node)) (args (prim-node/args node)))
-         (case op
-           ((djos-system::%octet-ref djos-system::%mem-ref8) (check-bounds :octet))
-           (djos-system::%mem-ref16 '(0 . 65535))
-           (djos-system::%mem-ref32 '(0 . 4294967295))
-           (char-code '(0 . 2147483647))
-           ((+ - *) (arithmetic-bounds op (integer-bounds (first args) (1- depth))
-                                          (integer-bounds (second args) (1- depth))))))))))
+    (or (type-bounds (node/type node))
+        (derived-bounds node depth))))
+
+(defun type-bounds (type)
+  "The inclusive interval of the inferred TYPE's values if all are fixnums, else NIL (D217)."
+  (and (type-within? type +integer-class+)
+       (let ((bounds (cons (value-type/low type) (value-type/high type))))
+         (and (car bounds) (cdr bounds) (within-check? bounds :fixnum) bounds))))
+
+(defun derived-bounds (node depth)
+  "INTEGER-BOUNDS from the shape of NODE, looking DEPTH levels into it."
+  (case (node/kind node)
+    (:const (let ((n (const-node/value node)))
+              (when (and (integerp n) (immediate-constant? n)) (cons n n))))
+    (:ref (let ((var (ref-node/var node)))
+            (or (var/bounds var) (and (member var *guarded-fixnums*) (check-bounds :fixnum)))))
+    (:checked (check-bounds (checked-node/check node)))
+    (:prim
+     (let ((op (prim-node/name node)) (args (prim-node/args node)))
+       (case op
+         ((djos-system::%octet-ref djos-system::%mem-ref8) (check-bounds :octet))
+         (djos-system::%mem-ref16 '(0 . 65535))
+         (djos-system::%mem-ref32 '(0 . 4294967295))
+         (char-code '(0 . 2147483647))
+         ((+ - *) (arithmetic-bounds op (integer-bounds (first args) (1- depth))
+                                        (integer-bounds (second args) (1- depth)))))))))
 
 (defun cg-checked (value check ctx tail)
   "Keep a proven assertion transparent, including for tail calls. Otherwise check even
 an unused primary value, without replacing a plural result with a single one."
+  (when (eq ctx :double)
+    (return-from cg-checked
+      (if (member check '(nil :double-float))
+          ;; making an unboxed double-float of an object checks it
+          (let ((*tail* tail)) (cg value :double))
+          (progn (cg-checked value check :value nil) (unbox-word t)))))
   (multiple-value-bind (format certain) (if (float-check check) (float-format value) (values nil nil))
     (cond ((or (not check) (within-check? (integer-bounds value) check) (and certain (eq format check)))
            (let ((*tail* tail)) (cg value ctx)))
@@ -77,16 +94,17 @@ an unused primary value, without replacing a plural result with a single one."
              (check-primary-result check)))))
 
 (defun cg (node ctx)
-  "Emit NODE for effects (:EFFECT), its primary value (:VALUE), or all values (:MV). Only :MV
-can inherit tail position; nested nodes must be explicitly selected to inherit it again."
-  (let ((tail (and *tail* (eq ctx :mv))) (*tail* nil))
+  "Emit NODE for effects (:EFFECT), its primary value (:VALUE), all values (:MV), or, for :DOUBLE,
+an unboxed double-float (clc-floats.lisp). Only :MV, and :DOUBLE in a function that returns one, can inherit
+tail position; nested nodes must be explicitly selected to inherit it again."
+  (let ((tail (and *tail* (or (eq ctx :mv) (eq ctx :double)))) (*tail* nil))
     (if (and (node/source node) (not *restricted-code*) (not (fn/raw *fn*)))
         ;; the code of an expression whose source is recorded (D196) lies between two labels
         (let ((start (new-label "SOURCE")) (end (new-label "SOURCEEND")))
           (emit `(:label ,start))
           (cg-node node ctx tail)
           (emit `(:label ,end))
-          (frame-record start end (if (eq ctx :effect) 7 6) 0 (node/source node)))
+          (frame-record start end (if (eq ctx :effect) 7 6) 0 (node/source node) (eq ctx :double)))
         (cg-node node ctx tail))))
 
 (defun ltv-cell-offset (cell)
@@ -97,6 +115,7 @@ LOAD-TIME-VALUE cell before emitting a load or store."
 (defun cg-node (node ctx tail)
   "Dispatch an analyzed IR node to its LAP emitter. CTX selects the required values; TAIL permits
 frame replacement where no cleanup is pending. Restricted global calls use raw entry labels."
+  (when (eq ctx :double) (return-from cg-node (cg-double node tail)))
   (ecase (node/kind node)
     (:const (cg-constant (const-node/value node)) (single ctx))
     (:ltv-ref (emit `(mov :rax ,(slot 2))
@@ -107,13 +126,14 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
      (let ((offset (ltv-cell-offset (ltv-init-node/cell node))))
        (barriered-store `(@ (+ :r8 ,offset)) :rax))
      (single ctx))
-    (:ref (load-var (ref-node/var node)) (single ctx))
+    (:ref (unless (eq ctx :effect) (load-var (ref-node/var node))) (single ctx))
     (:value-cell (load-var-cell (value-cell-node/var node)) (single ctx))
     (:checked (cg-checked (checked-node/value node) (checked-node/check node) ctx tail))
     (:set
      (let ((var (set-node/var node)))
-       (cg-checked (set-node/value node) (var/check var) :value nil)
+       (cg-checked (set-node/value node) (var/check var) (if (var-raw? var) :double :value) nil)
        (store-var var)
+       (when (and (var-raw? var) (not (eq ctx :effect))) (box-word))
        (single ctx)))
     (:gref (cg-gref (gref-node/name node)) (single ctx))
     (:gset (cg-gset (gset-node/name node) (gset-node/value node)) (single ctx))
@@ -127,11 +147,23 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
     (:mvbind (cg-bind (mvbind-node/vars node) nil (mvbind-node/form node) (mvbind-node/body node) ctx tail))
     (:closure (cg-closure (closure-node/fn node)) (single ctx))
     (:call (cg-call (call-node/callee node) (call-node/args node) tail))
-    (:kcall (cg-known-call (kcall-node/fn node) (kcall-node/args node) tail))
-    (:gcall (if *restricted-code*
-                (cg-prim (sys "%RAW-CALL")
-                         (cons (const (gcall-node/name node)) (gcall-node/args node)) ctx)
-                (cg-gcall (gcall-node/name node) (gcall-node/args node) tail)))
+    (:kcall (let ((raw? (result-raw? (kcall-node/fn node))))
+              ;; what is left to do after the call takes one more frame, never a chain of them: a function with
+              ;; an unboxed result leaves its own tail only to others like it
+              (cg-known-call (kcall-node/fn node) (kcall-node/args node) (and tail (not raw?)))
+              (when raw?
+                (unless (eq ctx :effect) (box-word))
+                (single ctx))))
+    (:gcall (cond (*restricted-code*
+                   (cg-prim (sys "%RAW-CALL")
+                            (cons (const (gcall-node/name node)) (gcall-node/args node)) ctx))
+                  ((cg-float-call (gcall-node/name node) (gcall-node/args node) ctx))
+                  ;; the inference trusted the function's name (TRUSTED-DOUBLE?)
+                  ((double-node? node)
+                   (cg-gcall (gcall-node/name node) (gcall-node/args node))
+                   (check-primary-result :double-float)
+                   (single ctx))
+                  (t (cg-gcall (gcall-node/name node) (gcall-node/args node) tail))))
     (:gfun (cg-gfun (gfun-node/name node)) (single ctx))
     (:prim (if (and tail (eq (prim-node/name node) 'djos-system::%apply))
                (cg-apply (prim-node/args node) ctx t)
@@ -224,12 +256,13 @@ VALUE-SLOT in this thread."
 (defvar *frame-records* nil
   "Debug ranges in the current unit, in reverse emission order.")
 
-(defun frame-record (start end kind index name)
+(defun frame-record (start end kind index name &optional raw?)
   "Record a descriptor location valid in [START,END). KIND is 0 for the
 frame, 1 for a positional argument, 2/3 for a slot and 4/5 for a capture
 (odd means boxed for slots and captures). KIND 6 is an expression whose value is in
-RAX at END, 7 one evaluated for effect; NAME, a string, is its source (D196)."
-  (push (list start end (+ kind (* 8 index)) (if name (string name) ""))
+RAX at END, 7 one evaluated for effect; NAME, a string, is its source (D196).
+RAW? marks an unboxed double-float in place of the descriptor (D217)."
+  (push (list start end (+ kind (* 8 index) (if raw? djos-constants:+raw-double-location+ 0)) (if name (string name) ""))
         *frame-records*))
 
 (defun frame-data (entry)
@@ -254,7 +287,7 @@ The last two dwords locate it without relying on a function's global name."
 (defun frame-variable (start end var kind index)
   "Record a lexical binding and whether its value lives in a shared cell."
   (when (frame-variable? var)
-    (frame-record start end (if (var-boxed? var) (1+ kind) kind) index (var/name var))))
+    (frame-record start end (if (var-boxed? var) (1+ kind) kind) index (var/name var) (var-raw? var))))
 
 (defun cg-bind (vars inits mv-form body ctx &optional tail)
   "Stage parallel INITS or the values of MV-FORM in frame slots, padding missing values with NIL.
@@ -283,14 +316,17 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                     `(mov ,(slot (car rest)) :r8))))
           (emit `(:label ,done))
           (mapc (lambda (var temp)
-                  (when (var/check var)
+                  (when (or (var/check var) (var-raw? var))
                     (emit `(mov :rax ,(slot temp)))
-                    (check-primary-result (var/check var))))
+                    (when (var/check var) (check-primary-result (var/check var)))
+                    (when (var-raw? var)
+                      (unbox-word nil)
+                      (emit `(mov ,(slot temp) :rax)))))
                 vars temps))
         (mapc (lambda (var init temp)
                 "Save INIT's primary result in TEMP before any of the parallel bindings takes effect."
                 ;; a value cell given to a lifted function is not itself the value
-                (cg-checked init (and (not (eq (var/shared var) :given)) (var/check var)) :value nil)
+                (cg-checked init (and (not (eq (var/shared var) :given)) (var/check var)) (if (var-raw? var) :double :value) nil)
                 (emit `(mov ,(slot temp) :rax)))
               vars inits temps))
     (let ((specials 0) (remaining inits))
@@ -427,7 +463,7 @@ thread also learns that the heap is low; nothing is pending in tail position tha
       (incf index)
       (let ((var (cond ((ref-node? arg) (ref-node/var arg)) ((value-cell-node? arg) (value-cell-node/var arg)))))
         (unless (and var (eq (var/owner var) *fn*) (eql (var/parameter var) index))
-          (cg arg :value)
+          (cg arg (if (parameter-raw? *fn* index) :double :value))
           (push-rax)
           (push `(mov (@ (+ :rbp ,(+ 8 (* 8 (- n index))))) :rax) stores))))
     (dolist (store stores) (pop-reg :rax) (emit store))
@@ -443,8 +479,8 @@ unit's constants, and the current function's own closure serves."
   (when (and tail (eq fn *fn*) (zerop (fn/nopt fn)) (not (fn/rest? fn)))
     (return-from cg-known-call (cg-self-tail-call args)))
   (push fn *pending-fns*)
-  (let ((n (length args)) (base *base*) (depth *depth*) (label (fn-entry-label fn)))
-    (push-arguments args)
+  (let ((n (length args)) (base *base*) (depth *depth*) (label (fn-entry-label fn)) (index -1))
+    (dolist (arg args) (cg arg (if (parameter-raw? fn (incf index)) :double :value)) (push-rax))
     (emit `(mov :rax ,(slot 0)))
     (if tail
         (emit-tail-call n label)
@@ -462,7 +498,7 @@ original symbol to the undefined-function handler."
           '(mov :ecx :eax) `(and :ecx ,djos-constants:+lowtag-mask+)
           `(cmp :ecx ,djos-constants:+fun-lowtag+) `(je ,ok)
           '(mov :rax :r8)
-          '(call :clc-undefined-function)
+          '(call :clc-unit-undefined-function)
           `(:label ,ok))))
 
 (defun cg-gcall (symbol args &optional tail)
@@ -755,10 +791,10 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
         (let ((index -1))
           (dolist (name (append required (mapcar #'first optional)))
             (incf index)
-            (when (symbol-package name) (frame-record body-start end 1 index name)))))
+            (when (symbol-package name) (frame-record body-start end 1 index name (parameter-raw? fn index))))))
       (let ((index 1))
         (dolist (v (fn/free fn)) (frame-variable body-start end v 4 (incf index)))))
-    (let ((*tail* t)) (cg (fn/body fn) :mv))
+    (let ((*tail* t)) (cg (fn/body fn) (if (result-raw? fn) :double :mv)))
     (emit '(mov :rdx :rax) '(mov :rsp :rbp) '(pop :rbp) '(ret))
     (when end (emit `(:label ,end)))
     (let* ((nslots *nslots*)

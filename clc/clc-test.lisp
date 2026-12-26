@@ -588,7 +588,7 @@ which waits for its connection first: otherwise the next guest would count the s
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials" "inlining" "lifting" "open-coded" "declared-floats")
+    "specials" "inlining" "lifting" "open-coded" "declared-floats" "unboxed-floats")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 
@@ -7637,6 +7637,136 @@ surviving IR markers without depending on generated names or surrounding tree sh
       (is (eq :double-float (djos-clc::var/elements (var-of '(cl:let ((v a)) (declare (type (simple-array double-float (* *)) v)) v)))))
       (is (null (djos-clc::var/elements (var-of '(cl:let ((v a)) (declare (type (simple-array fixnum (*)) v)) v))))))))
 
+;;; ---- type inference and unboxed double-floats (D217)
+
+(defun unboxed-names (form)
+  "The names of the variables that FORM's functions keep unboxed, and :PARAMETER and :RESULT for each such parameter and
+result of a lifted function, in the order of their code."
+  (let ((root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (names '()))
+    (djos-clc::optimize-function root)
+    (djos-clc::lift-and-drift root)
+    (djos-clc::infer-and-unbox root)
+    (labels ((note (vars)
+               (dolist (var vars) (when (djos-clc::var-raw? var) (push (intern (string (djos-clc::var/name var)) "KEYWORD") names))))
+             (walk (node)
+               (case (djos-clc::node/kind node)
+                 (:bind (note (djos-clc::bind-node/vars node)))
+                 (:mvbind (note (djos-clc::mvbind-node/vars node)))
+                 (:closure (walk (djos-clc::fn/body (djos-clc::closure-node/fn node)))))
+               (djos-clc::map-children #'walk node)))
+      (djos-clc::map-unit-functions
+       (lambda (fn)
+         (dotimes (i (length (djos-clc::fn/parameters fn))) (when (djos-clc::parameter-raw? fn i) (push :parameter names)))
+         (walk (djos-clc::fn/body fn))
+         (when (djos-clc::result-raw? fn) (push :result names)))
+       root))
+    (nreverse names)))
+
+(test inferred-types
+  "The types arithmetic and tests give: classes of numbers, ranges of integers, signs of floats."
+  (flet ((arithmetic (name left right)
+           (let ((type (djos-clc::arithmetic-type name left right)))
+             (list (djos-clc::value-type/classes type) (djos-clc::value-type/low type) (djos-clc::value-type/high type))))
+         (range (low high) (djos-clc::integer-type low high)))
+    (is (equal (list djos-clc::+integer-class+ 1 30) (arithmetic '+ (range 0 10) (range 1 20))))
+    (is (equal (list djos-clc::+integer-class+ -20 9) (arithmetic '- (range 0 10) (range 1 20))))
+    (is (equal (list djos-clc::+integer-class+ -100 50) (arithmetic '* (range -10 5) (range 0 10))))
+    (is (equal (list djos-clc::+integer-class+ 0 nil) (arithmetic '+ (range 0 nil) (range 0 5))))
+    (is (djos-clc::type-within? (djos-clc::arithmetic-type '* djos-clc::+double-type+ djos-clc::+double-type+) djos-clc::+doubles+))
+    (is (djos-clc::type-within? (djos-clc::arithmetic-type '+ djos-clc::+single-type+ (range 0 5)) djos-clc::+singles+))
+    ;; a product with an exact zero is rational or a float, as the implementation likes: DJOS gives a float
+    (is (djos-clc::type-within? (djos-clc::arithmetic-type '* djos-clc::+double-type+ (range nil nil)) djos-clc::+doubles+))
+    ;; nothing is known of a sum with what may be no real number
+    (is (not (djos-clc::type-within? (djos-clc::arithmetic-type '+ djos-clc::+double-type+ djos-clc::+any-type+) djos-clc::+doubles+)))))
+
+(test unboxed-choices
+  "Which variables, parameters and results are kept unboxed (D217): those proved to be double-floats that are computed
+more often than an object of them is needed."
+  (flet ((loop-of (init step &optional (result 's))
+           `(lambda (n x)
+              (cl:let ((s ,init) (i 0))
+                (block nil
+                  (tagbody top (if (>= i n) (return-from nil ,result) nil) (setq s ,step) (setq i (+ i 1)) (go top)))))))
+    ;; proved from the initial value and every assignment, without a declaration
+    (is (equal '(:s) (unboxed-names (loop-of 0d0 '(+ s (* i 0.5d0))))))
+    (is (equal '(:s) (unboxed-names (loop-of 0d0 '(- (sqrt (abs s)) 1d0)))) "the root of an absolute value is real")
+    (is (null (unboxed-names (loop-of 0d0 '(sqrt (- s 1d0))))) "the root of a negative number is complex")
+    ;; X may be anything, so the sum may be
+    (is (null (unboxed-names (loop-of 0d0 '(+ s x)))))
+    (is (null (unboxed-names (loop-of 0 '(+ s 0.5d0)))) "starts as an integer")
+    (is (null (unboxed-names (loop-of 0.0 '(+ s 0.5)))) "a single-float is immediate already")
+    ;; an object is needed as often as one is computed
+    (is (null (unboxed-names (loop-of 0d0 '(progn (f s) (+ s 1d0))))))
+    ;; assigned and closed over: other functions reach it
+    (is (null (unboxed-names (loop-of 0d0 '(progn (g (lambda () s)) (+ s 1d0))))))
+    ;; a loop by calls: the parameter and what the function returns
+    (is (equal '(:parameter :acc :result)
+               (unboxed-names '(lambda (n)
+                                (labels ((next (i acc) (if (= i n) acc (next (+ i 1) (+ acc 0.5d0))))) (+ 1d0 (next 0 0d0)))))))
+    ;; a result of two kinds is an object
+    (is (not (member :result (unboxed-names '(lambda (n)
+                                              (labels ((next (i acc) (if (= i n) :done (next (+ i 1) (+ acc 0.5d0))))) (next 0 0d0)))))))
+    ;; declarations are checked, so they prove
+    (is (equal '(:s) (unboxed-names '(lambda (n a)
+                                      (cl:let ((s 0d0) (i 0))
+                                        (declare (double-float s))
+                                        (block nil
+                                          (tagbody top (if (>= i n) (return-from nil s) nil) (setq s (+ s (f i))) (setq s (* s 2d0))
+                                             (setq i (+ i 1)) (go top))))))))))
+
+(test unboxed-code
+  "Unboxed double-floats on the target (D217): loops of them allocate nothing, and their words survive collections and
+preemption, whatever their bits look like."
+  (let ((output
+          (boot-split
+           '((defun uc-sum (n) (declare (fixnum n)) (let ((s 0d0)) (dotimes (i n s) (setq s (+ s (* i 0.5d0))))))
+             (defun uc-call (n) (declare (fixnum n)) (labels ((next (i acc) (if (= i n) acc (next (+ i 1) (+ (* acc 0.5d0) 1d0))))) (next 0 0d0)))
+             (defun uc-dot (a n) (declare (type (simple-array double-float (*)) a) (fixnum n))
+               (let ((s 0d0)) (declare (double-float s)) (dotimes (i n s) (incf s (* (aref a (logand i 3)) 0.5d0)))))
+             (defun uc-root (n) (declare (fixnum n)) (let ((s 2d0)) (dotimes (i n s) (setq s (sqrt (+ (abs (- s)) 1d0))))))
+             (defun uc-allocated (f &rest arguments)
+               ;; the collections of a run that would need dozens with one object a step
+               (let ((before (djos-system::gc-count))) (apply f arguments) (- (djos-system::gc-count) before)))
+             (format t "~&LOOPS ~S~%"
+                     (list (uc-allocated #'uc-sum 5000000) (uc-allocated #'uc-call 5000000) (uc-allocated #'uc-root 5000000)
+                           (uc-allocated #'uc-dot (make-array 4 :element-type 'double-float :initial-element 1.5d0) 5000000)))
+             ;; words that would be fixnums, conses, functions and objects of either half of the address space
+             (defun uc-hold (a b c n)
+               (declare (double-float a b c) (fixnum n))
+               (let ((x (* a 1d0)) (y (* b 1d0)) (z (* c 1d0)))
+                 (dotimes (i n) (make-array 500 :initial-element i) (setq x (- (- x)) y (abs y) z (+ z 0d0)))
+                 (list x y z)))
+             (defun uc-same? (a b c n) (equal (uc-hold a b c n) (list a b c)))
+             (defun uc-from-bits (high low) (djos-system::make-double-from-halves high low))
+             (format t "~&HELD ~S~%"
+                     (list (uc-same? 0.1d0 0.5d0 1.7976931348623157d308 20000)
+                           ;; denormalized: the bits of small addresses, with each pointer's low bits
+                           (uc-same? (uc-from-bits 0 #x20000007) (uc-from-bits 2 #x0000000F) (uc-from-bits 2 #x0000100B) 20000)
+                           (uc-same? (uc-from-bits 0 1) (uc-from-bits #x7FFF 3) (uc-from-bits 1 #x10000003) 20000)))
+             (let ((threads (mapcar (lambda (k)
+                                      (djos-system::make-thread (lambda ()
+                                                     (let ((r '()))
+                                                       (dotimes (i 40 (every #'identity r))
+                                                         (push (= (uc-sum 100000) 2.499975d9) r)
+                                                         (push (uc-same? (+ k 0.1d0) (uc-from-bits 2 (+ 7 (* 16 k))) 3d0 200) r))))))
+                                    '(1 2 3 4))))
+               (dotimes (i 200000) (make-array 1000))
+               (format t "~&THREADS ~S~%" (mapcar #'djos-system::join-thread threads)))
+             (format t "~&NAN ~S~%" (let ((nan (uc-from-bits #x-1 #xFFFFFFFF)))
+                                      (labels ((keep (x n) (declare (double-float x)) (if (= n 0) (list :kept) (keep (max x x) (- n 1))))) (keep nan 3))))
+             (defun uc-polynomial (coefficients x)
+               (declare (double-float x))
+               (let ((acc 0d0)) (declare (double-float acc)) (dolist (c coefficients acc) (setq acc (+ (* acc x) (the double-float c))))))
+             (format t "~&WRONG ~S~%" (list (uc-polynomial '(1d0 2d0) 2d0)
+                                            (handler-case (uc-polynomial '(1d0 2) 2d0) (type-error (c) (list :type (type-error-datum c))))))
+             (format t "~&VERIFY ~S~%" (djos-system::gc-verify)))
+           :memory 2048 :timeout 200)))
+    (is (search "LOOPS (0 0 0 0)" output) "~A" output)
+    (is (search "HELD (T T T)" output) "~A" output)
+    (is (search "THREADS (T T T T)" output) "~A" output)
+    (is (search "WRONG (4.0d0 (:TYPE 2))" output) "~A" output)
+    (is (search "VERIFY 0" output) "~A" output)))
+
 (test optimizer-inline-policy
   "Check call boundaries and declaration shadowing directly in optimized IR."
   (is (ir-contains? (optimized-sexp '(flet ((h (x) (f x))) (declare (notinline h)) (h 1))) :call))
@@ -7714,8 +7844,8 @@ surviving IR markers without depending on generated names or surrounding tree sh
 (test optimizer-inlines
   "Check argument evaluation, optional defaults, rest lists and local exits after inlining
 immediate lambdas and single-use FLET functions.  Keep bad-arity calls and reused closures."
-  ;; a lambda called in place: its parameter becomes the argument's variable
-  (is (equal '(:bind ((:var "ARG")) ((:gcall g ())) (:gcall f ((:ref (:var "ARG")))))
+  ;; a lambda called in place: its parameter is bound to the argument, without a temporary
+  (is (equal '(:bind ((:var x)) ((:gcall g ())) (:gcall f ((:ref (:var x)))))
              (plain-names (optimized-sexp '((lambda (x) (f x)) (g))))))
   ;; constant arguments propagate; a missing optional argument takes its default
   (is (equal '(:gcall f ((:const 1) (:const 2)))
