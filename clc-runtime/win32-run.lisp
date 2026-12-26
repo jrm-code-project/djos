@@ -1,95 +1,10 @@
 ;;; -*- mode: lisp; -*-
-;;;; Win32 programs: PE images and running a program.
+;;;; Win32 programs: PE images (read by pe.lisp, D214) and running a program.
 ;;;; Part of the Win32 runtime begun in win32.lisp.
 
 (in-package "DJOS-SYSTEM")
 
 ;;; ---- PE images
-
-(defun w-pe-header (bytes)
-  "Check the MZ and PE signatures and x64 PE32+ header in BYTES, returning the PE offset or
-signalling an error."
-  (unless (and (> (length bytes) #x40) (= (aref bytes 0) 77) (= (aref bytes 1) 90))
-    (error "Not a PE image: no MZ header."))
-  (let ((pe (little-endian-u32 bytes #x3C)))
-    (unless (and (< (+ pe 24) (length bytes)) (= (little-endian-u32 bytes pe) #x4550))
-      (error "Not a PE image: no PE signature."))
-    (unless (= (u16 bytes (+ pe 4)) #x8664) (error "Not an x64 image."))
-    (unless (= (u16 bytes (+ pe 24)) #x20B) (error "Not a PE32+ image."))
-    pe))
-
-(defun w-directory (image pe k)
-  "The RVA and size of data directory K."
-  (values (little-endian-u32 image (+ pe 24 112 (* 8 k))) (little-endian-u32 image (+ pe 24 112 (* 8 k) 4))))
-
-(defun w-image (bytes)
-  "The PE file BYTES laid out at its RVAs: an octet vector of SizeOfImage bytes; and the offset of
-its PE header."
-  (let* ((pe (w-pe-header bytes))
-         (sections (u16 bytes (+ pe 6)))
-         (table (+ pe 24 (u16 bytes (+ pe 20))))
-         (image (make-array (little-endian-u32 bytes (+ pe 24 56)) :element-type '(unsigned-byte 8) :initial-element 0)))
-    (replace image bytes :end2 (min (length bytes) (little-endian-u32 bytes (+ pe 24 60))))
-    (dotimes (k sections)
-      (let* ((s (+ table (* 40 k)))
-             (rva (little-endian-u32 bytes (+ s 12))) (raw-size (little-endian-u32 bytes (+ s 16))) (raw (little-endian-u32 bytes (+ s 20)))
-             (size (min raw-size (max (little-endian-u32 bytes (+ s 8)) raw-size))))
-        (when (> raw-size 0)
-          (when (> (+ rva size) (length image)) (error "A section lies outside the image."))
-          (replace image bytes :start1 rva :start2 raw :end2 (min (length bytes) (+ raw size))))))
-    (values image pe)))
-
-(defun w-relocate (image pe delta)
-  "Apply IMAGE's 64-bit and 32-bit base relocations in place for DELTA using the header at PE."
-  (multiple-value-bind (rva size) (w-directory image pe 5)
-    (when (and (/= delta 0) (= rva 0))
-      (error "The image cannot go at its preferred base and has no relocations."))
-    (when (/= delta 0)
-      (let ((at rva))
-        (let next ()
-          (when (< at (+ rva size))
-            (let ((page (little-endian-u32 image at)) (block (little-endian-u32 image (+ at 4))))
-              (unless (< block 8)
-                (for-each-in-range (+ at 8) (+ at block)
-                  (lambda (e)
-                    (let* ((entry (u16 image e)) (where (+ page (logand entry 4095))))
-                      (case (ash entry -12)
-                        (10 (put-u64 image where (ldb (byte 64 0) (+ (u64 image where) delta))))
-                        (3 (put-u32 image where (ldb (byte 32 0) (+ (little-endian-u32 image where) delta))))
-                        (0)
-                        (t (error "A relocation of type ~D." (ash entry -12))))))
-                  2)
-                (incf at block)
-                (next)))))))))
-
-(defun w-cstring-in (image at)
-  "Read a byte string from offset AT in IMAGE up to the first NUL or the end of the image."
-  (map 'string #'code-char (subseq image at (position 0 image :start at))))
-
-(defun w-exports (image pe base module)
-  "Index the PE exports in IMAGE by name and ordinal in MODULE, converting RVAs to addresses using
-BASE."
-  (multiple-value-bind (rva size) (w-directory image pe 0)
-    (declare (ignore size))
-    (unless (= rva 0)
-      (let ((ordinal-base (little-endian-u32 image (+ rva 16))) (functions (little-endian-u32 image (+ rva 20)))
-            (names (little-endian-u32 image (+ rva 24))) (function-table (little-endian-u32 image (+ rva 28)))
-            (name-table (little-endian-u32 image (+ rva 32))) (ordinal-table (little-endian-u32 image (+ rva 36))))
-        (dotimes (k functions)
-          (let ((f (little-endian-u32 image (+ function-table (* 4 k)))))
-            (unless (= f 0) (setf (gethash (+ ordinal-base k) (w-module/ordinals module)) (+ base f)))))
-        (dotimes (k names)
-          (let ((name (w-cstring-in image (little-endian-u32 image (+ name-table (* 4 k)))))
-                (index (u16 image (+ ordinal-table (* 2 k)))))
-            (setf (gethash name (w-module/exports module))
-                  (+ base (little-endian-u32 image (+ function-table (* 4 index)))))))))))
-
-(defun w-section-protection (characteristics)
-  "Derive mapping permission bits from PE section CHARACTERISTICS, adding read access for executable
-code."
-  (logior (if (logtest characteristics #x40000000) 1 0)
-          (if (logtest characteristics #x80000000) 2 0)
-          (if (logtest characteristics #x20000000) 5 0)))
 
 (defconstant +w-missing-stubs+ #x12000 "The system image's offset of the stubs of missing imports, past its data page (D150, D151).")
 (defconstant +w-missing-limit+ 512 "The stubs of missing imports a program can have (D150).")
@@ -132,95 +47,107 @@ there: it is better than the few functions of it that UCRTBASE stands in for, ha
   (call-with-mutex (process/memory-lock process)
                    (lambda () (setf (process/maps process) (cons (make-vma start end protection) (process/maps process))))))
 
+(defun w-claim-base (w preferred size)
+  "Claim SIZE bytes of the program's address space for an image: at PREFERRED, or as many steps of 256 MiB above it
+as it takes to miss the other images.  Returns the address.  An image claims it before the DLLs it needs load."
+  (let next ((base preferred))
+    (cond ((some (lambda (claim) (and (< base (cdr claim)) (< (car claim) (+ base size)))) (win32/claims w))
+           (next (+ base #x10000000)))
+          (t (push (cons base (+ base size)) (win32/claims w)) base))))
+
+(defun w-library-wanted (process w path name)
+  "The module of the DLL NAME that the image at the Windows path PATH wants: one loaded already or Windows' own, else
+the file beside the image or in System32, loaded now; NIL when there is none."
+  (or (and (not (w-own-runtime? w path name)) (w-module-named name))
+      (some (lambda (directory)
+              (let* ((file (concatenate 'string directory name)) (key (w-find-file file)))
+                (and key (w-load-module process w name file key))))
+            (list (subseq path 0 (1+ (position #\\ path :from-end t))) "C:\\Windows\\System32\\"))))
+
+(defun w-import-resolver (process w path)
+  "BIND-PE-IMPORTS's resolver for the image at the Windows path PATH: each DLL is loaded first.  What a system DLL
+lacks, for the image or for a forwarded export of the DLL it imports from, is a stub (W-MISSING-STUB)."
+  (lambda (library)
+    (let ((wanted (w-library-wanted process w path library)))
+      (and wanted
+           (lambda (import)
+             (multiple-value-bind (address module name) (w-export wanted import)
+               (or address
+                   (and module (w-module/system module)
+                        (w-missing-stub process w (if (eq module wanted) library (w-module/name module)) name)))))))))
+
+(defun w-record-exports (module)
+  "Enter the exports of MODULE's image in its tables, by name and by ordinal: addresses, and the texts of forwarded
+ones, which W-EXPORT follows."
+  (for-each-pe-export (w-module/image module) (w-module/pe module)
+    (lambda (export target)
+      (setf (gethash export (if (integerp export) (w-module/ordinals module) (w-module/exports module)))
+            (if (stringp target) target (+ (w-module/base module) target))))))
+
+(defun w-load-forwarded-libraries (process w module)
+  "Load the DLLs that MODULE's forwarded exports name and put them before it among the modules, as the DLLs it imports
+from are.  Windows loads one when an export forwarded to it is first asked for; here GetProcAddress cannot, since it
+may not call DllMain.  MODULE is one of the modules already, so DLLs that forward to each other end.  One that cannot
+be loaded is reported, and what is forwarded to it is no export."
+  (let ((libraries '()))
+    (flet ((note (export target)
+             "Collect the DLL that TARGET, if it is a forwarder, names."
+             (declare (ignore export))
+             (let ((library (and (stringp target) (parse-pe-forwarder target))))
+               (when library (pushnew (w-library-file-name library) libraries :test #'string-equal)))))
+      (maphash #'note (w-module/ordinals module))
+      (maphash #'note (w-module/exports module)))
+    (when libraries
+      (dolist (library (sort libraries #'string<))
+        (handler-case (w-library-wanted process w (w-module/path module) library)
+          (error (condition) (format (process/error-output process) "~&DJOS: ~A~%" condition))))
+      (setf (win32/modules w) (append (remove module (win32/modules w)) (list module))))))
+
+(defun w-record-tls (module)
+  "Enter MODULE's thread-local storage, from its laid-out and relocated image: the template, the index's address and
+the zeros after the template, and the callbacks."
+  (let* ((image (w-module/image module)) (rva (pe-directory (w-module/pe module) +pe-tls-directory+)))
+    (when rva
+      (setf (w-module/tls module)
+            (list (u64 image rva) (u64 image (+ rva 8)) (u64 image (+ rva 16)) (little-endian-u32 image (+ rva 32))))
+      (let ((callbacks (u64 image (+ rva 24))))
+        (unless (zerop callbacks)
+          (setf (w-module/callbacks module)
+                (let next ((at (- callbacks (w-module/base module))) (found '()))
+                  (let ((callback (u64 image at)))
+                    (if (zerop callback) (nreverse found) (next (+ at 8) (cons callback found)))))))))))
+
+(defun w-map-module (process module)
+  "Put MODULE's image into PROCESS's memory, each part with the rights that its section asks for."
+  (let ((space (process/space process)) (base (w-module/base module)))
+    (unless (map-user-range space base (+ base (page-up (w-module/size module))))
+      (error "No memory left for ~A." (w-module/path module)))
+    (w-write base (w-module/image module))
+    (for-each-pe-mapping (w-module/pe module)
+      (lambda (start end rights)
+        (protect-pages space (+ base start) (+ base end) rights)
+        (w-add-mapping process (+ base start) (+ base end) rights)))))
+
 (defun w-load-module (process w name path key)
   "Loads the PE image in the file KEY (Windows path PATH), or the octets KEY, into PROCESS, its DLLs
 first; returns its W-MODULE."
-  (let ((bytes (if (stringp key) (w-file-octets key) key)))
+  (let ((bytes (if (stringp key) (w-file-octets key) key)) (*w* w))
     (unless bytes (error "There is no file ~A." path))
-    (multiple-value-bind (image pe) (w-image bytes)
-      (let* ((preferred (u64 image (+ pe 24 24)))
-             (size (little-endian-u32 image (+ pe 24 56)))
-             (dll (logtest (u16 image (+ pe 22)) #x2000))
-             (base (let ((b preferred))
-                     (let next ()
-                       (when (some (lambda (claim) (and (< b (cdr claim)) (< (car claim) (+ b size)))) (win32/claims w))
-                         (setq b (+ b #x10000000))
-                         (next)))
-                     ;; claimed now: the DLLs it needs load before it is one of the modules
-                     (push (cons b (+ b size)) (win32/claims w))
-                     b))
-             (module (make-w-module (string-downcase name) path base size))
-             (missing '()))
-        (setf (w-module/dll module) dll (w-module/image module) image)
-        (w-relocate image pe (- base preferred))
-        (w-exports image pe base module)
-        ;; its imports, each DLL loaded first
-        (multiple-value-bind (rva isize) (w-directory image pe 1)
-          (declare (ignore isize))
-          (unless (= rva 0)
-            (let next ((d rva))
-              (unless (= (little-endian-u32 image (+ d 12)) 0)
-                (let* ((dll-name (w-cstring-in image (little-endian-u32 image (+ d 12))))
-                       (target (or (and (not (w-own-runtime? w path dll-name)) (let ((*w* w)) (w-module-named dll-name)))
-                                   (let* ((dir (subseq path 0 (1+ (position #\\ path :from-end t))))
-                                          (dll-path (concatenate 'string dir dll-name))
-                                          (dll-key (let ((*w* w))
-                                                     (or (w-find-file dll-path)
-                                                         (w-find-file (setq dll-path (concatenate 'string "C:\\Windows\\System32\\" dll-name)))))))
-                                     (if dll-key
-                                         (w-load-module process w dll-name dll-path dll-key)
-                                         (progn (push (format nil "~A (the DLL)" dll-name) missing) nil)))))
-                       (thunks (let ((ilt (little-endian-u32 image d))) (if (= ilt 0) (little-endian-u32 image (+ d 16)) ilt)))
-                       (iat (little-endian-u32 image (+ d 16))))
-                  (when target
-                    (let next ((k 0))
-                      (let ((entry (u64 image (+ thunks (* 8 k)))))
-                        (unless (= entry 0)
-                          (let* ((by-ordinal (logbitp 63 entry))
-                                 (import (if by-ordinal (logand entry #xFFFF)
-                                             (w-cstring-in image (+ (logand entry #x7FFFFFFF) 2))))
-                                 (address (or (let ((*w* w)) (w-export target import))
-                                              (and (w-module/system target)
-                                                   (w-missing-stub process w dll-name import)))))
-                            (if address
-                                (put-u64 image (+ iat (* 8 k)) address)
-                                (push (format nil "~A!~A" dll-name import) missing)))
-                          (next (1+ k)))))))
-                (next (+ d 20))))))
-        (when missing
-          (error "~A cannot be loaded; missing: ~{~A~^, ~}" path (reverse missing)))
-        ;; TLS: the template, the index's address and the callbacks
-        (multiple-value-bind (rva tsize) (w-directory image pe 9)
-          (declare (ignore tsize))
-          (unless (= rva 0)
-            (setf (w-module/tls module)
-                  (list (u64 image rva) (u64 image (+ rva 8)) (u64 image (+ rva 16)) (little-endian-u32 image (+ rva 32))))
-            (let ((callbacks (u64 image (+ rva 24))))
-              (unless (= callbacks 0)
-                (setf (w-module/callbacks module)
-                      (let next ((at (- callbacks base)) (found '()))
-                        (let ((c (u64 image at)))
-                          (if (= c 0) (reverse found) (next (+ at 8) (cons c found))))))))))
-        (let ((entry (little-endian-u32 image (+ pe 24 16))))
-          (unless (= entry 0) (setf (w-module/entry module) (+ base entry))))
-        ;; into ring 3: written, then each section's protection
-        (let ((space (process/space process)))
-          (unless (map-user-range space base (+ base (page-up size)))
-            (error "No memory left for ~A." path))
-          (w-write base image)
-          (protect-pages space base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1)
-          (w-add-mapping process base (+ base (page-up (little-endian-u32 image (+ pe 24 60)))) 1)
-          (let ((table (+ pe 24 (u16 image (+ pe 20)))))
-            (dotimes (k (u16 image (+ pe 6)))
-              (let* ((s (+ table (* 40 k)))
-                     (start (+ base (little-endian-u32 image (+ s 12))))
-                     (end (+ start (page-up (max (little-endian-u32 image (+ s 8)) (little-endian-u32 image (+ s 16))))))
-                     (protection (w-section-protection (little-endian-u32 image (+ s 36)))))
-                (when (> end start)
-                  (protect-pages space start end protection)
-                  (w-add-mapping process start end protection))))))
-        (setf (win32/modules w) (append (win32/modules w) (list module)))
-        module))))
+    (handler-case
+        (let* ((pe (parse-pe bytes)) (image (lay-out-pe bytes pe))
+               (base (w-claim-base w (pe/preferred-base pe) (pe/size pe)))
+               (module (make-w-module (string-downcase name) path base (pe/size pe))))
+          (setf (w-module/dll module) (pe-dll? pe) (w-module/pe module) pe (w-module/image module) image)
+          (relocate-pe image pe base)
+          (w-record-exports module)
+          (bind-pe-imports image pe (w-import-resolver process w path))
+          (w-record-tls module)
+          (unless (zerop (pe/entry-rva pe)) (setf (w-module/entry module) (+ base (pe/entry-rva pe))))
+          (w-map-module process module)
+          (setf (win32/modules w) (append (win32/modules w) (list module)))
+          (w-load-forwarded-libraries process w module)
+          module)
+      (pe-error (condition) (error "~A cannot be loaded: ~A" path condition)))))
 
 ;;; ---- running a program
 
@@ -534,6 +461,7 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
                    (error "Cannot make the program's thread: no room left for its stack."))
                  (setq started t))))
         (unless started
+          (w-shared-forget process)
           (w-release-handles w)
           (let ((parent (process/parent process)))
             (when parent (setf (process/children parent) (remove process (process/children parent)))))

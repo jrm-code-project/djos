@@ -68,13 +68,14 @@
   (path nil :read-only t)                                  ; its Windows path
   (base nil :read-only t) (size nil :read-only t)
   (entry 0)                             ; its entry point's address, or 0
-  (exports (make-hash-table :test 'equal) :read-only t) ; name -> address
-  (ordinals (make-hash-table) :read-only t)          ; ordinal -> address
+  (exports (make-hash-table :test 'equal) :read-only t) ; name -> address, or a forwarder's text (W-EXPORT)
+  (ordinals (make-hash-table) :read-only t)          ; ordinal -> the same
   (tls nil)                             ; (template-start template-end index-address zero-fill)
   (callbacks '())                       ; the TLS callbacks' addresses
   (system nil)                          ; true for this file's DLLs
   (dll nil)
-  (image nil))                          ; its image as laid out (octets), for its resources
+  (pe nil)                              ; its headers, a PE (D214), and
+  (image nil))                          ; its image as laid out (octets), for its resources; both NIL for a system DLL
 
 (defstruct (w-file (:conc-name w-file/)
                    (:predicate w-file?) (:constructor make-w-file (key console)) (:copier nil))

@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- One reader of PE files under the loaders of NT drivers and Win32 programs (D214, 2026-12-25).
+  - On the old loaders, `nt-driver-entry` loaded a driver whose relocations were stripped, and `win32-forwarded-exports` (new)
+    ran a program whose DLL had a damaged relocation block and refused DLLs without a table. On the new ones both pass:
+    a program calls exports forwarded by name, by ordinal, through a second forwarder and to KERNEL32, imported, by
+    `GetProcAddress` and from Lisp by CFFI; circles and absent targets are no exports.
+  - New host tests `pe-relocations`, `pe-exports`, `pe-imports`, `pe-headers-and-sections`.
+  - The refusals left one frame in use: a refused program stayed among those that map KUSER_SHARED_DATA, whose frame and clock
+    thread then never went. `w-start` now lets go of it.
+  - The whole suite passes with `--selfhost`.
 - The run scripts run `chkdsk` on every dirty disk before DJOS starts (D197, 2026-12-25).
   - `run-qemu.ps1` with the boot image, the data disk and the Linux disk marked dirty, and `run-hyperv.ps1` with the data disk
     and the Linux disk marked: each was repaired, `/data/` was mounted read-write, and `(quit)` unmounted everything.

@@ -12,7 +12,7 @@
     "packages" "symbols" "conditions" "hashtables" "keyboard-events" "keystate" "ps2-keyboard" "vmbus-keyboard" "streams" "reader" "print" "format" "pprint" "eval" "clos" "clos-classes" "clos-generics" "clos-dispatch" "clos-standard" "clos-mop" "subtypep" "pathnames" "environment"
     "bytes" "acpi" "system" "debug" "lexical-environments" "inspect" "threads" "stepper" "weak-pointers" "random" "advice" "completion-ports" "security" "regions" "net" "net6" "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "usbip" "camera" "iommu" "mouse" "hv-util" "hypervisor" "hyperv" "hypervisor-qemu" "fat" "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "sha256" "store" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program"
     "cffi-elf" "cffi-linux" "cffi" "zlib" "crypto" "x509" "tls"
-    "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
+    "pe" "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run" "win32-gui"
     "win32-console" "win32-crt"
     "win32-threads" "win32-exceptions" "win32-sockets" "win32-async" "win32-schannel"
     "win32-gdi" "win32-truetype" "win32-cff" "win32-font-variations" "win32-font-raster" "win32-tt-instructions" "win32-fonts"

@@ -1,13 +1,12 @@
 ;;; -*- mode: lisp; -*-
-;;; NT drivers (M10, WINDRV.md).  N0 (D119): the PE loader.  A PE32+ image (machine #x8664,
-;;; subsystem NATIVE) is laid out in a memory region (D70) at its section RVAs, relocated
-;;; (IMAGE_REL_BASED_DIR64, HIGHLOW, ABSOLUTE) to wherever the region is, its imports resolved
-;;; against the personality's export tables (strictly: a driver with a missing import is not
-;;; loaded, and the names are reported), and each section given the protection its
-;;; characteristics ask for (code read and execute, data read and write, the rest read only:
-;;; never written and executed both, D107/D108).  NT-START-DRIVER builds a DRIVER_OBJECT
-;;; (Windows 10 1809's layout, WINDRV.md 5.3) and calls DriverEntry through a call-out stub that
-;;; aligns the stack and leaves the 32 bytes of shadow space the Microsoft x64 convention wants.
+;;; NT drivers (M10, WINDRV.md).  N0 (D119): loading a driver.  A PE32+ image (machine #x8664,
+;;; subsystem NATIVE) is laid out by pe.lisp (D214), relocated to wherever its memory region (D70)
+;;; is, its imports resolved against the personality's export tables (strictly: a driver with a
+;;; missing import is not loaded, and the names are reported), copied into the region, and each
+;;; section given the protection its characteristics ask for (code read and execute, data read and
+;;; write, the rest read only: never written and executed both, D107/D108).  NT-START-DRIVER builds a
+;;; DRIVER_OBJECT (Windows 10 1809's layout, WINDRV.md 5.3) and calls DriverEntry through a call-out
+;;; stub that aligns the stack and leaves the 32 bytes of shadow space the Microsoft x64 convention wants.
 ;;;
 ;;; N1 (D120): the bridge.  A driver runs on its thread's alien stack, outside pseudo-atomic
 ;;; sections; the personality's exports are leaf stubs in machine code or Lisp functions reached
@@ -25,68 +24,6 @@
 (defun nt-fail (name control &rest arguments)
   "Signal NT-LOAD-ERROR for NAME with a problem description formatted from CONTROL and ARGUMENTS."
   (error 'nt-load-error :name name :problem (apply #'format nil control arguments)))
-
-;;; ---- the PE file
-
-(defstruct (nt-section (:conc-name nt-section/) (:predicate nt-section?)
-                       (:constructor make-nt-section (name rva size raw-offset raw-size characteristics)))
-  "A PE section's image-relative byte address and virtual size, file offset and raw size in bytes, and flags."
-  (name nil :read-only t) (rva nil :read-only t) (size nil :read-only t)
-  (raw-offset nil :read-only t) (raw-size nil :read-only t) (characteristics nil :read-only t))
-
-(defstruct (nt-pe (:conc-name nt-pe/) (:predicate nt-pe?) (:constructor make-nt-pe))
-  "Parsed PE headers, including the preferred load address, section table and data directory entries."
-  (image-base nil :read-only t) (image-size nil :read-only t) (headers-size nil :read-only t)
-  (entry-rva nil :read-only t) (subsystem nil :read-only t) (characteristics nil :read-only t)
-  (sections nil :read-only t)
-  (directories nil :read-only t))                          ; a vector of 16 (rva . size)
-
-(defun nt-ascii (octets start &optional (end (length octets)))
-  "The ASCII string at START of OCTETS, up to a zero byte or END."
-  (let ((stop (or (position 0 octets :start start :end end) end)))
-    (map 'string #'code-char (subseq octets start stop))))
-
-(defun nt-parse-pe (octets &optional (name "driver"))
-  "The headers of the PE32+ image OCTETS, as an NT-PE; signals NT-LOAD-ERROR for anything else."
-  (unless (and (> (length octets) #x200) (= (u16 octets 0) #x5A4D))
-    (nt-fail name "not a PE file (no MZ header)"))
-  (let ((pe (little-endian-u32 octets #x3C)))
-    (unless (and (< (+ pe 24) (length octets)) (= (little-endian-u32 octets pe) #x4550))
-      (nt-fail name "not a PE file (no PE signature)"))
-    (let* ((machine (u16 octets (+ pe 4)))
-           (count (u16 octets (+ pe 6)))
-           (optional-size (u16 octets (+ pe 20)))
-           (characteristics (u16 octets (+ pe 22)))
-           (optional (+ pe 24))
-           (magic (u16 octets optional)))
-      (unless (= machine #x8664) (nt-fail name "machine ~X, not x86-64" machine))
-      (unless (= magic #x20B) (nt-fail name "optional header magic ~X, not PE32+" magic))
-      (let ((directories (make-array 16 :initial-element nil))
-            (count-of-directories (min 16 (little-endian-u32 octets (+ optional 108)))))
-        (dotimes (k count-of-directories)
-          (let ((at (+ optional 112 (* 8 k))))
-            (setf (aref directories k) (cons (little-endian-u32 octets at) (little-endian-u32 octets (+ at 4))))))
-        (make-nt-pe
-         :image-base (u64 octets (+ optional 24))
-         :image-size (little-endian-u32 octets (+ optional 56))
-         :headers-size (little-endian-u32 octets (+ optional 60))
-         :entry-rva (little-endian-u32 octets (+ optional 16))
-         :subsystem (u16 octets (+ optional 68))
-         :characteristics characteristics
-         :directories directories
-         :sections (let ((sections '()))
-                     (dotimes (k count (nreverse sections))
-                       (let ((at (+ optional optional-size (* 40 k))))
-                         (push (make-nt-section (nt-ascii octets at (+ at 8))
-                                                 (little-endian-u32 octets (+ at 12)) (little-endian-u32 octets (+ at 8))
-                                                 (little-endian-u32 octets (+ at 20)) (little-endian-u32 octets (+ at 16))
-                                                 (little-endian-u32 octets (+ at 36)))
-                               sections)))))))))
-
-(defun nt-directory (pe index)
-  "The (rva . size) of data directory INDEX of PE, or NIL when it is empty."
-  (let ((d (aref (nt-pe/directories pe) index)))
-    (and d (plusp (car d)) (plusp (cdr d)) d)))
 
 ;;; ---- the stubs
 ;;;
@@ -178,7 +115,7 @@ through DpcListEntry), +8 the DPC thread's wake word.")
 ;;; ---- loading
 
 (defstruct (nt-image (:conc-name nt-image/) (:predicate nt-image?) (:constructor make-nt-image))
-  "A loaded driver with its PE headers, backing region, actual base and entry addresses, and resolved imports."
+  "A loaded driver with its headers (a PE), backing region, actual base and entry addresses, and resolved imports."
   (name nil :read-only t) (pe nil :read-only t) (region nil :read-only t) (base nil :read-only t)
   (entry nil :read-only t) (imports nil :read-only t))    ; imports: ((module . name) . address)
 
@@ -186,92 +123,44 @@ through DpcListEntry), +8 the DPC thread's wake word.")
   "The protection of IMAGE's page holding RVA (:READ, :READ-WRITE, :READ-EXECUTE ...)."
   (memory-region-protection (nt-image/region image) rva))
 
-(defun nt-section-protection (characteristics)
-  "Choose a readable region protection from PE section flags, preferring execution over writing."
-  (cond ((logtest characteristics #x20000000) :read-execute)  ; IMAGE_SCN_MEM_EXECUTE
-        ((logtest characteristics #x80000000) :read-write)    ; IMAGE_SCN_MEM_WRITE
-        (t :read)))
+(defun nt-region-protection (rights)
+  "The protection of a driver's pages for the RIGHTS that their section asks for (PE-PROTECTION): code is never
+writable, and everything may be read."
+  (cond ((logtest rights 4) :read-execute) ((logtest rights 2) :read-write) (t :read)))
 
-(defun nt-relocate (name pe base)
-  "Applies PE's base relocations for the image laid out at BASE."
-  (let ((delta (- base (nt-pe/image-base pe)))
-        (directory (nt-directory pe 5)))
-    (when directory
-      (let ((at (car directory)) (end (+ (car directory) (cdr directory))))
-        (do () ((>= at end))
-          (let ((page (%mem-ref32 (+ base at))) (size (%mem-ref32 (+ base at 4))))
-            (when (< size 8) (nt-fail name "a base relocation block of ~D bytes" size))
-            (do ((entry (+ at 8) (+ entry 2))) ((>= entry (+ at size)))
-              (let* ((word (%mem-ref16 (+ base entry)))
-                     (kind (ash word -12))
-                     (target (+ base page (logand word #xFFF))))
-                (case kind
-                  (0)                   ; IMAGE_REL_BASED_ABSOLUTE: padding
-                  (3 (%mem-set32 target (logand (+ (%mem-ref32 target) delta) #xFFFFFFFF)))
-                  (10 (%mem-set64 target (logand (+ (%word target) delta) #xFFFFFFFFFFFFFFFF)))
-                  (t (nt-fail name "base relocation type ~D" kind)))))
-            (incf at size)))))))
+(defun nt-import-resolver (module)
+  "BIND-PE-IMPORTS's resolver for a driver: a function from an import of MODULE to the personality's address for it."
+  (lambda (import) (nt-resolve-import module (if (integerp import) (format nil "#~D" import) import))))
 
-(defun nt-bind-imports (name pe base)
-  "Fills PE's import address tables at BASE; returns the imports, ((module . name) . address).
-Signals NT-LOAD-ERROR naming every import the personality lacks."
-  (let ((directory (nt-directory pe 1)) (bound '()) (missing '()))
-    (when directory
-      (do ((descriptor (+ base (car directory)) (+ descriptor 20)))
-          ((zerop (%mem-ref32 (+ descriptor 12))))
-        (let* ((module (with-output-to-string (s)
-                         (do ((a (+ base (%mem-ref32 (+ descriptor 12))) (+ a 1)))
-                             ((zerop (%mem-ref8 a)))
-                           (write-char (code-char (%mem-ref8 a)) s))))
-               (iat (+ base (%mem-ref32 (+ descriptor 16))))
-               (lookup (if (zerop (%mem-ref32 descriptor)) iat (+ base (%mem-ref32 descriptor)))))
-          (do ((k 0 (+ k 1))) ((zerop (%word (+ lookup (* 8 k)))))
-            (let* ((entry (%word (+ lookup (* 8 k))))
-                   (import (if (logbitp 63 entry)
-                               (format nil "#~D" (logand entry #xFFFF))
-                               (with-output-to-string (s)
-                                 (do ((a (+ base (logand entry #x7FFFFFFF) 2) (+ a 1)))
-                                     ((zerop (%mem-ref8 a)))
-                                   (write-char (code-char (%mem-ref8 a)) s)))))
-                   (address (nt-resolve-import module import)))
-              (cond (address (%mem-set64 (+ iat (* 8 k)) address)
-                             (push (cons (cons module import) address) bound))
-                    (t (push (format nil "~A!~A" module import) missing))))))))
-    (when missing
-      (nt-fail name "missing import~P ~{~A~^, ~}" (length missing) (reverse missing)))
-    (nreverse bound)))
+(defun nt-place-image (octets name)
+  "Load the driver file OCTETS into a memory region of its image's size and return its NT-IMAGE; the region goes
+when anything is wrong with the file."
+  (let ((pe (parse-pe octets)))
+    (unless (= (pe/subsystem pe) 1) (pe-fail "subsystem ~D, not NATIVE" (pe/subsystem pe)))
+    (let* ((image (lay-out-pe octets pe))
+           (region (make-memory-region (pe/size pe)))
+           (base (memory-region/address region)) (loaded nil))
+      (unwind-protect
+           (progn
+             (relocate-pe image pe base)
+             (let ((imports (bind-pe-imports image pe #'nt-import-resolver)))
+               (replace-memory-region region image)
+               (for-each-pe-mapping pe
+                 (lambda (start end rights)
+                   (protect-memory-region region (nt-region-protection rights) :start start :end end)))
+               (setq loaded (make-nt-image :name name :pe pe :region region :base base
+                                            :entry (+ base (pe/entry-rva pe)) :imports imports))))
+        (unless loaded (destroy-memory-region region))))))
 
 (defun nt-load-image (octets &key (name "driver"))
   "Loads the PE32+ driver image OCTETS (WINDRV.md 3): a region of its image size with headers and
-sections at their RVAs, relocated, imports bound, sections protected; returns an NT-IMAGE."
+sections at their RVAs, relocated, imports bound, sections protected; returns an NT-IMAGE.  An
+NT-LOAD-ERROR says what is wrong with the file, if anything."
   (nt-setup)
-  (let* ((pe (nt-parse-pe octets name)))
-    (unless (= (nt-pe/subsystem pe) 1)
-      (nt-fail name "subsystem ~D, not NATIVE" (nt-pe/subsystem pe)))
-    (let* ((region (make-memory-region (nt-pe/image-size pe)))
-           (base (memory-region/address region)))
-      (handler-bind ((error (lambda (c) (declare (ignore c)) (destroy-memory-region region))))
-        (replace-memory-region region (subseq octets 0 (min (length octets) (nt-pe/headers-size pe))))
-        (dolist (section (nt-pe/sections pe))
-          (let ((size (min (nt-section/raw-size section) (nt-section/size section))))
-            (when (> (+ (nt-section/rva section) (max size (nt-section/size section))) (nt-pe/image-size pe))
-              (nt-fail name "section ~A lies past the image's end" (nt-section/name section)))
-            (when (plusp size)
-              (replace-memory-region region (subseq octets (nt-section/raw-offset section)
-                                                    (+ (nt-section/raw-offset section) size))
-                                     :start (nt-section/rva section)))))
-        (nt-relocate name pe base)
-        (let ((imports (nt-bind-imports name pe base)))
-          (protect-memory-region region :read :start 0 :end (nt-pe/headers-size pe))
-          (dolist (section (nt-pe/sections pe))
-            (when (plusp (nt-section/size section))
-              (protect-memory-region region (nt-section-protection (nt-section/characteristics section))
-                                     :start (nt-section/rva section)
-                                     :end (+ (nt-section/rva section) (nt-section/size section)))))
-          (let ((image (make-nt-image :name name :pe pe :region region :base base
-                                       :entry (+ base (nt-pe/entry-rva pe)) :imports imports)))
-            (push image *nt-images*)
-            image))))))
+  (let ((image (handler-case (nt-place-image octets name)
+                 (pe-error (c) (nt-fail name "~A" (pe-error-problem c))))))
+    (push image *nt-images*)
+    image))
 
 ;;; ---- starting a driver
 
@@ -296,7 +185,7 @@ DriverEntry; returns the NTSTATUS and the DRIVER_OBJECT's address."
     (setf (memory-region-ref16 objects 0) 4             ; IO_TYPE_DRIVER
           (memory-region-ref16 objects 2) #x150)
     (%mem-set64 (+ object #x18) (nt-image/base image))  ; DriverStart
-    (%mem-set32 (+ object #x20) (nt-pe/image-size (nt-image/pe image)))
+    (%mem-set32 (+ object #x20) (pe/size (nt-image/pe image)))
     (%mem-set64 (+ object #x30) extension)
     (setf (memory-region-ref16 objects #x38) name-bytes ; DriverName
           (memory-region-ref16 objects #x3A) (+ name-bytes 2))

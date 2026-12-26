@@ -32,28 +32,20 @@ and .reloc at #x5000, with one DIR64 relocation for the quadword at label POINTE
           (assert (= (funcall rva :rdata) #x2000))
           (assert (= (funcall rva :data) #x3000))
           (assert (< (length bytes) (- idata-rva #x1000)))
-          (let* ((pointer (funcall rva pointer))
-                 (reloc (make-array 12 :element-type '(unsigned-byte 8) :initial-element 0))
-                 (file (merge-pathnames (format nil "djos-nt-~D.sys" (random 1000000 (make-random-state t)))
-                                        (uiop:temporary-directory))))
-            ;; one block: the pointer's page, a DIR64 entry, an ABSOLUTE one to pad it to 4 bytes
-            (lap::put-little-endian! reloc 0 (logand pointer (lognot #xFFF)) 4)
-            (lap::put-little-endian! reloc 4 12 4)
-            (lap::put-little-endian! reloc 8 (logior (ash 10 12) (logand pointer #xFFF)) 2)
-            (with-open-file (s file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-              (lap::write-pe-image
-               s (list (lap::make-pe-section ".text" #x1000 (subseq bytes 0 #x1000) #x60000020)
-                       (lap::make-pe-section ".rdata" #x2000 (subseq bytes #x1000 #x2000) #x40000040)
-                       (lap::make-pe-section ".data" #x3000 (subseq bytes #x2000) #xC0000040)
-                       (lap::make-pe-section ".idata" idata-rva idata #xC0000040)
-                       (lap::make-pe-section ".reloc" reloc-rva reloc #x42000040))
-               (funcall rva :driver-entry) image-base :native
-               (list (cons 1 (getf directories :import-directory))
-                     (cons 12 (getf directories :iat))
-                     (cons 5 (list reloc-rva 12)))))
-            (multiple-value-prog1 (values (read-octets-file file)
-                                          (mapcar (lambda (entry) (cons (car entry) (- (cdr entry) image-base))) labels))
-              (delete-file file))))))))
+          ;; one block: the pointer's page, a DIR64 entry, an ABSOLUTE one to pad it to 4 bytes
+          (let ((reloc (let ((pointer (funcall rva pointer)))
+                         (pe-relocation-section (list (list (logand pointer (lognot #xFFF)) nil
+                                                            (list 10 (logand pointer #xFFF)) '(0 0)))))))
+            (values (pe-octets (list (lap::make-pe-section ".text" #x1000 (subseq bytes 0 #x1000) #x60000020)
+                                     (lap::make-pe-section ".rdata" #x2000 (subseq bytes #x1000 #x2000) #x40000040)
+                                     (lap::make-pe-section ".data" #x3000 (subseq bytes #x2000) #xC0000040)
+                                     (lap::make-pe-section ".idata" idata-rva idata #xC0000040)
+                                     (lap::make-pe-section ".reloc" reloc-rva reloc #x42000040))
+                               (funcall rva :driver-entry) image-base :native
+                               (list (cons 1 (getf directories :import-directory))
+                                     (cons 12 (getf directories :iat))
+                                     (list 5 reloc-rva (length reloc))))
+                    (mapcar (lambda (entry) (cons (car entry) (- (cdr entry) image-base))) labels))))))))
 
 (defun nt-test-driver (&key (imports *nt-test-imports*))
   "N0's driver (NT-DRIVER-PE), and the RVAs of its labels.  .text has DriverEntry and Unload,
@@ -111,7 +103,8 @@ DIR64 base relocation, binds its ntoskrnl.exe imports to the personality's stubs
 section (.text read and execute, .rdata read, .data read and write); its DriverEntry, called with
 a DRIVER_OBJECT and a registry path, prints with DbgPrint, makes a UNICODE_STRING, reads the IRQL,
 sees its relocated pointer and sets DriverUnload.  .text cannot be written.  A driver importing
-what the personality lacks is refused, naming it, and leaves no region behind."
+what the personality lacks is refused, naming it, as is one whose relocations were stripped, which
+could only run at its preferred base (D214), and neither leaves a region behind."
   (multiple-value-bind (driver labels) (nt-test-driver)
     (let* ((missing (nt-test-driver :imports (append *nt-test-imports* '(("NoSuchExport" :iat-none)))))
            (rva (lambda (label) (cdr (assoc label labels))))
@@ -145,8 +138,12 @@ what the personality lacks is refused, naming it, and leaves no region behind."
                     (format t "~&NT-MISSING ~A~%"
                             (handler-case (progn (djos-system::nt-load-image (octets "/extra/missing.sys") :name "Missing") :loaded)
                               (djos-system::nt-load-error (e) (princ-to-string e))))
+                    (format t "~&NT-STRIPPED ~A~%"
+                            (handler-case (progn (djos-system::nt-load-image (octets "/extra/stripped.sys") :name "Stripped") :loaded)
+                              (djos-system::nt-load-error (e) (princ-to-string e))))
                     (format t "~&NT-REGIONS ~D ~D~%" regions (length (djos-system::memory-regions))))))
-              :extra-files (list (cons "/extra/test.sys" driver) (cons "/extra/missing.sys" missing))
+              :extra-files (list (cons "/extra/test.sys" driver) (cons "/extra/missing.sys" missing)
+                                  (cons "/extra/stripped.sys" (pe-without-relocations driver)))
               :timeout 300)))
       (flet ((has (s)
                "Require marker S in the DriverEntry log, showing its tail on failure."
@@ -161,6 +158,7 @@ what the personality lacks is refused, naming it, and leaves no region behind."
         (has "NT-DISPATCH C0000010")
         (has "NT-TEXT-WRITE :FAULT")
         (has "NT-MISSING Cannot load the driver Missing: missing import ntoskrnl.exe!NoSuchExport")
+        (has "NT-STRIPPED Cannot load the driver Stripped: its relocations were stripped, so it runs only at 140000000")
         (let ((p (search "NT-REGIONS " output)))
           (is (and p (with-input-from-string (in output :start (+ p 11)) (= (read in) (read in))))
               "a refused driver left a region: ~A" (and p (subseq output p (min (length output) (+ p 30))))))))))

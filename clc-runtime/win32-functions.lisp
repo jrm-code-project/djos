@@ -6,10 +6,14 @@
 
 ;;; ---- KERNEL32
 
+(defun w-library-file-name (name)
+  "The file name of the DLL that a program or a forwarded export calls NAME: with \".dll\" unless it has an extension."
+  (if (position #\. name) name (concatenate 'string name ".dll")))
+
 (defun w-module-named (name)
   "The module whose file name is NAME (any case, \".dll\" added without an extension), or NIL."
-  (let* ((name (string-downcase (subseq name (1+ (or (position-if (lambda (c) (member c '(#\\ #\/))) name :from-end t) -1)))))
-         (name (if (position #\. name) name (concatenate 'string name ".dll"))))
+  (let ((name (w-library-file-name
+               (string-downcase (subseq name (1+ (or (position-if (lambda (c) (member c '(#\\ #\/))) name :from-end t) -1)))))))
     (or (find name (win32/modules *w*) :key #'w-module/name :test #'string=)
         (let ((system (w-system-name name)))
           (and system (w-system-module system))))))
@@ -42,10 +46,10 @@ functions (D150)."
           (setf (win32/modules w) (append (win32/modules w) (list m)))
           m))))
 
-(defun w-export (module name)
-  "The address of MODULE's export NAME (a string or an ordinal), or NIL.  The C runtimes export each
-other's functions, and so do KERNEL32 and NTDLL (D150): MSVCRT and UCRTBASE differ in which they have,
-not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some of USER32 and ADVAPI32."
+(defun w-own-export (module name)
+  "What MODULE has under the export NAME (a string or an ordinal): an address, a forwarder's text or NIL.  The C
+runtimes export each other's functions, and so do KERNEL32 and NTDLL (D150): MSVCRT and UCRTBASE differ in which they
+have, not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some of USER32 and ADVAPI32."
   (or (gethash name (if (integerp name) (w-module/ordinals module) (w-module/exports module)))
       (and (w-module/system module) (stringp name)
            (some (lambda (twin) (gethash name (w-module/exports (w-system-module twin))))
@@ -54,6 +58,17 @@ not in what one of a name does.  KERNEL32 stands for KERNELBASE, which has some 
                                 ("kernel32.dll" "ntdll.dll" "user32.dll" "advapi32.dll") ("ntdll.dll" "kernel32.dll")
                                 ("sspicli.dll" "secur32.dll"))
                               :test #'string=))))))
+
+(defun w-export (module name)
+  "The address of MODULE's export NAME (a string or an ordinal), or NIL; a forwarded one's is that of the export its
+text names (D214).  Also returns the module and the name that the search ended with, so that a caller can tell what
+is missing; both are NIL when a forwarder names a DLL that is not loaded, or one leads back to itself."
+  (let next ((module module) (name name) (followed '()))
+    (let ((target (and module (w-own-export module name))))
+      (cond ((not (stringp target)) (values target module (and module name)))
+            ((member target followed :test #'string=) (values nil nil nil))
+            (t (multiple-value-bind (library export) (parse-pe-forwarder target)
+                 (next (and library (w-module-named library)) export (cons target followed))))))))
 
 (defun w-module-at (handle)
   "Find the loaded module whose base equals HANDLE, or return NIL."

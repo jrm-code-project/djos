@@ -1175,6 +1175,113 @@ an access violation, recycling the library, and closing it, which gives back eve
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
     (is (not (search "DLL-ERROR" output)) "~A" output)))
 
+(defun forwarding-library ()
+  "FORWARD.DLL of WIN32-FORWARDED-EXPORTS: Own is its only function, the others are forwarded: to TARGET.DLL by
+name and by ordinal, through itself once more, round in a circle, to what is not there, and to a system DLL."
+  (pe-library "FORWARD.dll" '((:label :own) (mov :eax #x40) (ret))
+              '((1 "Own" :own) (2 "Answer" "TARGET.Answer") (3 "Seventh" "target.dll.#7") (4 "Chain" "FORWARD.Seventh")
+                (5 "Circle" "FORWARD.Round") (6 "Round" "FORWARD.Circle") (7 "Absent" "TARGET.NoSuch")
+                (8 "Lost" "NOWHERE.Thing") (9 "Process" "KERNEL32.GetCurrentProcessId")
+                (10 "Unwritten" "KERNEL32.DjosHasNoSuchFunction") (11 nil "TARGET.Twice"))))
+
+(defun forwarding-target-library ()
+  "TARGET.DLL of WIN32-FORWARDED-EXPORTS: Answer returns #x100, Twice doubles its argument, and ordinal 7, which
+has no name, returns #x700."
+  (pe-library "TARGET.dll" '((:label :answer) (mov :eax #x100) (ret)
+                             (:align 16) (:label :twice) (lea :eax (@ (+ :rcx :rcx))) (ret)
+                             (:align 16) (:label :seventh) (mov :eax #x700) (ret))
+              '((1 "Answer" :answer) (2 "Twice" :twice) (7 nil :seventh))))
+
+(defun forwarding-program (imports body &optional (library "forward.dll"))
+  "The octets of a console program that imports IMPORTS, (name label) of the DLL LIBRARY, runs the LAP code BODY,
+which sets bits of EBX, and exits with them.  RSI is FORWARD.DLL's handle."
+  (let ((file (merge-pathnames (format nil "djos-forward-~D.exe" (random 1000000 (make-random-state t))) (uiop:temporary-directory))))
+    (unwind-protect
+         (progn
+           (lap::assemble-pe-executable
+            `((:label :main)
+              (push :rbx) (push :rsi) (sub :rsp 40)
+              (xor :ebx :ebx)
+              (lea :rcx (@ :library-name)) (call (@ :iat-handle)) (mov :rsi :rax)
+              ,@body
+              (mov :ecx :ebx) (call (@ :iat-exit))
+              (:data :asciz :library-name "forward.dll"))
+            `((:dll ,library :functions ,imports)
+              (:dll "kernel32.dll" :functions (("ExitProcess" :iat-exit) ("GetModuleHandleA" :iat-handle) ("GetProcAddress" :iat-address))))
+            file :subsystem :console)
+           (read-octets-file file))
+      (when (probe-file file) (delete-file file)))))
+
+(defun forwarding-check (bit condition &rest code)
+  "LAP code that runs CODE and sets BIT of EBX unless the jump CONDITION is then taken."
+  (let ((skip (djos-clc::new-label "SKIP")))
+    `(,@code (,condition ,skip) (or :ebx ,(ash 1 bit)) (:label ,skip))))
+
+(defun forwarding-programs ()
+  "The programs of WIN32-FORWARDED-EXPORTS, for BOOT-SPLIT's :EXTRA-FILES: forward.exe calls FORWARD.DLL's exports,
+imported and by GetProcAddress; absent.exe imports one that is not there; unwritten.exe one that KERNEL32 lacks,
+which it calls; stripped.exe a DLL that cannot move from where the program is, and blocks.exe one whose relocation
+table is damaged."
+  (flet ((address (name) `((mov :rcx :rsi) ,(if (integerp name) `(mov :edx ,name) `(lea :rdx (@ ,name))) (call (@ :iat-address))))
+         (user (library) (forwarding-program '(("Own" :iat-own)) '((call (@ :iat-own)) (mov :ebx :eax)) library)))
+    (list (cons "/w/forward.exe"
+                (forwarding-program
+                 '(("Own" :iat-own) ("Answer" :iat-answer) ("Seventh" :iat-seventh) ("Chain" :iat-chain) ("Process" :iat-process))
+                 `(,@(forwarding-check 0 'jne '(call (@ :iat-own)) '(cmp :eax #x40))
+                   ,@(forwarding-check 1 'jne '(call (@ :iat-answer)) '(cmp :eax #x100))
+                   ,@(forwarding-check 2 'jne '(call (@ :iat-seventh)) '(cmp :eax #x700))
+                   ,@(forwarding-check 3 'jne '(call (@ :iat-chain)) '(cmp :eax #x700))
+                   ,@(forwarding-check 4 'je '(call (@ :iat-process)) '(test :eax :eax))
+                   ,@(apply #'forwarding-check 5 'jne (append (address :answer-name) '((cmp :rax (@ :iat-answer)))))
+                   ,@(apply #'forwarding-check 6 'jne (append (address :circle-name) '((test :rax :rax))))
+                   ,@(apply #'forwarding-check 7 'jne (append (address :absent-name) '((test :rax :rax))))
+                   ,@(apply #'forwarding-check 8 'jne (append (address :lost-name) '((test :rax :rax))))
+                   ,@(apply #'forwarding-check 9 'jne (append (address 11) '((mov :ecx 21) (call :rax) (cmp :eax 42))))
+                   ,@(apply #'forwarding-check 10 'jne (append (address :unwritten-name) '((test :rax :rax))))
+                   (jmp :after-names)
+                   (:data :asciz :answer-name "Answer") (:data :asciz :circle-name "Circle") (:data :asciz :absent-name "Absent")
+                   (:data :asciz :lost-name "Lost") (:data :asciz :unwritten-name "Unwritten")
+                   (:label :after-names))))
+          (cons "/w/absent.exe" (forwarding-program '(("Own" :iat-own) ("Absent" :iat-absent) ("Lost" :iat-lost)) '()))
+          (cons "/w/unwritten.exe" (forwarding-program '(("Unwritten" :iat-unwritten)) '((call (@ :iat-unwritten)))))
+          (cons "/w/stripped.exe" (user "stripped.dll")) (cons "/w/blocks.exe" (user "blocked.dll")))))
+
+(defparameter *forwarding-calls* "(in-package \"COMMON-LISP-USER\")
+(cffi:load-foreign-library \"/w/forward.dll\")
+(format t \"~&CALLS ~S~%\" (list (cffi:foreign-funcall \"Own\" :int) (cffi:foreign-funcall \"Answer\" :int)
+                                (cffi:foreign-funcall \"Chain\" :int)
+                                (handler-case (cffi:foreign-funcall \"Circle\" :int) (error () :error))))
+(cffi:close-foreign-library \"/w/forward.dll\")
+(format t \"~&FRAMES-AFTER ~D~%\" (djos-system::pool-frames-used))
+"
+  "What WIN32-FORWARDED-EXPORTS runs on the target last: it calls FORWARD.DLL's exports from Lisp.")
+
+(test win32-forwarded-exports
+  "D214: a DLL's export that is forwarded is the function of another DLL that its text names, by name or by ordinal,
+through a chain of DLLs or to a system DLL, for the import table, GetProcAddress and a CFFI call alike, and the DLL
+it names is loaded.  A circle of forwarders and one to what is not there are no exports: a program that imports one
+is refused, naming it, except that a system DLL's missing function only ends the program that calls it.  The DLLs
+have no relocation table and move from where the program is; one whose table was stripped is refused, and so is one
+whose table is damaged."
+  (let ((output
+          (boot-split
+           (append (guest-run-forms '(("FORWARD" "/forward.exe") ("ABSENT" "/absent.exe") ("UNWRITTEN" "/unwritten.exe")
+                                      ("STRIPPED" "/stripped.exe") ("BLOCKS" "/blocks.exe")))
+                   '((djos-system::run-initrd-script "/calls.lisp")))
+           :extra-files (list* (cons "/calls.lisp" *forwarding-calls*)
+                               (cons "/w/forward.dll" (forwarding-library)) (cons "/w/target.dll" (forwarding-target-library))
+                               (cons "/w/stripped.dll" (pe-library "stripped.dll" '((:label :own) (ret)) '((1 "Own" :own)) :stripped? t))
+                               (cons "/w/blocked.dll" (pe-library "blocked.dll" '((:label :own) (ret)) '((1 "Own" :own))
+                                                                  :relocations '((#x1000 4 (0 0)))))
+                               (forwarding-programs))
+           :timeout 300)))
+    (check-guest-lines output "FORWARD (2047 NIL)"
+                       "ABSENT (\"C:\\\\absent.exe cannot be loaded: missing imports forward.dll!Absent, forward.dll!Lost\")"
+                       "called kernel32.dll!DjosHasNoSuchFunction, which DJOS lacks" "UNWRITTEN (3221225785 NIL)"
+                       "STRIPPED (\"C:\\\\stripped.dll cannot be loaded: its relocations were stripped"
+                       "BLOCKS (\"C:\\\\blocked.dll cannot be loaded: a base relocation block of 4 bytes"
+                       "FRAMES 0" "CALLS (64 256 1792 :ERROR)" "FRAMES-AFTER 0")))
+
 (defparameter *win32-gui-library-lines*
   '("GUI SUBSYSTEM 21" "GUI WINDOW 1 1" "GUI SEND 42" "GUI PUMP 1123 1" "GUI TICK 3" "GUI DRAW 1e140a 3264c8"
     "GUI ENUM 1 1 Gui library" "GUI FIND 1 1" "GUI CLOSE 7 9 1 0 1411")

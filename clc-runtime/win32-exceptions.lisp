@@ -105,8 +105,9 @@ image, the table's RVA and its number of entries; NIL for code nobody described.
                            (win32/modules *w*))))
       (cond (module
              (let ((image (w-module/image module)))
-               (multiple-value-bind (rva size) (w-directory image (little-endian-u32 image #x3C) 3)
-                 (values (w-module/base module) (lambda (rva count) (subseq image rva (+ rva count))) rva (floor size 12)))))
+               (multiple-value-bind (rva size) (pe-directory (w-module/pe module) +pe-exception-directory+)
+                 (values (w-module/base module) (lambda (rva count) (subseq image rva (+ rva count)))
+                         (or rva 0) (if rva (floor size 12) 0)))))
             ((<= +w-system-base+ rip (+ +w-system-base+ #xFFFF))
              (values +w-system-base+ (memory +w-system-base+) +w-ring3-functions+ +w-ring3-function-count+))
             (t (let ((entry (find-if (lambda (entry)

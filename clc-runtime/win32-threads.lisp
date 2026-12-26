@@ -431,7 +431,7 @@ the last thread is the process's."
 
 (defun w-default-stack-bytes ()
   "The stack the program's header asks for."
-  (let* ((image (w-module/image (w-exe))) (pe (little-endian-u32 image #x3C))) (u64 image (+ pe 24 72))))
+  (pe/stack-bytes (w-module/pe (w-exe))))
 
 (defun w-forget-ended-tasks (process)
   "Drop from PROCESS the tasks whose threads are gone, so that a program may start any number in its life."

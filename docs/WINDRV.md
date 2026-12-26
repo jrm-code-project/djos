@@ -93,7 +93,8 @@ space sizes). Properties:
   allow it, data RW-NX; at the first milestone the whole region is RWX, as is
   immobile code (OS.md 9);
 - image base is the first-fit address; base relocation (`IMAGE_REL_BASED_DIR64`,
-  `HIGHLOW`, `ABSOLUTE`) is applied. The preferred base is ignored.
+  `HIGHLOW`, `ABSOLUTE`) is applied. The preferred base is ignored, so an image
+  whose relocations were stripped is refused (D214).
 - INIT sections (`INIT` name, `IMAGE_SCN_MEM_DISCARDABLE`) are discarded after
   `DriverEntry` returns; PAGE sections are never paged (everything is
   resident).

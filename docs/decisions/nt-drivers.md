@@ -244,3 +244,44 @@ would never see it.
   driver uses, and it serves MSI devices.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
+
+## D214. One reader of PE files, for drivers and Win32 programs (WINDRV.md 3; D119, D122, D153)
+
+**Problem.** `nt.lisp` and `win32-run.lisp` each parsed PE files, laid them out, relocated them and bound their
+imports. Each had bugs that the other did not:
+- A driver whose relocations had been stripped was loaded unrelocated, though a driver never runs at its preferred
+  base.
+- The Win32 loader stopped without a word at a relocation block shorter than its header, and ran the program half
+  relocated.
+- The Win32 loader took a forwarded export for a function: its "address" was that of the text `DLL.Name`.
+
+**Decision.** `clc-runtime/pe.lisp` does what does not depend on where an image runs. The image is an octet vector, with
+everything at its RVA, until it is finished.
+- `parse-pe` and `lay-out-pe` make the headers' structure and the image; `relocate-pe` moves it.
+- `bind-pe-imports` takes a resolver: a function from a DLL's name to a function from an import to its address.
+  The driver loader's asks the personality's tables. The Win32 loader's loads the DLL first, and gives a system DLL's
+  missing function a stub (D150).
+- `for-each-pe-mapping` calls a receiver with each range of pages and the rights its section asks for. The driver loader
+  never grants write and execute together (D107); the Win32 loader maps what is asked.
+- What is wrong with a file is a `pe-error` without the file's name, which each loader adds in its own condition.
+
+**Relocations.** An image without a relocation table moves as it is, unless its header has `RELOCS_STRIPPED`: then it is
+refused anywhere but at its preferred base. The Win32 loader used to refuse every image without a table. But the linker
+leaves the table out when there is nothing to relocate: of the files surveyed on Windows 11, about 250 have no table and
+the flag clear, 173 of them DLLs in System32, and only 4 have it set. A block shorter than 8 bytes, or one that runs past
+the table, is refused; no surveyed file has one.
+
+**Forwarded exports.** An export whose RVA lies in the export directory is a forwarder. A module's tables keep its text,
+and `w-export` follows it, by name or ordinal, through any number of DLLs; a circle or an absent target is no export. The
+DLLs that a module's forwarders name are loaded together with it.
+
+**Alternatives.**
+- *Loading a forwarder's DLL when the export is first asked for, as Windows does.* `GetProcAddress` would then have to run
+  DllMains, so it would have to become a callback function (D123). The price of loading early is a DLL that may not be
+  used.
+- *Refusing every driver without a table.* `sisraid2.sys`, for one, has none and does not need it.
+
+**Not yet.** DLLs that import from each other still load each other without end: a module joins the list only once its
+imports are bound. Forwarders that lead back do end.
+
+**Result.** See validation-os-and-devices.md, 2026-12-25.
