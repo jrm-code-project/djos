@@ -111,9 +111,6 @@ if (-not $NoDataDisk) {
         $attached = $false
         try { $attached = (Get-VHD -Path $DataDisk).Attached } catch { }
         if ($attached) { throw "$DataDisk is mounted on Windows or attached to a VM; run .\run-hyperv.ps1 -DismountData first" }
-        # after a closed window or a crash the volume is dirty and DJOS would mount it read-only (D197)
-        $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
-        if (Test-Path $repair) { & $repair -DataDisk $DataDisk }
     }
     # Without a variable store OVMF would keep its variables in a file NvVars on the data volume
     $vars = [IO.Path]::ChangeExtension($DataDisk, $null).TrimEnd('.') + '-ovmf-vars.fd'
@@ -130,6 +127,9 @@ if ($LinuxDisk) {
     $arguments += @('-drive', "file=$($LinuxDisk.Replace(',', ',,')),format=vhdx,if=none,id=linux,readonly=on",
                     '-device', 'virtio-blk-pci,drive=linux,disable-legacy=on')
 }
+# after a closed window or a crash a volume is dirty, and DJOS would mount the data disk read-only (D197)
+$repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
+if (Test-Path $repair) { & $repair -Disk @($disk; if (-not $NoDataDisk) { $DataDisk }; if ($LinuxDisk) { $LinuxDisk }) }
 if ($StoreDisk) {
     $StoreDisk = (Get-Item -LiteralPath $StoreDisk).FullName
     $arguments += @('-drive', "file=$($StoreDisk.Replace(',', ',,')),format=vhdx,if=none,id=store",

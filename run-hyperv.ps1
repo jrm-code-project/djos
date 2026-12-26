@@ -393,6 +393,11 @@ if ($Remove) {
 # and the build output stays as built.  Detaching and attaching again re-grants the VM access to it.
 if ($vm) { Get-VMHardDiskDrive -VMName $Name | Remove-VMHardDiskDrive }
 New-Item -ItemType Directory -Force $vmDirectory | Out-Null
+# the data disk is attached in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
+if ($useData) { $null = Dismount-DataDisk }
+# after a VM turned off without (quit) a volume is dirty, and DJOS would mount the data disk read-only (D197)
+$repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
+if (Test-Path $repair) { & $repair -Disk @($image; if ($useData) { $DataDisk }; if ($LinuxDisk) { $LinuxDisk }) }
 Copy-Item $image $disk -Force
 
 if (-not $vm) {
@@ -408,11 +413,6 @@ Set-VMComPort -VMName $Name -Number 1 -Path "\\.\pipe\$pipeName"
 $drive = Add-VMHardDiskDrive -VMName $Name -Path $disk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 0 -Passthru
 Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
 if ($useData) {
-    # in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
-    $null = Dismount-DataDisk
-    # after a VM turned off without (quit) the volume is dirty and DJOS would mount it read-only (D197)
-    $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
-    if (Test-Path $repair) { & $repair -DataDisk $DataDisk }
     $dataLocation = if ($StoreDisk) { 2 } else { 1 }
     Add-VMHardDiskDrive -VMName $Name -Path $DataDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation $dataLocation
 }

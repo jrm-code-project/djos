@@ -505,3 +505,10 @@ An init file that loads a large system depends on ASDF's cache on `/data/` (D59)
 without `(quit)` leaves the volume dirty, so it is mounted read-only, the cache moves to memory and
 every boot compiles again. On Windows the run scripts therefore repair a dirty volume first
 (`repair-data-disk.ps1`), which needs elevation; without it they warn and boot.
+
+Since 2026-12-25 they do this for every disk they attach that can have a FAT32 volume: the boot disk, the
+data disk and the Linux disk. The boot disk is marked dirty by a listener resumed from a checkpoint, which
+mounts it read-write as `/djos/`, if that ends without `(quit)`. QEMU's boot disk is a raw image, which
+Windows cannot mount: `chkdsk` runs on a copy with a VHD footer, and the copy replaces the image once it is
+clean. An image that another program has open is left alone, because a running DJOS's disk is dirty too.
+`run-qemu.sh` repairs nothing.

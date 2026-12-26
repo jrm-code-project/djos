@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The run scripts run `chkdsk` on every dirty disk before DJOS starts (D197, 2026-12-25).
+  - `run-qemu.ps1` with the boot image, the data disk and the Linux disk marked dirty, and `run-hyperv.ps1` with the data disk
+    and the Linux disk marked: each was repaired, `/data/` was mounted read-write, and `(quit)` unmounted everything.
+  - `repair-data-disk.ps1` on copies: a raw image with a cluster chain that no file owned got it back as a file. Clean disks were
+    only read, an image open in another program was left alone, a missing one was a warning. The four real disks, all clean,
+    take about 1.3 s. Without administrator rights it warns, and still tells whether a raw image is dirty.
 - The capture card's screen in DJOS, for the chatbot's `narcPeek`, on QEMU and Hyper-V (D213, 2026-12-25).
   - The chatbot's tools, called in the listener with the chatbot loaded from a copy of the data disk and both devices lent
     (`-LendUsb`): `narcPeek` twice and `bossPeek` once, a whole JPEG each time (285 KB and 170 KB). Under QEMU 3.1-3.6 s, under

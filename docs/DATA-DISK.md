@@ -151,7 +151,8 @@ marked dirty (6.6). Windows then reports that the volume needs checking, and
 `chkdsk E: /f` repairs it; by the write ordering of 6.5 the worst damage is
 lost clusters, plus one cross-link in the rename case. DJOS mounts a dirty
 volume **read-only** and says so, which also covers a Windows session that
-ended without a clean dismount.
+ended without a clean dismount. On Windows the run scripts run `chkdsk` on
+every dirty disk before DJOS starts (DECISIONS.md D197).
 
 ---
 

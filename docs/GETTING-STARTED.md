@@ -855,8 +855,9 @@ Windows, run DJOS against them, and read the results back on Windows.
 
 `(quit)` unmounts the volume cleanly. After a crash, a `(reboot)`, or a VM turned off
 without `(quit)`, the volume is dirty and DJOS mounts it read-only. In an elevated PowerShell
-`run-qemu.ps1` and `run-hyperv.ps1` find that and run `chkdsk` before they attach the disk
-(`repair-data-disk.ps1`, about 3 s when nothing is wrong). Otherwise run `chkdsk X: /f` yourself (X
+`run-qemu.ps1` and `run-hyperv.ps1` find that and run `chkdsk` before they start DJOS, on the data disk
+and equally on the boot disk and the Linux disk (`repair-data-disk.ps1`, about 3 s when nothing is
+wrong; it also takes the paths of other disks). Otherwise run `chkdsk X: /f` yourself (X
 being the drive letter from `-MountData`). While the volume is read-only, compiled FASLs stay in
 memory and every boot compiles again.
 
