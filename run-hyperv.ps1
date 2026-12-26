@@ -60,7 +60,7 @@
 # build\hyperv\ on every start.
 param(
     [string]$Name = 'DJOS',
-    [int]$MemoryMB = 8192,
+    [int]$MemoryMB = 16384,
     [switch]$Build,
     [switch]$Genesis,
     [switch]$SelfHost,
@@ -76,7 +76,7 @@ param(
     [switch]$NoConsole,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
-    [string]$StoreDisk,
+    [string]$StoreDisk = 'E:\djos-store.vhdx',
     [switch]$MountData,
     [switch]$DismountData,
     [switch]$ResetDataDisk,

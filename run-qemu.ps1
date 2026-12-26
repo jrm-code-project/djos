@@ -52,7 +52,7 @@ param(
     [switch]$Image,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
-    [string]$StoreDisk,
+    [string]$StoreDisk = 'E:\djos-store.vhdx',
     [int]$MemoryMB = 16384,
     [int]$Cpus = 6,
     [int]$HttpPort = 0,
