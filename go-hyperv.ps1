@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $options = @{
     Name      = 'DJOS'
-    MemoryMB  = 20480
+    MemoryMB  = 32768
     Network   = $true
     Window    = $true
     DataDisk  = Join-Path $PSScriptRoot 'data\djos-data.vhdx'

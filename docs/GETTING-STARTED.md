@@ -762,7 +762,7 @@ Hyper-V add `-Adapter "vEthernet (Default Switch)"`) and attach it in the listen
 .\run-hyperv.ps1 -SelfHost               # the unattended self-host run
 ```
 
-`go-hyperv.ps1` runs the launcher with 20 GiB (`go-qemu.ps1` gives 32; with 8 GiB, compiling the chatbot and
+`go-hyperv.ps1` runs the launcher with 32 GiB, as much as `go-qemu.ps1` (with 8 GiB, compiling the chatbot and
 its libraries runs out of heap), the Default Switch and the VM window. It attaches `data\djos-data.vhdx` read-write, plus the existing
 `data\djos-linux.vhdx` and `E:\djos-store.vhdx`. The listener starts networking
 automatically.

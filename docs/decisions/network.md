@@ -574,7 +574,7 @@ Elgato 4K X capture card. Under SBCL a PowerShell script has PotPlayer save the 
 - **256 send slots in the Hyper-V network driver, taken in any order.** Windows completes the send of a TCP segment only when
   the program on the host has read it. With 16 slots taken in turn, one unread segment stopped all sending, and with it the
   acknowledgments that usbipd was waiting for before it read on: both stood still for 4.7 s, until Windows gave in.
-- **`go-hyperv.ps1` gives 20 GiB**, as `go-qemu.ps1` does. With 8 GiB the chatbot, whose tool this is, could not be compiled.
+- **`go-hyperv.ps1` gives 32 GiB** (at first 20), as `go-qemu.ps1` does. With 8 GiB the chatbot, whose tool this is, could not be compiled.
 - **The Hyper-V relay types at the pace of the echo.** It used to send a character every 10 ms, and on a busy PC the guest had
   not always read the last one.
 
