@@ -325,18 +325,14 @@ Hyper-V's generation 2) and answers on COM1."
     (multiple-value-bind (image vhdx) (build-genesis-disk! directory)
       ;; before either boots: a boot writes to its disk
       (let ((qemu-img (merge-pathnames "qemu-img.exe" *qemu*)))
-        (flet ((read-file-octets (path)
-                "Read a complete disk image for comparison before either guest can modify it."
-                 (with-open-file (in path :element-type '(unsigned-byte 8))
-                   (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b))))
         (when (probe-file qemu-img)
           (let ((back (merge-pathnames "djos-genesis-back.img" directory)))
             (unwind-protect
                  (progn
                    (sb-ext:run-program qemu-img (list "convert" "-f" "vhdx" "-O" "raw" (namestring vhdx) (namestring back))
                                        :output nil :error nil)
-                   (is (equalp (read-file-octets image) (read-file-octets back)) "qemu-img reads the VHDX as the raw disk"))
-              (ignore-errors (delete-file back)))))))
+                   (is (equalp (read-octets-file image) (read-octets-file back)) "qemu-img reads the VHDX as the raw disk"))
+              (ignore-errors (delete-file back))))))
       (let* ((ppm (merge-pathnames (format nil "djos-screen-~D.ppm" (random 1000000 (make-random-state t))) directory))
              (output (listener-session image
                                        `((:keys ,(append (coerce "(list (+ 1 9)" 'list)
