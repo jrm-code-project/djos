@@ -353,6 +353,8 @@ one connection per device. No controller is involved and nothing is shared with 
 - Probe and commit (26, 34 or 48 bytes by the class version), the largest alternate setting that is needed and
   has packets of at most 8191 bytes (usbipd-win's limit), 1.5 s for the exposure, then ten transfers of 96
   packets at once. A picture is whole if its payloads have no error flag and it has a JPEG's start and end.
+- What the camera does wrong is a `camera-error`, with a type below it for each reason. A transfer that is not
+  answered is taken back when its waiter gives up (`call-with-camera-transfer`).
 - Not yet: moving pictures, uncompressed formats, camera controls, cameras on the xHCI driver.
 
 ---

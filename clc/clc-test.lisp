@@ -5131,6 +5131,8 @@ interface (number 1) has alternate settings with an isochronous endpoint, as a c
 flags: 1 alternates by picture, 2 ends one, #x40 is an error), then a piece of a JPEG.")
 
 (defvar *usbip-test-settings* '() "The alternate settings of its video interface the test device was told, the last first.")
+(defvar *usbip-test-unanswered* '() "The camera transfers the test device left without an answer, by number.")
+(defvar *usbip-test-cancelled* '() "The transfers that the guest took back, by number.")
 
 (defun usbip-test-answer (stream number status data &key (length (length data)) (packets '()) (command 3))
   "Write a USB/IP answer to the transfer NUMBER on STREAM: its header, DATA and isochronous PACKETS' lengths."
@@ -5149,7 +5151,8 @@ flags: 1 alternates by picture, 2 ends one, #x40 is an error), then a piece of a
 (packet K holds K+1 bytes K); 2 IN answers its second transfer before its first; 2 OUT answers with the sum
 of the bytes as the count taken; 4 IN never answers, but lets a transfer be taken back; 5 IN breaks off in
 the middle of an answer.  The control request #x99 stalls.  A camera's probe is answered with the wish for
-packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*."
+packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*, but only the first 13 on a
+connection: then the camera has stopped, and answers none."
   (let ((held nil) (pictures 0))
     (let next ()
       (let ((header (make-array 48 :element-type '(unsigned-byte 8))))
@@ -5159,7 +5162,9 @@ packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*."
             (let* ((number (word 4)) (in? (= (word 12) 1)) (endpoint (word 16)) (length (word 24)) (count (word 32))
                    (data (if (or in? (= (word 0) 2)) #() (take length))))
               (unless (or (= (word 0) 2) (= count #xFFFFFFFF)) (take (* 16 count)))
-              (cond ((= (word 0) 2) (usbip-test-answer stream number -104 #() :command 4))
+              (cond ((= (word 0) 2)
+                     (push (word 20) *usbip-test-cancelled*)
+                     (usbip-test-answer stream number -104 #() :command 4))
                     ((and (= endpoint 0) (= (aref header 41) #x99)) (usbip-test-answer stream number -32 #()))
                     ((and (= endpoint 0) (= (aref header 40) #xA1))
                      (usbip-test-answer stream number 0 (append (make-list 22 :initial-element 0) '(0 64 0 0))))
@@ -5167,6 +5172,7 @@ packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*."
                      (when (and (= (aref header 40) 1) (= (aref header 41) 11)) (push (aref header 42) *usbip-test-settings*))
                      (let ((descriptor (cdr (assoc (+ (aref header 42) (* 256 (aref header 43))) *usbip-test-descriptors*))))
                        (usbip-test-answer stream number 0 (if in? (subseq descriptor 0 (min length (length descriptor))) #()))))
+                    ((and (= endpoint 1) (= count 96) (= pictures 13)) (push number *usbip-test-unanswered*))
                     ((and (= endpoint 1) (= count 96))
                      (let ((payloads (nth (mod pictures 2) *usbip-test-stream*)))
                        (incf pictures)
@@ -5229,9 +5235,11 @@ packets of 16384 bytes, and transfers of 96 packets with *USBIP-TEST-STREAM*."
   "D212: CAMERA-SNAPSHOT from a host thread that plays a camera (USBIP-TEST-SERVE).  It takes the first picture that
 is whole, not the one the stream was joined in nor one with an error, over a transfer's end and without its
 padding, at the setting whose packets a host can pass on; it stops the stream.  A camera that is attached
-stays so, one that is not is given back; a size the camera lacks is an error that names those it has."
+stays so, one that is not is given back; a size the camera lacks is an error that names those it has, and one
+that no camera can have a TYPE-ERROR.  A camera that stops in the middle of a stream is an error of its own,
+for which the seven transfers it left unanswered are taken back, and no other; it stays attached."
   (require :sb-bsd-sockets)
-  (setq *usbip-test-settings* '())
+  (setq *usbip-test-settings* '() *usbip-test-unanswered* '() *usbip-test-cancelled* '())
   (multiple-value-bind (listener port) (tcp-server-socket)
     (let* ((finished nil)
            (host (sb-thread:make-thread (lambda () (usbip-test-serve listener (lambda () finished))) :name "USB/IP host"))
@@ -5243,17 +5251,32 @@ stays so, one that is not is given back; a size the camera lacks is an error tha
                      (format t "~&BORROWED ~S ~S~%" (djos-system::camera-snapshot :name "0fd9:0094" :port ,port) (djos-system::usb-devices))
                      (djos-system::usbip-attach "0fd9:0094" :port ,port)
                      (format t "~&ATTACHED ~S ~D~%" (djos-system::camera-snapshot) (length (djos-system::usb-devices)))
-                     (format t "~&SIZE ~A~%" (handler-case (djos-system::camera-snapshot :width 640 :height 480) (error (e) (princ-to-string e))))
+                     (format t "~&SIZE ~A~%" (handler-case (djos-system::camera-snapshot :width 640 :height 480)
+                                               (djos-system::camera-size-unsupported (e) (princ-to-string e))))
+                     (format t "~&TYPE ~S~%" (handler-case (djos-system::camera-snapshot :width 0) (type-error (e) (type-error-datum e))))
+                     (format t "~&STOPPED ~A ~D~%" (handler-case (djos-system::camera-snapshot)
+                                                     (djos-system::camera-stopped (e) (princ-to-string e)))
+                             (length (djos-system::usb-devices)))
+                     (format t "~&TOO LARGE ~S~%" (djos-system::camera-choose-alternate '((1 129 16384)) 100))
+                     (format t "~&REPORTS ~{~A~^ ~}~%"
+                             (mapcar (lambda (type) (princ-to-string (make-condition type :camera "X")))
+                                     '(djos-system::camera-setting-unsupported djos-system::camera-picture-incomplete)))
                      (format t "~&FREE ~S~%" (djos-system::holding-mutex? djos-system::*camera-lock*)))
                    :timeout 60 :qemu-arguments *qemu-network-arguments*)
                (setq finished t))))
       (is (eql 2 (sb-thread:join-thread host :default :timeout :timeout 70)))
       (funcall (sock "SOCKET-CLOSE") listener)
-      (is (equal '(0 1 0 1) *usbip-test-settings*))
+      (is (equal '(0 1 0 1 0 1) *usbip-test-settings*))
+      (is (= 7 (length *usbip-test-unanswered*)))
+      (is (equal (sort (copy-list *usbip-test-unanswered*) #'<) (sort (copy-list *usbip-test-cancelled*) #'<)))
       (check-guest-lines output
                          "BORROWED #(255 216 255 5 6 7 255 217) NIL"
                          "ATTACHED #(255 216 255 5 6 7 255 217) 1"
                          "SIZE USB device Test Camera sends no motion JPEG of 640x480; it has 1280x720."
+                         "TYPE 0"
+                         "STOPPED Camera Test Camera has stopped sending. 1"
+                         "TOO LARGE NIL"
+                         "REPORTS Camera X has no setting that a USB/IP host can pass on. Camera X sent no whole picture."
                          "FREE NIL"))))
 
 (test usbip-client

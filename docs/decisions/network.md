@@ -540,6 +540,9 @@ picture. The chatbot calls it when `:djos` is in `*features*`, and is otherwise 
   whether a picture arrives whole. The first whole one is taken, after 1.5 s for the exposure.
 - **Packets of at most 8191 bytes.** The camera asks for 33792, but usbipd-win passes packets on by eights only while the
   eighth's offset fits in 16 bits. With larger ones every packet comes back as full and holds zeros, with no error.
+- **Errors a program can tell apart.** `camera-error`, with `camera-size-unsupported` (which lists the sizes there are),
+  `camera-setting-unsupported`, `camera-stopped` and `camera-picture-incomplete` below it. A camera that cannot be attached is
+  an error of `usbip-attach`'s, not one of these.
 - **`go-qemu.ps1` and `go-hyperv.ps1`** share the camera but do not attach it; without a camera they warn and go on.
 
 **Alternatives.**

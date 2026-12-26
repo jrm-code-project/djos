@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The camera's errors have types, and its transfers clean up after themselves (D212, 2026-12-25).
+  - CLC-QEMU `usbip-camera` (12/12) now also has the camera stop in the middle of a stream: `camera-stopped`, and the seven
+    transfers it left unanswered, no others, are taken back; the stream is stopped and the camera stays attached. A width of 0 is
+    a `type-error`, and each error's text is checked.
+  - The real Facecam MK.2, twice under QEMU (3.2-3.3 s) and twice under Hyper-V (2.8-2.9 s): whole JPEGs as before. 800x600 is a
+    `camera-size-unsupported` that lists the five sizes it has. Windows had the camera back each time.
+  - `usbip-client`, `genesis-disk-listener`, `ir-verifies-runtime`, `runtime-build-fixed-point` (139/139) and smoke pass. The full
+    suite was not run.
 - A picture from the PC's camera, on QEMU and Hyper-V (D212, 2026-12-25).
   - CLC-QEMU `usbip-camera` (6/6): the host thread of `usbip-client` plays a camera. The stream begins in the middle of a
     picture, then has one with an error; the third, which spans two transfers and is padded, is the one returned. The setting with
