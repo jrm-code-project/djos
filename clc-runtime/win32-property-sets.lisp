@@ -254,16 +254,17 @@ outgrown exactly what they need; a change that leaves fewer leaves room for one 
          (entries (w-property-section-entries set))
          (room (max 0 (- (w-property-set/capacity set) (length entries))))
          (start (+ 8 (* 8 (length entries)) (* 8 room)))
-         (body (w-ps-out)) (offsets '()))
-    (dolist (entry entries)
-      (push (+ start (fill-pointer body)) offsets)
-      (if (eq (cdr entry) :dictionary)
-          (w-ps-put-octets body (w-property-dictionary-octets set))
-          (w-ps-put-value body (cdr entry) codepage)))
+         (body (w-ps-out))
+         (offsets (mapcar (lambda (entry)            ; where the entry's value starts, once it is in BODY
+                            (prog1 (+ start (fill-pointer body))
+                              (if (eq (cdr entry) :dictionary)
+                                  (w-ps-put-octets body (w-property-dictionary-octets set))
+                                  (w-ps-put-value body (cdr entry) codepage))))
+                          entries)))
     (let ((out (w-ps-out)))
       (w-ps-put out (+ start (fill-pointer body)) 4)
       (w-ps-put out (length entries) 4)
-      (mapc (lambda (entry offset) (w-ps-put out (car entry) 4) (w-ps-put out offset 4)) entries (reverse offsets))
+      (mapc (lambda (entry offset) (w-ps-put out (car entry) 4) (w-ps-put out offset 4)) entries offsets)
       (w-ps-put out 0 (* 8 room))
       (w-ps-put-octets out body)
       out)))
@@ -594,13 +595,13 @@ the document's, an empty one of those made first when the stream has none."
 (defun w-storage-property-sets (node)
   "What NODE's property set elements hold, in a compound file's order, as IPropertySetStorage::Enum gives them:
 the first set of each (not the user-defined properties beside the document's), (set element-name non-simple?)."
-  (let ((found '()))
-    (dolist (element (w-storage-order (w-storage-node/elements node)) (nreverse found))
-      (destructuring-bind (name . contents) element
-        (when (and (plusp (length name)) (= (char-code (char name 0)) 5))
-          (let* ((store (w-property-element-store contents))
-                 (set (and store (first (w-property-stream-sets (w-store-octets store))))))
-            (when set (push (list set name (w-storage-node-p contents)) found))))))))
+  (mapcan (lambda (element)
+            (destructuring-bind (name . contents) element
+              (when (and (plusp (length name)) (= (char-code (char name 0)) 5))
+                (let* ((store (w-property-element-store contents))
+                       (set (and store (first (w-property-stream-sets (w-store-octets store))))))
+                  (when set (list (list set name (w-storage-node-p contents))))))))
+          (w-storage-order (w-storage-node/elements node))))
 
 ;;; ---- IPropertyStorage
 

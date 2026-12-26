@@ -310,15 +310,13 @@ text without SS_NOPREFIX have one."
 
 (defun w-wrap-lines (text columns)
   "TEXT's lines broken at spaces to at most COLUMNS characters each."
-  (let ((lines '()))
-    (dolist (paragraph (split-sequence-of #\Newline (remove #\Return text)))
-      (let next ((rest paragraph))
-        (if (<= (length rest) columns)
-            (push rest lines)
-            (let ((cut (or (position #\Space rest :end (1+ columns) :from-end t) columns)))
-              (push (subseq rest 0 (max 1 cut)) lines)
-              (next (string-left-trim " " (subseq rest (max 1 cut))))))))
-    (reverse lines)))
+  (mapcan (lambda (paragraph)
+            (let next ((rest paragraph) (lines '()))
+              (if (<= (length rest) columns)
+                  (nreverse (cons rest lines))
+                  (let ((cut (max 1 (or (position #\Space rest :end (1+ columns) :from-end t) columns))))
+                    (next (string-left-trim " " (subseq rest cut)) (cons (subseq rest 0 cut) lines))))))
+          (split-sequence-of #\Newline (remove #\Return text))))
 
 (defun w-edit-columns (control)
   "The characters a line of the edit field CONTROL holds."

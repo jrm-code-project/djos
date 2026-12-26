@@ -108,12 +108,13 @@
          (list (remove-if #'interval-empty?
                           (if integer (mapcar #'integer-interval intervals) (copy-list intervals))))
          (sorted (sort list (lambda (a b) (and (lo<= (car a) (car b)) (not (equal (car a) (car b))))))))
-    (let ((result '()))
-      (dolist (i sorted (nreverse result))
-        (if (and result (touching? (car result) i integer))
-            (setf (car result) (cons (car (car result))
-                                     (if (hi>= (cdr (car result)) (cdr i)) (cdr (car result)) (cdr i))))
-            (push i result))))))
+    (nreverse
+     (fold-left (lambda (merged interval)
+                  (if (and merged (touching? (first merged) interval integer))
+                      (destructuring-bind ((low . high) . others) merged
+                        (cons (cons low (if (hi>= high (cdr interval)) high (cdr interval))) others))
+                      (cons interval merged)))
+                '() sorted))))
 
 (defun intersect-intervals (as bs kind)
   "Return the normalized pairwise intersections of AS and BS for KIND."

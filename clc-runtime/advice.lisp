@@ -59,14 +59,14 @@ Neither forwarding call retains a frame when HOOK itself tail-calls NEXT."
 
 (defun advice-wrapper (target hooks)
   "Compose a snapshot with newest around advice outermost and reverse-order exits."
-  (let ((entries nil) (exits nil) (around nil))
-    (dolist (hook hooks)
-      (case (first hook)
-        (:entry (push (third hook) entries))
-        (:exit (push (third hook) exits))
-        (otherwise (push (third hook) around))))
+  (flet ((functions-of (kind)
+           "The functions of the hooks of KIND, in the order of HOOKS; TRACE's hook is an around hook."
+           (mapcar #'third (remove-if-not (lambda (hook)
+                                            (eq kind (if (member (first hook) '(:entry :exit)) (first hook) :around)))
+                                          hooks))))
     (let ((chain (fold-left (lambda (inner hook) (advice-layer hook inner))
-                            (advice-core target (reverse entries) exits) (reverse around))))
+                            (advice-core target (functions-of :entry) (reverse (functions-of :exit)))
+                            (functions-of :around))))
       (lambda (&rest args)
         (if *managing-advice* (%apply target args) (funcall chain args))))))
 

@@ -206,7 +206,7 @@ one or are damaged (chains past the file or in a loop, a directory tree that is 
 (defun cfb-fat-sectors (file)
   "The sectors of FILE's FAT: the header's 109, then the DIFAT chain's (each sector's last number the next one)."
   (let* ((octets (cfb-file/octets file)) (per (floor (cfb-file/size file) 4))
-         (sectors (remove +cfb-free-sector+ (let ((list '())) (dotimes (k 109 (nreverse list)) (push (cfb-u32 octets (+ 76 (* 4 k))) list))))))
+         (sectors (remove +cfb-free-sector+ (map-range 0 109 (lambda (k) (cfb-u32 octets (+ 76 (* 4 k))))))))
     (let next ((difat (cfb-u32 octets 68)) (count (cfb-u32 octets 72)) (sectors sectors))
       (if (or (zerop count) (>= difat +cfb-difat-sector+))
           sectors

@@ -51,11 +51,11 @@ STRIPPED?, which LAP says of programs only."
   "The octets of the export directory of the DLL LIBRARY, at RVA with its tables and strings.  EXPORTS are
 (ordinal name target): NAME is NIL for an export by ordinal only, and TARGET an RVA, or the string, \"DLL.NAME\"
 or \"DLL.#ORDINAL\", that forwards the export."
-  (let* ((count (reduce #'max exports :key #'first))
+  (let* ((count (fold-left #'max 0 (mapcar #'first exports)))
          (named (sort (copy-list (remove nil exports :key #'second)) #'string< :key #'second))
          (names (+ 40 (* 4 count))) (ordinals (+ names (* 4 (length named)))) (strings (+ ordinals (* 2 (length named))))
          (texts (append (list library) (mapcar #'second named) (remove-if-not #'stringp (mapcar #'third exports))))
-         (octets (make-array (+ strings (reduce #'+ texts :key (lambda (text) (1+ (length text)))))
+         (octets (make-array (+ strings (fold-left (lambda (size text) (+ size 1 (length text))) 0 texts))
                              :element-type '(unsigned-byte 8) :initial-element 0))
          (at strings))
     (flet ((put-text (text)
@@ -81,7 +81,7 @@ or \"DLL.#ORDINAL\", that forwards the export."
   "The octets of a base relocation table of BLOCKS, (page size . entries): SIZE is what the block says of itself,
 or NIL for the truth, and an entry is (type offset)."
   (let* ((lengths (mapcar (lambda (block) (+ 8 (* 2 (length (cddr block))))) blocks))
-         (octets (make-array (reduce #'+ lengths) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (octets (make-array (fold-left #'+ 0 lengths) :element-type '(unsigned-byte 8) :initial-element 0)))
     (let next ((rest blocks) (lengths lengths) (at 0))
       (unless (endp rest)
         (destructuring-bind (page size . entries) (first rest)

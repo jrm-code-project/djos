@@ -479,10 +479,9 @@
   (values (method-lambda-list-parts specialized-lambda-list)))
 (defun extract-specializer-names (specialized-lambda-list)
   "List required parameter specializer names in order, defaulting unspecialized ones to T."
-  (let ((names '()))
-    (dolist (item specialized-lambda-list (nreverse names))
-      (when (member item lambda-list-keywords) (return (nreverse names)))
-      (push (if (consp item) (second item) t) names))))
+  (mapcar (lambda (item) (if (consp item) (second item) t))
+          (ldiff specialized-lambda-list
+                 (member-if (lambda (item) (member item lambda-list-keywords)) specialized-lambda-list))))
 
 ;; the methods above of MAKE-METHOD-LAMBDA are the runtime's own: DEFMETHOD needs no other
 (dolist (m (%gf-methods (resolve-generic-function 'make-method-lambda)))

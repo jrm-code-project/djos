@@ -164,10 +164,8 @@
 
 (defun standard-compute-default-initargs (class)
   "Collect default initargs in precedence order, keeping the most specific entry per key."
-  (let ((result '()))
-    (dolist (c (%class-cpl class) (nreverse result))
-      (dolist (d (%class-direct-default-initargs c))
-        (unless (assoc (first d) result) (push d result))))))
+  (remove-duplicates (mapcan (lambda (c) (copy-list (%class-direct-default-initargs c))) (%class-cpl class))
+                     :key #'first :from-end t))
 
 ;; the bootstrap classes are finalized, the objects made so far given their wrappers, and the
 ;; standard metaobject classes' slots fixed in place
@@ -217,9 +215,8 @@
   (let* ((class (%instance-class object))
          (old-names (%instance-wrapper object))
          (old-slots (%instance-slots object))
-         (old-values (let ((r '()))
-                       (dotimes (i (%vector-length old-names) (nreverse r))
-                         (push (cons (svref old-names i) (svref old-slots i)) r))))
+         (old-values (map-range 0 (%vector-length old-names)
+                                (lambda (i) (cons (svref old-names i) (svref old-slots i)))))
          (wrapper (%class-wrapper class))
          (slots (make-array (%vector-length wrapper) :initial-element (unbound-marker))))
     (%set-instance-slots object slots)

@@ -192,9 +192,7 @@ mapping back), however BODY is left."
 that do not track writes."
   (check-mapped m)
   (let ((dirty (mapped-file/dirty m)))
-    (and dirty (let ((offsets '()))
-                 (dotimes (page (length dirty) (nreverse offsets))
-                   (when (svref dirty page) (push (* page 4096) offsets)))))))
+    (and dirty (remove nil (map-range 0 (length dirty) (lambda (page) (and (svref dirty page) (* page 4096))))))))
 
 (defun mapped-file-address (m)
   "The address of M's first byte, for raw memory access (%MEM-REF8 and the like): valid until M is

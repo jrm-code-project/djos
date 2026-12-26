@@ -87,19 +87,20 @@ invalid entry sizes, an oversized table or a bad array CRC."
     (when (or (< size 128) (> bytes (* 1024 1024))) (return-from gpt-partitions nil))
     (let ((entries (block-read d entries-lba (ceiling bytes +block-sector-bytes+))))
       (unless (= (crc32 entries 0 bytes) (little-endian-u32 header 88)) (return-from gpt-partitions nil))
-      (let ((partitions '()))
-        (dotimes (k count (nreverse partitions))
-          (let ((o (* k size)))
-            (when (find-if #'plusp entries :start o :end (+ o 16))        ; an entry in use
-              (push (let ((first (u64 entries (+ o 32))) (last (u64 entries (+ o 40))))
-                      (make-partition d k first (+ (- last first) 1)
+      (remove nil
+              (map-range
+               0 count
+               (lambda (k)
+                 (let ((o (* k size)))
+                   (when (find-if #'plusp entries :start o :end (+ o 16)) ; an entry in use
+                     (let ((first (u64 entries (+ o 32))) (last (u64 entries (+ o 40))))
+                       (make-partition d k first (+ (- last first) 1)
                                        (let next ((j 56) (units '()))     ; the name, to its first 0
                                          (let ((u (if (< j 128) (u16 entries (+ o j)) 0)))
                                            (if (zerop u)
                                                (map 'string #'code-char (nreverse units))
                                                (next (+ j 2) (cons u units)))))
-                                       (guid-string entries o) backup))
-                    partitions))))))))
+                                       (guid-string entries o) backup))))))))))
 
 (defun fat32-boot-sector? (sector)
   "Test SECTOR for both the boot signature and the FAT32 type string."
@@ -139,13 +140,14 @@ ones, else the whole disk when it holds a FAT32, an NTFS or an LFS volume."
           (cond ((or (fat32-boot-sector? mbr) (looks-like-ntfs? mbr) (lfs-at? d 0))
                  (list (make-partition d 0 0 (block-device/sectors d) nil :whole-disk nil)))
                 ((and (= (aref mbr 510) #x55) (= (aref mbr 511) #xAA))
-                 (let ((partitions '()))
-                   (dotimes (k 4 (nreverse partitions))
-                     (let ((o (+ 446 (* 16 k))))
-                       (when (member (aref mbr (+ o 4)) '(#x0B #x0C #x07))
-                         (push (make-partition d k (little-endian-u32 mbr (+ o 8)) (little-endian-u32 mbr (+ o 12)) nil
-                                                (if (= (aref mbr (+ o 4)) #x07) :mbr-ntfs :mbr-fat32) nil)
-                               partitions)))))))))))
+                 (remove nil
+                         (map-range
+                          0 4
+                          (lambda (k)
+                            (let* ((o (+ 446 (* 16 k))) (type (aref mbr (+ o 4))))
+                              (when (member type '(#x0B #x0C #x07))
+                                (make-partition d k (little-endian-u32 mbr (+ o 8)) (little-endian-u32 mbr (+ o 12)) nil
+                                                (if (= type #x07) :mbr-ntfs :mbr-fat32) nil))))))))))))
 
 ;;; ---- volumes
 
@@ -1073,17 +1075,17 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
 (defun mount-disks ()
   "Mounts the first FAT32, LFS or NTFS volume of each block device that has one, the data volume (the
 partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
-  (let ((points '()))
-    (dolist (d (block-devices) (nreverse points))
-      (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
-        (when (and p (not (fat-mounted? d (partition/first p)))
-                   (not (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p))))
-                   (not (and (fboundp 'ntfs-mounted?) (funcall 'ntfs-mounted? d (partition/first p)))))
-          (push (mount d :partition p
-                         :at (and (equal (partition/name p) "DJOS-DATA")
-                                  (not (find "/data/" *volumes* :key #'fat-volume/mount-point :test #'string-equal))
-                                  "/data/"))
-                points))))))
+  (mapcan
+   (lambda (d)
+     (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
+       (when (and p (not (fat-mounted? d (partition/first p)))
+                  (not (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p))))
+                  (not (and (fboundp 'ntfs-mounted?) (funcall 'ntfs-mounted? d (partition/first p)))))
+         (list (mount d :partition p
+                        :at (and (equal (partition/name p) "DJOS-DATA")
+                                 (not (find "/data/" *volumes* :key #'fat-volume/mount-point :test #'string-equal))
+                                 "/data/"))))))
+   (block-devices)))
 
 (defun delete-directory (pathspec)
   "Deletes the empty directory PATHSPEC, on a mounted volume or on the volume in memory; T."

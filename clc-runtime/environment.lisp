@@ -30,18 +30,16 @@
 
 (defun symbols-of-packages (packages kinds)
   "Collect (symbol . status) pairs of the requested KINDS in PACKAGES order."
-  (let ((result '()))
-    (dolist (designator packages (nreverse result))
-      (dolist (entry (package-symbols (find-package-or-lose designator) kinds))
-        (push entry result)))))
+  (mapcan (lambda (designator) (package-symbols (find-package-or-lose designator) kinds)) packages))
 
 (defun package-iterator-entries (package-list symbol-types)
   "Snapshot matching symbols as (symbol status package) triples for package iteration."
-  (let ((result '()))
-    (dolist (designator (if (listp package-list) package-list (list package-list)) (nreverse result))
-      (let ((p (find-package-or-lose designator)))
-        (dolist (entry (package-symbols p symbol-types))
-          (push (list (car entry) (cdr entry) p) result))))))
+  (mapcan (lambda (designator)
+            (let ((package (find-package-or-lose designator)))
+              (mapcar (lambda (entry)
+                        (destructuring-bind (symbol . status) entry (list symbol status package)))
+                      (package-symbols package symbol-types))))
+          (if (listp package-list) package-list (list package-list))))
 
 (defun hash-table-iterator-entries (table)
   "Snapshot TABLE as (key value) pairs in MAPHASH order."

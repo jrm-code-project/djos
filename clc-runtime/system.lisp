@@ -496,8 +496,7 @@ message for SECONDS)."
     (cond ((= got 0) (return nil))
           ((= got 1)                                       ; OFFERCHANNEL
            (let ((m *hv-message*))
-             (push (list (let ((class '()))
-                           (dotimes (i 16 (nreverse class)) (push (%mem-ref8 (+ m 8 i)) class)))
+             (push (list (map-range 0 16 (lambda (i) (%mem-ref8 (+ m 8 i))))
                          (%mem-ref32 (+ m 184)) (%mem-ref32 (+ m 192)) (%mem-ref16 (+ m 180)))
                    *hv-offers*)
              (when (and (do ((bs +vkbd-class+ (cdr bs)) (i 8 (+ i 1))) ((endp bs) t)
@@ -933,14 +932,13 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
 
 (defun image-units ()
   "(code size object length) of each unit in the unit table, in link order."
-  (let ((table (%static-ref #.(djos-constants:static-root :unit-table))) (units '()))
+  (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
     (when (plusp table)
-      (dotimes (i (%memory-word table))
-        (let ((entry (+ table #.djos-constants:+unit-record-bytes+ (* #.djos-constants:+unit-record-bytes+ i))))
-          (push (list (%memory-word entry) (%memory-word (+ entry 8))
-                      (%memory-word (+ entry 16)) (%memory-word (+ entry 24)))
-                units))))
-    (nreverse units)))
+      (map-range 0 (%memory-word table)
+                 (lambda (i)
+                   (let ((entry (+ table #.djos-constants:+unit-record-bytes+ (* #.djos-constants:+unit-record-bytes+ i))))
+                     (list (%memory-word entry) (%memory-word (+ entry 8))
+                           (%memory-word (+ entry 16)) (%memory-word (+ entry 24)))))))))
 
 (defun round-up (n alignment)
   "Return the smallest multiple of positive ALIGNMENT not less than N."

@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Lists built by mapping and folding (2026-12-26). 26 functions of the runtime
+  that pushed onto a variable in a loop and reversed it use MAPCAN, `map-range`,
+  REMOVE and FOLD-LEFT, and `clc-pe.lisp` has lost its three REDUCEs. State
+  machines, byte cursors, allocators and glyph code keep their loops. The
+  corpora and `named-advice` found one mistake: TRACE's hook has the kind
+  `:trace`, and `advice-wrapper` took only `:around` for an around hook. Passed
+  after it was mended: `corpora`, `named-advice`, `stepper`, the smoke tests and
+  `runtime-build-fixed-point` (140 checks). The host suites and 28 more
+  CLC-QEMU tests (volumes, disks, network, images, debugger, Win32) passed
+  before that one-function fix. The full suite was not run, nor anything on
+  Hyper-V, which `hv-expect` needs.
 - Labels are uninterned symbols, on the host and on the target (2026-12-25). LAP
   takes one wherever it takes a keyword (`lap::label?`), so `new-label` is
   MAKE-SYMBOL and `make-label`, which disguised a symbol as a keyword on SBCL

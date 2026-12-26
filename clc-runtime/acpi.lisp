@@ -147,9 +147,9 @@ and NMI records."
   (let ((base (interrupt-field #.(djos-constants:interrupt-offset :cpu-base))) (count (max 1 (interrupt-field #.(djos-constants:interrupt-offset :cpus-online)))))
     (if (zerop base)
         '()
-        (let ((ids '()))
-          (dotimes (k count (nreverse ids))
-            (push (%mem-ref32 (+ base (* k #.djos-constants:+cpu-block-bytes+) #.(djos-constants:cpu-offset :apic-id))) ids))))))
+        (map-range 0 count
+                   (lambda (k)
+                     (%mem-ref32 (+ base (* k #.djos-constants:+cpu-block-bytes+) #.(djos-constants:cpu-offset :apic-id))))))))
 
 (defun machine-cpus ()
   "The CPUs: those the MADT lists, each as (:apic-id N :enabled T/NIL :online T/NIL), followed by

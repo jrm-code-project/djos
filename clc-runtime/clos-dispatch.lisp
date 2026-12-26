@@ -16,10 +16,7 @@
 (defun precedence-positions (gf a b)
   "Return GF's comparison order or the shared specializer positions from left to right."
   (or (%gf-precedence gf)
-      (let ((positions '()))
-        (dotimes (i (min (length (%method-specializers a)) (length (%method-specializers b)))
-                    (nreverse positions))
-          (push i positions)))))
+      (map-range 0 (min (length (%method-specializers a)) (length (%method-specializers b))) #'identity)))
 
 (defun more-specific? (gf a b classes)
   "Decide whether A precedes B using argument order, EQL priority and class precedence."

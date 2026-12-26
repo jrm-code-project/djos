@@ -9,15 +9,16 @@
 (defun normalize-path (path cwd)
   "PATH (absolute, or relative to the directory CWD) without . and .. and repeated slashes, as
 \"/a/b\"; the root is \"/\"."
-  (let ((parts '()))
-    (dolist (part (split-string (if (and (> (length path) 0) (char= (char path 0) #\/))
-                                     path
-                                     (concatenate 'string cwd "/" path))
-                                 #\/))
-      (cond ((or (string= part "") (string= part ".")))
-            ((string= part "..") (pop parts))
-            (t (push part parts))))
-    (if parts (format nil "~{/~A~}" (reverse parts)) "/")))
+  (let ((reversed (fold-left (lambda (parents part)
+                               (cond ((or (string= part "") (string= part ".")) parents)
+                                     ((string= part "..") (rest parents))
+                                     (t (cons part parents))))
+                             '()
+                             (split-string (if (and (> (length path) 0) (char= (char path 0) #\/))
+                                               path
+                                               (concatenate 'string cwd "/" path))
+                                           #\/))))
+    (if reversed (format nil "~{/~A~}" (reverse reversed)) "/")))
 
 (defun directory-key (path)
   "Convert a normalized path to a directory key with one trailing slash, preserving the root."
@@ -125,10 +126,11 @@ neither."
             ((string= view "/dev/stderr") (same 2))
             (n (same n))
             ((member view '("/dev/fd" "/proc/self/fd") :test #'string=)
-             (let ((names '()) (table (process/descriptors process)))
-               (dotimes (fd (length table)) (when (aref table fd) (push (format nil "~D" fd) names)))
+             (let* ((table (process/descriptors process))
+                    (names (remove nil (map-range 0 (length table)
+                                                  (lambda (fd) (and (aref table fd) (format nil "~D" fd)))))))
                (fd-install process (make-file-descriptor :kind :directory :path view
-                                                           :names (coerce (list* "." ".." (nreverse names)) 'vector)))))
+                                                           :names (coerce (list* "." ".." names) 'vector)))))
             ((string= view "/dev/fb0")
              (if (framebuffer)
                  (fd-install process (make-file-descriptor :kind :framebuffer :path view :writable t))

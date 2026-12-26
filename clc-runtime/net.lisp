@@ -853,12 +853,7 @@ absent or too short."
 (defun dns-query (id name &optional (type 1))
   "Encode a recursive DNS query of TYPE (1 = A, 28 = AAAA) for NAME with transaction ID, rejecting
 labels longer than 63 characters."
-  (let ((labels '()))
-    (let next ((start 0))
-      (let ((dot (position #\. name :start start)))
-        (push (subseq name start dot) labels)
-        (when dot (next (+ dot 1)))))
-    (setq labels (remove "" (nreverse labels) :test #'string=))
+  (let ((labels (remove "" (split-string name #\.) :test #'string=)))
     (when (some (lambda (l) (> (length l) 63)) labels) (error "DNS label too long in ~A" name))
     (let* ((length (fold-left (lambda (size label) (+ size 1 (length label))) (+ 12 1 4) labels))
            (q (make-array length :element-type '(unsigned-byte 8) :initial-element 0))

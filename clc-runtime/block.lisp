@@ -143,19 +143,20 @@ then Hyper-V SCSI LUNs, storvsc.lisp), started the first time this is called."
   (when (eq *block-devices* :unknown)
     (setq *block-devices*
           (append
-          (let ((devices '()))
-            (dolist (f (virtio-blk-functions) (nreverse devices))
+          (mapcan
+            (lambda (f)
               (destructuring-bind (bus device function &rest more) f   ; more: the PCI ID
                 (declare (ignore more))
                 (let ((d (virtio-blk-attach bus device function)))
                   (if (stringp d)
-                      (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d)
+                      (progn (format t "~&DJOS: block: ~D:~D.~D: ~A~%" bus device function d) '())
                       (progn
                         (format t "~&DJOS: block: ~A, ~D sectors (~D MiB)~:[~;, read-only~], ~:[polled~;~:[MSI-X~;INTx~] vector ~D~]~%"
                                 (block-device/name d) (block-device/sectors d)
                                 (floor (block-device/sectors d) 2048) (block-device/read-only d)
                                 (plusp (block-device/vector d)) (block-device/isr d) (block-device/vector d))
-                        (push d devices)))))))
+                        (list d))))))
+            (virtio-blk-functions))
           (and (fboundp 'nvme-devices) (funcall 'nvme-devices))
           (and (fboundp 'ahci-devices) (funcall 'ahci-devices))
           (and (fboundp 'storvsc-devices) (funcall 'storvsc-devices)))))

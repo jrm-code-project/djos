@@ -196,11 +196,9 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
 
 (defun compute-restarts (&optional condition)
   "List restarts visible for CONDITION in dynamic search order."
-  (let ((result nil))
-    (dolist (cluster *restart-clusters*)
-      (dolist (restart cluster)
-        (when (restart-visible? restart condition) (push restart result))))
-    (nreverse result)))
+  (mapcan (lambda (cluster)
+            (mapcan (lambda (restart) (when (restart-visible? restart condition) (list restart))) cluster))
+          *restart-clusters*))
 
 (defun find-restart (identifier &optional condition)
   "Accept a restart object directly or find the first visible restart of the given name."
