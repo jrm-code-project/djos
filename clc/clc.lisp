@@ -767,9 +767,16 @@ symbols while retaining the accessor name for the implicit block."
           (,(sys "NOTE-DOCUMENTATION") ',name 'variable ,documentation)
           nil))))
 
+(defun check-variable-name (name)
+  "Signal an error unless a global variable or constant can be defined as NAME.  NIL and T are static and
+have no symbol's slots: storing a value there would stop the kernel."
+  (when (or (not (symbolp name)) (member name '(nil t)))
+    (error "~S cannot be defined as a variable or constant." name)))
+
 (define-builtin-macro defvar (name &optional (value nil value-p) documentation)
   "Mark NAME special during compilation and at load time. Run the initializer only if
 supplied and the current dynamic value is still unbound."
+  (check-variable-name name)
   `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SPECIAL") ',name))
           ,@(when value-p
               ;; the value in this thread, as SBCL's BOUNDP and SET see it (THREADS.md 4)
@@ -782,6 +789,7 @@ supplied and the current dynamic value is still unbound."
 
 (define-builtin-macro defparameter (name value &optional documentation)
   "Register NAME as special and replace its dynamic value whenever this definition loads."
+  (check-variable-name name)
   `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-SPECIAL") ',name))
           (,(sys "%SET-SYMBOL-DYNAMIC-VALUE") ',name ,value)
           (,(sys "PROCLAIM-SPECIAL") ',name)
@@ -791,6 +799,7 @@ supplied and the current dynamic value is still unbound."
 (define-builtin-macro defconstant (name value &optional documentation)
   "Record the constant for subsequent compilation and initialize the target's global
 value cell and constant flag at load time."
+  (check-variable-name name)
   `(progn (eval-when (:compile-toplevel) (,(sys "NOTE-CONSTANT") ',name ,value))
           (,(sys "%SYMBOL-SET") ',name 0 ,value)
           (,(sys "PROCLAIM-CONSTANT") ',name)

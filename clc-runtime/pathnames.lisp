@@ -757,6 +757,56 @@ dates files only as it stores them (NTFS)."
 
 ;;; ---- file streams
 
+;;; A file of integers other than octets holds each in the same number of bytes, the low one first:
+;;; 1, 2, 4 or 8, or as many as it takes from 9 up, as SBCL writes it on this machine.  The stream's
+;;; data are the integers; OPEN decodes the file and the commit encodes it, so every volume has bytes.
+
+(defun file-element-codec (element-type)
+  "NIL if a file of ELEMENT-TYPE holds characters or octets as they are, else (bytes . signed?).
+UNSIGNED-BYTE and SIGNED-BYTE without a size are 8 bits wide; a type without bounds is an error."
+  (cond ((member element-type '(character base-char :default t)) nil)
+        ((eq element-type 'unsigned-byte) '(1 . nil))
+        ((eq element-type 'signed-byte) '(1 . t))
+        ((subtypep element-type '(unsigned-byte 8)) nil)
+        ((not (subtypep element-type 'integer)) nil)
+        (t (let ((signed? (not (subtypep element-type 'unsigned-byte))))
+             (let next ((bytes 1))
+               (cond ((subtypep element-type (list (if signed? 'signed-byte 'unsigned-byte) (* 8 bytes)))
+                      (cons bytes signed?))
+                     ((>= bytes 128)
+                      (error 'simple-error :format-control "A file cannot hold elements of type ~S: at most 1024 bits."
+                                           :format-arguments (list element-type)))
+                     (t (next (if (< bytes 8) (* 2 bytes) (+ bytes 1))))))))))
+
+(defun check-file-element (element codec)
+  "Return ELEMENT if it is an integer that CODEC's bytes hold, else signal a type error."
+  (destructuring-bind (bytes . signed?) codec
+    (let* ((bits (* 8 bytes)) (high (ash 1 (if signed? (- bits 1) bits))))
+      (if (and (integerp element) (<= (if signed? (- high) 0) element) (< element high))
+          element
+          (error 'type-error :datum element :expected-type (list (if signed? 'signed-byte 'unsigned-byte) bits))))))
+
+(defun decode-file-elements (octets codec)
+  "The integers that the octet vector OCTETS holds under CODEC; an incomplete last one is left out."
+  (destructuring-bind (bytes . signed?) codec
+    (let* ((result (make-array (floor (length octets) bytes)))
+           (modulus (ash 1 (* 8 bytes))))
+      (dotimes (i (length result) result)
+        (let next ((k (- bytes 1)) (value 0))
+          (if (>= k 0)
+              (next (- k 1) (+ (* 256 value) (aref octets (+ (* i bytes) k))))
+              (setf (svref result i) (if (and signed? (>= (* 2 value) modulus)) (- value modulus) value))))))))
+
+(defun encode-file-elements (elements codec)
+  "The octet vector that holds the integers ELEMENTS under CODEC."
+  (let* ((bytes (car codec))
+         (octets (make-array (* bytes (length elements)) :element-type '(unsigned-byte 8))))
+    (dotimes (i (length elements) octets)
+      (let next ((k 0) (value (aref elements i)))
+        (when (< k bytes)
+          (setf (aref octets (+ (* i bytes) k)) (logand value 255))
+          (next (+ k 1) (ash value -8)))))))
+
 (defun utf-8-decode-at (data start end)
   "The character whose UTF-8 encoding starts at START in DATA, a vector of bytes, and the number of
 bytes it takes; a byte that does not start a complete sequence is the character of its code."
@@ -855,10 +905,10 @@ Mounted timestamps can collide, even for different writes to the same name."
                             (= (length left) (length right) (common-prefix-length left right)))))))
            (eq original (gethash key *files*)))))
 
-(defun file-committer (key mount original revision data)
-  "Commit DATA only if KEY still names the snapshot read at OPEN or our last flush."
+(defun file-committer (key mount original revision data codec)
+  "Commit DATA, encoded by CODEC, only if KEY still names the snapshot read at OPEN or our last flush."
   (lambda ()
-    (let* ((contents (file-stream-contents data))
+    (let* ((contents (if codec (encode-file-elements data codec) (file-stream-contents data)))
            (stored (if mount (contents-octets contents) contents)))
       (unless (call-with-file-commit
                (lambda ()
@@ -878,6 +928,7 @@ Mounted timestamps can collide, even for different writes to the same name."
          (key (file-key pathname))
          (mount (mount-of key))
          (writing (member direction '(:output :io)))
+         (codec (file-element-codec element-type))
          (ranges (and (eq direction :input) (equal element-type '(unsigned-byte 8))
                       (native-operation? mount :size) (native-operation? mount :read-range)))
          (size (and ranges (mount-call mount :size key)))
@@ -914,13 +965,21 @@ Mounted timestamps can collide, even for different writes to the same name."
         ((nil) (return-from open nil))
         ((:create) nil)))
     ;; the contents: characters, or the integers of a binary file
-    (let* ((data (make-array (if entry (length (car entry)) 0)
-                             :fill-pointer (if entry (length (car entry)) 0)
+    (let* ((contents (when entry
+                       (if codec
+                           (let ((octets (contents-octets (car entry))))
+                             (when (and writing (plusp (mod (length octets) (car codec))))
+                               (error 'simple-file-error :pathname pathname
+                                      :format-control "~A ends within an element of type ~S."
+                                      :format-arguments (list key element-type)))
+                             (decode-file-elements octets codec))
+                           (car entry))))
+           (data (make-array (length contents)
+                             :fill-pointer (length contents)
                              :adjustable t
                              ;; bytes in an octet vector (a byte stream, or reading a file of bytes: a
                              ;; text stream decodes them as UTF-8); characters in a string; else anything
-                             :element-type (let ((contents (and entry (car entry)))
-                                                 (bytes (and (not (eq element-type :default))
+                             :element-type (let ((bytes (and (not codec) (not (eq element-type :default))
                                                              (subtypep element-type '(unsigned-byte 8))))
                                                  (text (or (eq element-type :default) (subtypep element-type 'character))))
                                              (cond ((and contents (%octet-data contents) (or bytes (eq direction :input)))
@@ -929,9 +988,10 @@ Mounted timestamps can collide, even for different writes to the same name."
                                                    ((and text (or (null contents) (stringp contents))) 'character)
                                                    (t t)))))
            (s (make-file-stream)))
-      (when entry (replace data (car entry)))
+      (when entry (replace data contents))
       (setf (file-stream/pathname s) (if (logical-pathname? pathname) (pathname filespec) (parse-namestring key)) ; as given
             (file-stream/data s) data
+            (file-stream/codec s) codec
             (file-stream/direction s) direction
             (file-stream/external-format s) external-format
             (stream/etype s) element-type
@@ -958,6 +1018,7 @@ Mounted timestamps can collide, even for different writes to the same name."
       (when (member direction '(:output :io))
         (setf (stream/out s)
               (lambda (c)
+                (when codec (check-file-element c codec))
                 (let ((i (file-stream/position s)))
                   (if (< i (array-header/fill-pointer data))
                       (setf (aref data i) c)
@@ -971,7 +1032,7 @@ Mounted timestamps can collide, even for different writes to the same name."
         (store-file key ""))
       (when (eq direction :probe) (seal-stream s))
       (when writing
-        (setf (stream/close-fn s) (file-committer key mount original revision data)))
+        (setf (stream/close-fn s) (file-committer key mount original revision data codec)))
       s)))
 
 ;;; ---- loading and compiling files

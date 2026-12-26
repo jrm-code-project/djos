@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Bad arguments signal the standard's conditions, files hold any bounded integer type, prompts ask again and `dribble`
+  records (D222, 2026-12-26).
+  - Found by comparing what 565 forms do on a listener disk and in SBCL. `(apply #'list 1 2)`, `(defconstant nil 3)` and
+    `(defparameter t 3)` had panicked the kernel. `conformance` keeps the forms that differed; `fat32-volume` checks the
+    bytes of a `(signed-byte 16)` file on a disk, and `dribble-and-prompts` types at a listener.
+  - The full suite with `--selfhost` and `--ansi` under WHPX (5,489 checks) had one failing test,
+    `genesis-disk-fixed-point`: its 8 GiB guest ran out of heap. The commit before passes there with 228 full
+    collections; with 12 GiB, as `run-hyperv.ps1 -SelfHost` has, 4 are enough. The harness gives 12 GiB now, and the test
+    passed. All 19,776 ANSI tests pass.
+    Not run: CLC-WINDOWS and Hyper-V.
 - The ANSI suite runs with `run-tests.lisp --ansi`, and a compiler warning fails a run (TECHNICAL-DEBT.md 20, 24-26, 2026-12-26).
   - Eight shards, about 5 min under WHPX. The first complete run passed 19,774 tests and failed two, COMPILE-FILE.16 and
     MISC.629, the second by how the harness cuts files into boots. With both mended all

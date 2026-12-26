@@ -898,7 +898,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
 (defparameter *boot-state*
-  '((*tsc-origin*) (*tsc-per-second*) (*realtime-offset*) (*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*) (*first-prompt-shown*)
+  '((*tsc-origin*) (*tsc-per-second*) (*realtime-offset*) (*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*) (*first-prompt-shown*) (*dribble*)
     (*future-workers*) (*future-incoming*) (*future-pending*) (*park-page*)
     (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)

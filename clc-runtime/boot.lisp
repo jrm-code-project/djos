@@ -219,11 +219,14 @@ Cons and intern pop two values: car and cdr, or symbol and package names."
 
 (%symbol-set 'proclaim-special 1
              (function (named-lambda proclaim-special (s)
+                         ;; NIL and T are static and have no slots to write
+                         (if (if s (eq s t) t) (error "~S is a constant." s))
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 2))
                          s)))
 
 (%symbol-set 'proclaim-constant 1
              (function (named-lambda proclaim-constant (s)
+                         (if (if s (eq s t) t) (error "~S is a constant." s))
                          (%symbol-set s 5 (logior (%symbol-ref s 5) 6))
                          s)))
 

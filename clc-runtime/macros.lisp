@@ -518,7 +518,17 @@ the accessing form."
                        (&optional (setf state :optional))
                        ((&rest &body) (setf state :rest))
                        (&key (setf state :key)
-                        (unless rest-seen (let ((g (gensym "KEYS"))) (push (list g tail) bindings) (setf tail g))))
+                        (unless rest-seen (let ((g (gensym "KEYS"))) (push (list g tail) bindings) (setf tail g)))
+                        ;; the whole argument list is checked before any key's default is evaluated
+                        (let ((specs (ldiff lambda-list (member-if (lambda (x) (member x '(&allow-other-keys &aux))) lambda-list))))
+                          (push (list (gensym "CHECK")
+                                      `(check-keys ,tail
+                                                   ',(mapcar (lambda (item)
+                                                               (let ((spec (if (consp item) (first item) item)))
+                                                                 (if (consp spec) (first spec) (intern (symbol-name spec) "KEYWORD"))))
+                                                             specs)
+                                                   ,(if (member '&allow-other-keys lambda-list) t nil)))
+                                bindings)))
                        (&allow-other-keys nil)
                        (&aux (setf state :aux))
                        (&whole (bind (pop lambda-list) value))

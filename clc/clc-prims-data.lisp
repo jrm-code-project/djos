@@ -341,12 +341,12 @@ policy. Return the designated output register or NIL when none is specified."
 ;;; (%apply function list): calls FUNCTION with the elements of LIST as its arguments
 
 (defprim djos-system::%apply (2) (args ctx)
-  "Call a function designator with arguments from a proper list. CG-NODE handles tail calls separately."
+  "Call a function designator with a list's elements as arguments. CG-NODE handles tail calls separately."
   (cg-apply args ctx))
 
 (defun cg-apply (args ctx &optional tail)
-  "Push the supplied list's elements while checking stack space and counting arguments. Coerce
-the saved function designator and emit either a counted tail jump or a stack-restoring call."
+  "Push the supplied list's elements while checking stack space and counting arguments; a tail that
+is no list signals a type error. Coerce the saved function designator and emit either a counted tail jump or a stack-restoring call."
   (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*)
         (loop (new-label "APPLY")) (done (new-label "APPLYDONE")))
     (cg-args args)
@@ -357,8 +357,9 @@ the saved function designator and emit either a counted tail jump or a stack-res
           ;; D115: a list longer than the stack holds signals CONTROL-STACK-EXHAUSTED before its
           ;; pushes reach the guard
           `(cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
-          '(jb :clc-stack-exhausted)
-          '(mov :r8 (@ (+ :rcx -7))) '(push :r8)
+          '(jb :clc-stack-exhausted))
+    (check-lowtag djos-constants:+list-lowtag+ :list :rcx)
+    (emit '(mov :r8 (@ (+ :rcx -7))) '(push :r8)
           '(mov :rcx (@ (+ :rcx 1)))
           `(add :qword ,(slot count) 2) `(jmp ,loop)
           `(:label ,done)

@@ -60,8 +60,9 @@
 
 (defstruct (file-stream (:conc-name file-stream/)
                         (:predicate file-stream?) (:include stream) (:constructor make-file-stream ()))
-  "Buffered file contents with a pathname, cursor, direction, external format and dirty flag."
-  pathname (position 0) data (length nil) (dirty nil) (direction :input)
+  "Buffered file contents with a pathname, cursor, direction, external format and dirty flag. CODEC
+is NIL, or how a file of integers other than octets stores them (pathnames.lisp FILE-ELEMENT-CODEC)."
+  (codec nil) pathname (position 0) data (length nil) (dirty nil) (direction :input)
   (external-format :default))
 
 (defun synonym-stream-symbol (stream)
@@ -952,7 +953,8 @@ DIRECTION (:INPUT or :OUTPUT)."
   ;; grown once
   (dotimes (k (- end start))
     (let ((e (aref sequence (+ start k))))
-      (unless (integerp e) (error 'type-error :datum e :expected-type 'integer))))
+      (unless (integerp e) (error 'type-error :datum e :expected-type 'integer))
+      (when (file-stream/codec s) (check-file-element e (file-stream/codec s)))))
   (let* ((data (file-stream/data s)) (i (file-stream/position s)) (new-end (+ i (- end start))))
     (when (> new-end (fill-pointer data))
       (let ((dimension (array-dimension data 0)))
@@ -1130,13 +1132,31 @@ DIRECTION (:INPUT or :OUTPUT)."
         ((characterp object) 1)
         (t (length object))))
 
+(defun ask-until-answered (control arguments choices yes no)
+  "Prompt on *QUERY-IO* with CONTROL (or nothing, when it is NIL), ARGUMENTS and CHOICES until the reply
+is one of the strings YES (then return T) or NO (then NIL), ignoring case and blanks around it.  The end
+of the input is a no: nobody is there to ask again."
+  ;; the listener's READ leaves the end of its line, which is no answer
+  (when (and (eq *query-io* *console*) (equal *console-line* '(#\Newline))) (setq *console-line* nil))
+  (let ((*prompt-reading* t))
+    (let ask ()
+      (when control
+        (fresh-line *query-io*)
+        (apply #'format *query-io* control arguments)
+        (format *query-io* " (~A) " choices)
+        (finish-output *query-io*))
+      (let ((line (read-line *query-io* nil nil)))
+        (when line
+          (let ((reply (string-trim '(#\Space #\Tab #\Return) line)))
+            (cond ((member reply yes :test #'string-equal) t)
+                  ((member reply no :test #'string-equal) nil)
+                  (t (format *query-io* "~&Please answer ~A.~%" choices)
+                     (ask)))))))))
+
 (defun y-or-n-p (&optional control &rest arguments)
-  "Optionally prompt on *QUERY-IO* and test whether the reply begins with Y, ignoring case."
-  (when control (fresh-line *query-io*) (apply #'format *query-io* control arguments) (write-string " (y or n) " *query-io*))
-  (let ((line (read-line *query-io* nil "")))
-    (and (> (length line) 0) (char-equal (char line 0) #\y))))
+  "Optionally prompt on *QUERY-IO* and ask until the reply is y (or yes) or n (or no)."
+  (ask-until-answered control arguments "y or n" '("y" "yes") '("n" "no")))
 
 (defun yes-or-no-p (&optional control &rest arguments)
-  "Optionally prompt on *QUERY-IO* and test the space-trimmed reply for YES, ignoring case."
-  (when control (fresh-line *query-io*) (apply #'format *query-io* control arguments) (write-string " (yes or no) " *query-io*))
-  (string-equal (string-trim " " (read-line *query-io* nil "")) "yes"))
+  "Optionally prompt on *QUERY-IO* and ask until the reply is yes or no in full."
+  (ask-until-answered control arguments "yes or no" '("yes") '("no")))

@@ -673,6 +673,9 @@ can introduce a RETURN-FROM without mentioning NAME at the call site."
 (define-target-macro defconstant (name value &optional documentation)
   "Initialize the global value cell and mark NAME as a constant."
   (declare (ignore documentation))
+  ;; NIL is a list cell with no symbol's slots to write: storing through it would stop the kernel
+  (when (or (not (symbolp name)) (member name '(nil t)))
+    (error 'simple-program-error :format-control "~S cannot be defined as a constant." :format-arguments (list name)))
   `(progn (%symbol-set ',name 0 ,value) (proclaim-constant ',name) ',name))
 
 (define-target-macro define-symbol-macro (name expansion)

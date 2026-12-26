@@ -597,3 +597,29 @@ suspended calls, marks shadowed names, stores into shared variables and evaluate
         (has (part "debug[1]> :env :i" "inspect> :q") "a lexical environment of interpreted code" "0: DEEP = HERE" "1: OUTER = 1")
         (has (part "(inspect-environment #'car)" "(inspect-environment (lambda") "a compiled function, named CAR")
         (has (part "(inspect-environment (lambda" "CL-USER> (quit)") "the null lexical environment")))))
+
+(test dribble-and-prompts
+  "D222: DRIBBLE records what the console shows, what is typed and the debugger, survives a broken transcript, and adds to
+the file when it starts again.  Y-OR-N-P and YES-OR-NO-P at the listener ask until they are answered."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))))
+         (output (listener-session
+                  image
+                  '("(dribble \"/tmp/session.txt\")"
+                    "(progn (print 'shown) (car 5))" ":a"
+                    "(list :answered (y-or-n-p \"Go on\"))" (:after "(y or n) " "perhaps") (:after "(y or n) " "y")
+                    "(dribble)"
+                    "(print 'between)"
+                    "(dribble \"/tmp/session.txt\")" "(print 'later)" "(dribble)" "(dribble)"
+                    "(list :asked (yes-or-no-p \"Sure\"))" (:after "(yes or no) " "y") (:after "(yes or no) " "no")
+                    "(let ((text (with-open-file (s \"/tmp/session.txt\") (let ((v (make-string (file-length s)))) (subseq v 0 (read-sequence v s)))))) (list :found (mapcar (lambda (x) (and (search x text) t)) '(\"(progn (print 'shown)\" \"SHOWN\" \"debug[1]\" \"perhaps\" \"Please answer y or n.\" \"(:ANSWERED T)\" \"LATER\" \"BETWEEN\"))))"
+                    "(progn (dribble \"/tmp/session.txt\") (with-open-file (s \"/tmp/session.txt\" :direction :output :if-exists :supersede) (write-line \"other\" s)) :spoiled)"
+                    "(list :alive djos-system::*dribble*)"
+                    "(quit)")
+                  :timeout 300)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 5000))))))
+      (has "(:ANSWERED T)")
+      (has "Please answer yes or no.")
+      (has "(:ASKED NIL)")
+      (has "(:FOUND (T T T T T T T NIL))")
+      (has "DRIBBLE stopped: ")
+      (has "(:ALIVE NIL)"))))

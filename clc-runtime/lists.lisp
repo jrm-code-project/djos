@@ -406,13 +406,20 @@
 (defun funcall (function &rest arguments)
   "Call the designated function with ARGUMENTS and return all its values."
   (%apply function arguments))
+(defun values (&rest values)
+  "Return the supplied arguments as multiple values, including zero values."
+  (values-list values))
 (defun values-list (list)
-  "Return each element of a proper LIST as a separate value, in order."
-  ;; %VALUES-LIST takes a proper list on trust
-  (let ((l list))
+  "Return each element of a proper LIST as a separate value, in order; more than the values buffer
+holds are a program error."
+  ;; %VALUES-LIST takes a proper list on trust and stops at the buffer's end
+  (let ((l list) (count 0))
     (do () ((null l))
       (unless (consp l) (error 'type-error :datum l :expected-type 'list))
-      (setq l (cdr l))))
+      (setq l (cdr l) count (+ count 1)))
+    (when (> count #.djos-constants:+values-slots+)
+      (error 'simple-program-error :format-control "~D values are more than ~D, the most a form can return."
+                                   :format-arguments (list count #.djos-constants:+values-slots+))))
   (%values-list list))
 
 ;;; test and key handling

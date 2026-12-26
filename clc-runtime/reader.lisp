@@ -333,7 +333,9 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
   (multiple-value-bind (name escapes any-escape) (read-token-chars stream first rt)
     (unless (or any-escape *read-suppress*)
       (multiple-value-bind (number ok) (parse-number-token name)
-        (when (eq ok :zero-denominator) (signal-reader-error stream "Zero denominator in ~S." name))
+        (case ok
+          (:zero-denominator (signal-reader-error stream "Zero denominator in ~S." name))
+          (:float-overflow (signal-reader-error stream "~A is too large for a float of its format." name)))
         (when ok (return-from read-token number))))
     (cond (*read-suppress* nil)
           ((and (not any-escape) (> (length name) 0) (every (lambda (c) (char= c #\.)) name))
@@ -370,7 +372,8 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
 ;;; ---- numbers (CLHS 2.3.1)
 
 (defun parse-number-token (token)
-  "Return a number and T, NIL and :ZERO-DENOMINATOR for a zero divisor, or two NILs for a non-number."
+  "Return a number and T, two NILs for a non-number, or NIL and the reason why a number's syntax has
+no value: :ZERO-DENOMINATOR or :FLOAT-OVERFLOW."
   (let ((n (length token)))
     (if (= n 0)
         (values nil nil)
@@ -378,7 +381,7 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
           (if ok
               (values number ok)
               (multiple-value-bind (number ok) (parse-float-token token)
-                (if ok (values number t) (values nil nil))))))))
+                (values number ok)))))))
 
 (defun digit-value (c base)
   "Return the digit weight of C in BASE or NIL if C is not a digit in that base."
@@ -420,7 +423,8 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
       (setq v (+ (* v base) (digit-char-p (char token k) base))))))
 
 (defun parse-float-token (token)
-  "Parse a decimal float token with optional sign and exponent and indicate success separately."
+  "Parse a decimal float token with optional sign and exponent.  The second value is T on success,
+:FLOAT-OVERFLOW for a float too large for its format, or NIL if TOKEN is no float."
   (let* ((n (length token)) (i 0) (sign 1)
          (int-start 0) (int-end 0) (frac-start 0) (frac-end 0) (marker nil) (exponent 0))
     (when (member (char token 0) '(#\+ #\-))
@@ -450,14 +454,22 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
         (return-from parse-float-token nil))
       (let* ((mantissa (+ (* (if (> int-digits 0) (digits-value token int-start int-end 10) 0) (expt 10 frac-digits))
                           (if (> frac-digits 0) (digits-value token frac-start frac-end 10) 0)))
-             (value (* sign mantissa (expt 10 (- exponent frac-digits))))
+             (scale (- exponent frac-digits))
+             ;; the decimal point's place, which bounds the value before EXPT makes a huge integer
+             (magnitude (+ scale int-digits frac-digits))
              (double (case marker
                        ((#\D #\L) t)
                        ((#\S #\F) nil)
                        (t (member *read-default-float-format* '(double-float long-float))))))
-        (values (let ((f (rational-to-float value (and double t))))
-                  (if (and (minusp sign) (zerop mantissa)) (float-negate f) f))
-                t)))))
+        (cond ((zerop mantissa)
+               (let ((f (rational-to-float 0 (and double t)))) (values (if (minusp sign) (float-negate f) f) t)))
+              ((> scale 400) (values nil :float-overflow))
+              (t (handler-case
+                     ;; below 1E-400 every value rounds as 1E-400 does
+                     (values (rational-to-float (* sign (if (< magnitude -400) (expt 10 -400) (* mantissa (expt 10 scale))))
+                                                (and double t))
+                             t)
+                   (floating-point-overflow () (values nil :float-overflow)))))))))
 
 ;;; ---- standard macro characters
 

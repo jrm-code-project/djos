@@ -164,3 +164,39 @@ the trivial-garbage contract, not resurrection: a callback must not capture
 its referent. Cancellation removes live registrations. An image creates a
 fresh lock and restarts the worker when needed. Conservative roots can delay
 collection. Weak hash tables are not implemented.
+
+## D222. Standard errors for bad arguments, and files of any integer type (D115, D221)
+**Problem.** A comparison of 565 forms with SBCL found places where the
+runtime broke the standard or the machine:
+- `apply` took its list on trust, so a dotted one, as in `(apply #'list 1 2)`,
+  panicked the kernel; so did `(defconstant nil 3)` and `(defparameter t 3)`.
+- A file of `(unsigned-byte 16)` or `(signed-byte 8)` kept its elements only
+  in the memory volume; a disk volume refused what was no octet.
+- `y-or-n-p` and `yes-or-no-p` took every unclear answer as no.
+- `dribble` did nothing.
+- `destructuring-bind` ignored unknown keywords, `typep` the part type of
+  `complex`, `make-array` negative dimensions, and `values-list` every value
+  after the 256th. `1e400` signalled an arithmetic error from the reader.
+
+**Decision.** The code of `%apply` checks each tail's lowtag before it reads
+it, a few instructions per argument. `defvar`, `defparameter`, `defconstant`
+and `proclaim` refuse NIL and T, which have no symbol's slots. The others signal the standard's conditions; more than 256 values
+are a `program-error`.
+
+`open` gives an integer type other than octets a codec (pathnames.lisp,
+`file-element-codec`): 1, 2, 4 or 8 bytes, or as many as needed from 9 to 128,
+low byte first, as SBCL writes on x86-64. `unsigned-byte` and `signed-byte`
+alone are 8 bits wide, and a type without bounds is an error. The stream's
+data stay integers, so positions and lengths count elements; `open` decodes,
+the commit encodes. Writing to a file that ends within an element is an error.
+
+The prompts ask again until the answer is clear; the end of input is a no,
+since nobody is there to ask. `dribble` taps the console stream itself, so it
+records the listener, the debugger and traces alike. It appends to its file,
+stores it after each typed line, and ends with a message if that fails. A
+saved image starts without one (`*boot-state*`).
+
+**Not changed.** Malformed special forms still run where the standard leaves
+them undefined, functions and evaluated definitions keep no docstrings (a
+compiled `defvar` does), and type declarations are not checked; all three are
+allowed.

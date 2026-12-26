@@ -112,7 +112,10 @@
     ((cons) (and (consp x)
                  (or (null args) (eq (first args) '*) (typep (car x) (first args)))
                  (or (null (cdr args)) (eq (second args) '*) (typep (cdr x) (second args)))))
-    ((complex) (complexp x))
+    ;; both parts of a complex have one representation
+    ((complex) (and (complexp x)
+                    (or (null args) (eq (first args) '*)
+                        (typep (realpart x) (upgraded-complex-part-type (first args))))))
     ((string simple-string base-string simple-base-string)
      (and (typep x head) (or (null args) (eq (first args) '*) (= (length x) (first args)))))
     ((vector)

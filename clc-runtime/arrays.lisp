@@ -149,7 +149,11 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   "Create an array with the requested shape and upgraded element type, optionally sharing storage via DISPLACED-TO."
   (let* ((dims (if (listp dimensions) dimensions (list dimensions)))
          (type (upgrade-element-type element-type))
-         (total (let ((n 1)) (dolist (d dims n) (setq n (* n d)))))
+         (total (let ((n 1))
+                  (dolist (d dims n)
+                    (unless (and (integerp d) (<= 0 d))
+                      (error 'type-error :datum d :expected-type 'unsigned-byte))
+                    (setq n (* n d)))))
          (initial (cond (initial-element-p initial-element)
                         ;; stored as T, but code that declares the elements floats expects one (D183)
                         ((member element-type '(single-float short-float)) 0.0)

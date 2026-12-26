@@ -276,9 +276,50 @@ symbols accessible in PACKAGE or all packages if omitted."
 (defun ed (&optional x)
   "Report that there is no editor and return NIL."
   (declare (ignore x)) (format t "~&There is no editor.~%") nil)
+;;; DRIBBLE taps the console stream itself, so the listener, the debugger and traces are recorded,
+;;; whichever variable they reach it through.  Typed characters are echoed below the stream (they can
+;;; still be edited), so they are recorded as they are read.
+
+(defvar *dribble* nil
+  "NIL, or (file-stream output-function input-function): the open transcript and the console's own functions (boot state).")
+(defvar *dribble-busy* nil
+  "True while the transcript is written, whose volume may print to the console.")
+
+(defun dribble-end ()
+  "Give the console its own functions back and return the transcript's stream, or NIL if there was none."
+  (when *dribble*
+    (destructuring-bind (transcript output input) *dribble*
+      (setf (stream/out *console*) output (stream/in *console*) input *dribble* nil)
+      transcript)))
+
+(defun dribble-record (character typed?)
+  "Add CHARACTER to the transcript, which is stored at the end of each line TYPED?, so a machine switched
+off loses little of it.  A failure ends the transcript with a message: the console must go on."
+  (when (and *dribble* (not *dribble-busy*))
+    (let ((*dribble-busy* t) (transcript (first *dribble*)))
+      (handler-case (progn (stream-write-char transcript character)
+                           (when (and typed? (eql character #\Newline)) (finish-output transcript)))
+        (error (e) (dribble-end) (format *console* "~&DRIBBLE stopped: ~A~%" e))))))
+
 (defun dribble (&optional pathname)
-  "Do nothing and return no values; session transcripts are not supported."
-  (declare (ignore pathname)) (values))
+  "Record what the console shows and what is typed at it at the end of the file PATHNAME, until DRIBBLE
+is called without one, which closes the file.  A new PATHNAME ends the transcript before it."
+  (let ((last (dribble-end)))
+    (when last (close last))
+    (when pathname
+      (let ((transcript (open pathname :direction :output :if-exists :append :if-does-not-exist :create))
+            (output (stream/out *console*)) (input (stream/in *console*)))
+        (setq *dribble* (list transcript output input))
+        (setf (stream/out *console*)
+              (lambda (character)
+                (funcall output character)
+                (dribble-record character nil))
+              (stream/in *console*)
+              (lambda ()
+                (let ((character (funcall input)))
+                  (when character (dribble-record character t))
+                  character)))))
+    (values)))
 
 ;;; ---- miscellany
 
