@@ -306,6 +306,13 @@ macro's name or a lambda expression. Functions typed at the listener are interpr
 compiled to be shown, but stays interpreted, and each time uses some code memory that is not
 reclaimed. A closure made inside other interpreted code has no machine code to show.
 
+**Docstrings.** `(documentation 'name 'function)` returns the docstring of a definition typed at the listener, or loaded
+from source. Functions and macros from a FASL have none.
+
+**Declared types.** They are checked at `(safety 3)`: type `(declaim (optimize (safety 3)))` for what you enter next, and
+a wrong value signals a `type-error`. With safety below 3 and speed above 1, compiled code trusts them, so a
+wrong declaration can crash the system. By default (both 1) they only guide the compiler (DECISIONS.md D223).
+
 **Single-stepping.** `(step (f 1 2))` runs the call one source expression at a time, on the
 compiled code, and returns its values (DECISIONS.md D196). `(step-function 'f 1 2)` does the same
 for a function and its arguments. Each stop shows the value just computed, the
@@ -411,7 +418,7 @@ debugger's prompt too. At `inspect> `:
   entry n, and `:i form` any value.
 - `:n` and `:p` page through an object of more than 20 parts, and `:d` shows it again.
 - `:set n form` stores the form's value in part n. The declared type of a structure's slot is
-  not checked.
+  not checked here.
 - `:q` leaves, and `:help` lists the commands.
 - Other forms, a line at most, are evaluated; `*inspected*` is the object. After an error, the
   debugger's `RETURN-TO-INSPECTOR` restart goes back.

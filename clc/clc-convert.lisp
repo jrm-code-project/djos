@@ -198,10 +198,9 @@ lambda applications and operator forms."
         ((packagep form) (convert-package-literal form env))
         ((gethash form *expander-sources*) (convert-expander-literal form))
         ((atom form) (const form))
-        ((and (consp (car form)) (eq (caar form) 'lambda))
-         (convert `(funcall ,(car form) ,@(cdr form)) env))
-        ((not (symbolp (car form))) (error "Illegal function call ~S" form))
         ((quasiquote-form? form) (convert (qq-expand (second form)) env))
+        ((let ((replacement (malformed-replacement form))) (and replacement (convert replacement env))))
+        ((consp (car form)) (convert `(funcall ,(car form) ,@(cdr form)) env))
         (t (convert-compound form env))))
 
 (defun convert-symbol (symbol env)
@@ -287,7 +286,8 @@ would not share."
              (saved-variable (var)
                (list (number var)
                      (if (var/special var) (portable-symbol (var/name var)) (shown-name (var/name var)))
-                     (and (var/special var) t) (var/check var) (var/elements var) (var/notinline var)))
+                     (and (var/special var) t) (var/check var) (var/elements var) (var/notinline var)
+                     (var/trusted var) (var/hint var)))
              (saved-fn (fn)
                ;; (name required-names optional-names rest? body)
                (when (fn/raw fn) (decline))
@@ -338,8 +338,9 @@ before what refers to it, and belongs to the function it is made in."
                      (setf (fn/body fn) (restore body fn))
                      fn))))
              (restore-variable (saved fn)
-               (destructuring-bind (number name special check elements notinline) saved
-                 (let ((var (make-var (or name (make-symbol "VAR")) special fn check elements)))
+               ;; files compiled before D223 save six fields
+               (destructuring-bind (number name special check elements notinline &optional trusted hint) saved
+                 (let ((var (make-var (or name (make-symbol "VAR")) special fn check elements trusted hint)))
                    (setf (var/notinline var) notinline
                          (gethash number things) var))))
              (restore-tagbody (saved fn)
@@ -380,7 +381,8 @@ function of more than +INLINE-BUDGET+ nodes.  Never expand macros twice."
     (let ((fresh (make-hash-table :test #'eq)) (budget +inline-budget+))
       (labels ((resolve (old) (gethash old fresh old))
                (copy-variable (var owner)
-                 (let ((new (make-var (var/name var) (var/special var) owner (var/check var) (var/elements var))))
+                 (let ((new (make-var (var/name var) (var/special var) owner (var/check var) (var/elements var)
+                                      (var/trusted var) (var/hint var))))
                    (setf (var/notinline new) (var/notinline var)
                          (gethash var fresh) new)))
                (copy-variables (vars owner) (mapcar (lambda (var) (copy-variable var owner)) vars))
@@ -540,7 +542,7 @@ type error. The names capture nothing, as in LIST-SEARCH-FORM."
 
 (defun djos-system::note-structure-functions (name predicate accessors)
   "At the end of a toplevel DEFSTRUCT of NAME, let the unit's later calls of its PREDICATE (or NIL) and of
-ACCESSORS, a list of (reader index read-only?), be open-coded. They share one constant, the layout,
+ACCESSORS, a list of (reader index read-only? type), be open-coded. They share one constant, the layout,
 stored when the unit is loaded. A structure of another unit is not known here, since whether the
 compiler has seen it could differ between the host and the target."
   (when (and *structure-functions* (not (eq *toplevel-mode* :host-only)))
@@ -548,22 +550,29 @@ compiler has seen it could differ between the host and the target."
       (push cell *ltv-cells*)
       (push (make-ltv-init-node cell (make-gcall-node 'djos-system::find-layout (list (const name)))) *toplevel-nodes*)
       (when predicate
-        (setf (gethash predicate *structure-functions*) (list 'djos-system::%structure-test cell nil)))
+        (setf (gethash predicate *structure-functions*) (list 'djos-system::%structure-test cell nil t)))
       (dolist (accessor accessors)
-        (destructuring-bind (reader index read-only?) accessor
-          (setf (gethash reader *structure-functions*) (list 'djos-system::%structure-read cell index))
+        (destructuring-bind (reader index read-only? &optional (type t)) accessor
+          (setf (gethash reader *structure-functions*) (list 'djos-system::%structure-read cell index type))
           (unless read-only?
             (setf (gethash (setf-function-symbol reader) *structure-functions*)
-                  (list 'djos-system::%structure-write cell index))))))))
+                  (list 'djos-system::%structure-write cell index type))))))))
 
 (defun structure-function-node (op args env)
   "The open-coded call of OP, a function of a structure this unit defined, or NIL."
   (let ((entry (and *structure-functions* (gethash op *structure-functions*))))
     (when entry
-      (destructuring-bind (primitive cell index) entry
+      (destructuring-bind (primitive cell index type) entry
         (when (= (length args) (if (eq primitive 'djos-system::%structure-write) 2 1))
-          (make-prim-node primitive (append (convert-arguments args env)
-                                            (list (make-ltv-ref-node cell) (const index) (const op)))))))))
+          (let ((nodes (convert-arguments args env)) (use (and (not (eq type t)) (declared-type-use '() env))))
+            ;; the slot's type is declared of what is stored, first of the writer's arguments, and of what is read
+            (when (and use (eq primitive 'djos-system::%structure-write))
+              (setf nodes (cons (typed-node type (first nodes) use) (rest nodes))))
+            (let ((node (make-prim-node primitive
+                                        (append nodes (list (make-ltv-ref-node cell) (const index) (const op))))))
+              (if (and (eq use :trust) (eq primitive 'djos-system::%structure-read))
+                  (typed-node type node use)
+                  node))))))))
 
 (defparameter *steps-and-signs*
   '((1+ + 1) (1- - 1) (zerop = 0) (plusp > 0) (minusp < 0))
@@ -710,13 +719,10 @@ assignment's value."
 
 (defun convert-setq (name value env)
   "Resolve NAME as a lexical store, a SETF of a symbol-macro expansion, or a dynamic value-cell
-store. VALUE is still a source form.  A constant is refused: NIL's and T's value cells are in static space, which
-the store's card mark would miss."
+store. VALUE is still a source form.  NAME is no constant (FORM-PROBLEM)."
   (let ((entry (lookup :var name env)))
-    (cond ((and (null entry) (or (member name '(nil t)) (not (symbolp name)) (keywordp name)))
-           (error "~S is no variable and cannot be assigned." name))
-          ((and entry (eq (first entry) :var) (not (var/special (third entry))))
-           (make-set-node (third entry) (convert value env)))
+    (cond ((and entry (eq (first entry) :var) (not (var/special (third entry))))
+           (make-set-node (third entry) (checked-value (third entry) (convert value env))))
           ((and entry (eq (first entry) :symbol-macro))
            (convert `(setf ,(third entry) ,value) env))
           ((and (null entry) (nth-value 1 (global-symbol-macro name)))
@@ -746,12 +752,32 @@ recursive call nor a closure.")
   "CHECK if it is a float format's, else NIL."
   (and (member check '(:single-float :double-float)) check))
 
+(defun integer-type-bounds (type)
+  "The inclusive bounds of the integers TYPE names, as two values, if both are given; else NIL."
+  (flet ((bound (x step)
+           (cond ((integerp x) x)
+                 ((and (consp x) (integerp (first x)) (null (rest x))) (+ (first x) step)))))
+    (if (eq type 'bit)
+        (values 0 1)
+        (when (and (consp type) (null (cdddr type)))
+          (destructuring-bind (head &optional a b) type
+            (case head
+              (integer (let ((low (bound a 1)) (high (bound b -1))) (if (and low high) (values low high) nil)))
+              (mod (if (and (integerp a) (plusp a)) (values 0 (1- a)) nil))
+              (unsigned-byte (if (typep a '(integer 1 64)) (values 0 (1- (ash 1 a))) nil))
+              (signed-byte (if (typep a '(integer 1 64)) (values (- (ash 1 (1- a))) (1- (ash 1 (1- a)))) nil))))))))
+
 (defun type-check (type)
-  "Return the runtime check for a supported type. Restricted units have no condition handler."
-  (unless *restricted-conversion*
-    (cond ((eq type 'fixnum) :fixnum)
-          ((equal type '(unsigned-byte 8)) :octet)
-          (t (float-type-format type)))))
+  "The check every value of TYPE passes, or NIL if there is none, and whether nothing else passes it.
+Restricted units have no condition handler."
+  (cond (*restricted-conversion* (values nil nil))
+        ((eq type 'fixnum) (values :fixnum t))
+        ((float-type-format type) (values (float-type-format type) (atom type)))
+        (t (multiple-value-bind (low high) (integer-type-bounds type)
+             (cond ((null low) (values nil nil))
+                   ((<= 0 low high 255) (values :octet (and (= low 0) (= high 255))))
+                   ((within-check? (cons low high) :fixnum) (values :fixnum nil))
+                   (t (values nil nil)))))))
 
 (defun binding-elements (name decls)
   "The float format that DECLS give the elements of the array NAME, or NIL."
@@ -762,21 +788,37 @@ recursive call nor a closure.")
         (let ((format (float-type-format (second type))))
           (when format (return format)))))))
 
-(defun binding-check (name decls)
-  "Recognize bound declarations only. An octet declaration implies FIXNUM, not conversely."
-  (let ((check nil))
-    (dolist (decl decls check)
-      (let* ((explicit (eq (first decl) 'type))
-             (kind (type-check (if explicit (second decl) (first decl)))))
-        (when (and kind (member name (if explicit (cddr decl) (cdr decl))))
-          (when (eq kind :octet) (return :octet))
-          (setq check kind))))))
+(defun new-var (name specials &optional decls env)
+  "The new binding of NAME in the scope of the specifiers DECLS inside ENV, with what they tell of its type (D223).
+Dynamic bindings can change outside lexical stores: a type declared of one is checked when it is bound, never inferred from."
+  (let* ((special (and (special-binding? name specials) t))
+         (type (if decls (djos-system::declared-type name decls) t))
+         (use (and (not (eq type t)) (declared-type-use decls env)))
+         (elements (unless special (binding-elements name decls))))
+    (multiple-value-bind (check exact?) (if (eq type t) (values nil nil) (type-check type))
+      (case use
+        ;; where no single check says all of the type, the code CHECKED-VALUE makes does
+        (:check (let* ((code? (and (not *restricted-conversion*) (or special (not exact?))))
+                       (var (make-var name special *current-fn* (unless special check) elements code?)))
+                  (when code? (setf (var/type var) type))
+                  var))
+        (:trust (make-var name special *current-fn* (unless special check) elements t))
+        (t (make-var name special *current-fn* nil elements nil (unless special (float-check check))))))))
 
-(defun new-var (name specials &optional decls)
-  "Dynamic bindings can change outside lexical stores; never infer a type from their declarations."
-  (let ((special (and (special-binding? name specials) t)))
-    (make-var name special *current-fn* (unless special (binding-check name decls))
-              (unless special (binding-elements name decls)))))
+(defun checked-value (var node)
+  "NODE, a value to bind or store in VAR, with the code that checks its declared type if VAR needs some."
+  (if (var/type var)
+      (make-gcall-node 'djos-system::check-declared-type (list node (const (var/type var))))
+      node))
+
+(defun typed-node (type node use)
+  "NODE, whose values are declared to be of TYPE, which USE, a DECLARED-TYPE-USE, says to check, to trust or neither."
+  (if (or (null use) (eq type t))
+      node
+      (multiple-value-bind (check exact?) (type-check type)
+        (cond ((and check (or exact? (eq use :trust))) (make-checked-node check node (eq use :trust)))
+              ((or (eq use :trust) *restricted-conversion*) node)
+              (t (make-mvcall-node (make-gfun-node 'djos-system::check-declared-values) (list (const type) node)))))))
 
 (defun named-let-form (form)
   "The plain form of a named LET, (LET NAME ((VAR INIT) ...) . BODY), Scheme's: a DJOS extension,
@@ -842,8 +884,8 @@ parallel bindings and SPECIAL declarations."
            (bindings (second form))
            (names (mapcar (lambda (b) (if (consp b) (first b) b)) bindings))
            (inits (mapcar (lambda (b) (if (and (consp b) (rest b)) (convert (second b) env) +nil-node+)) bindings))
-           (vars (mapcar (lambda (n) (new-var n specials decls)) names)))
-      (make-bind-node vars inits (convert-body body (bind-environment vars env decls))))))
+           (vars (mapcar (lambda (n) (new-var n specials decls env)) names)))
+      (make-bind-node vars (mapcar #'checked-value vars inits) (convert-body body (bind-environment vars env decls))))))
 
 (define-special djos-let:compiler-let (form env)
   "Expand and convert the body without emitting runtime bindings."
@@ -865,9 +907,10 @@ declarations in the body scope."
              (var (new-var name specials
                            (unless (and decls (find name (rest bindings)
                                                     :key (lambda (item) (if (consp item) (first item) item))))
-                             decls)))
+                             decls)
+                           env))
              (inner (bind-environment (list var) env '())))
-        (make-bind-node (list var) (list init) (convert-let* (rest bindings) body specials inner decls)))))
+        (make-bind-node (list var) (list (checked-value var init)) (convert-let* (rest bindings) body specials inner decls)))))
 
 (define-special djos-system::target-code (form env)
   "Convert target-only expressions as a sequence. Top-level processing suppresses host evaluation
@@ -882,9 +925,8 @@ variable bindings."
     (convert-body body (bind-environment '() env decls))))
 
 (define-special the (form env)
-  "Retain supported primary-value assertions even in effect context."
-  (let ((check (type-check (second form))) (value (convert (third form) env)))
-    (if check (make-checked-node check value) value)))
+  "Check or trust the type as the qualities in force say, also where the value is not used."
+  (typed-node (second form) (convert (third form) env) (declared-type-use '() env)))
 
 (define-special eval-when (form env)
   "Outside top-level processing, retain only bodies whose situations include :EXECUTE or EVAL."
@@ -903,8 +945,9 @@ RETURN-FROM in the body."
   "Resolve the lexical block and convert its result expression, rejecting a reference to an
 unknown block before analysis."
   (let ((entry (lookup :block (second form) env)))
-    (unless entry (error "RETURN-FROM unknown block ~S" (second form)))
-    (make-return-node (third entry) (convert (third form) env))))
+    (if entry
+        (make-return-node (third entry) (convert (third form) env))
+        (convert (malformed-code "RETURN-FROM names ~S, which is no block around it." (second form)) env))))
 
 (define-special tagbody (form env)
   "Bind all tags before converting statements so forward and backward jumps refer to the same
@@ -929,8 +972,9 @@ ordered tag objects."
 nonlocal decision to analysis."
   ;; tags are compared with EQL: integers are tags too
   (let ((entry (lookup :tag (second form) env)))
-    (unless entry (error "GO to unknown tag ~S" (second form)))
-    (make-go-node (third entry))))
+    (if entry
+        (make-go-node (third entry))
+        (convert (malformed-code "GO names ~S, which is no tag around it." (second form)) env))))
 
 (define-special catch (form env)
   "Convert the dynamically evaluated tag and the sequence protected by the corresponding catch
@@ -1094,9 +1138,17 @@ its declarations."
   ;; (multiple-value-bind (var...) values-form decl* form*)
   (multiple-value-bind (decls body) (parse-body (cdddr form))
     (let* ((specials (declared-specials decls))
-           (vars (mapcar (lambda (n) (new-var n specials decls)) (second form))))
-      (make-mvbind-node vars (convert (third form) env)
-                        (convert-body body (bind-environment vars env decls))))))
+           (vars (mapcar (lambda (n) (new-var n specials decls env)) (second form)))
+           (producer (convert (third form) env))
+           (body (convert-body body (bind-environment vars env decls))))
+      (if (notany #'var/type vars)
+          (make-mvbind-node vars producer body)
+          ;; the values arrive in variables of their own, and are checked as they are bound
+          (let ((arrived (mapcar (lambda (var) (declare (ignore var)) (make-var (make-symbol "VALUE") nil *current-fn*)) vars)))
+            (make-mvbind-node arrived producer
+                              (make-bind-node vars
+                                              (mapcar (lambda (var value) (checked-value var (make-ref-node value))) vars arrived)
+                                              body)))))))
 
 (define-special values (form env)
   "Preserve the ordered result expressions in a primitive node, including the zero-value case."

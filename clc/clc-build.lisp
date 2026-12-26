@@ -9,7 +9,7 @@
 
 (defparameter *runtime-files*
   '("macros" "loop" "boot" "genesis" "lists" "struct" "sequences" "arrays" "numbers" "floats" "strings" "types"
-    "packages" "symbols" "conditions" "hashtables" "keyboard-events" "keystate" "ps2-keyboard" "vmbus-keyboard" "streams" "reader" "print" "format" "pprint" "eval" "clos" "clos-classes" "clos-generics" "clos-dispatch" "clos-standard" "clos-mop" "subtypep" "pathnames" "environment"
+    "packages" "symbols" "conditions" "hashtables" "keyboard-events" "keystate" "ps2-keyboard" "vmbus-keyboard" "streams" "reader" "print" "format" "pprint" "syntax" "eval" "clos" "clos-classes" "clos-generics" "clos-dispatch" "clos-standard" "clos-mop" "subtypep" "pathnames" "environment"
     "kernel-interface" "time" "address-spaces" "text-console" "frame-pool" "thread-areas" "room"
     "bytes" "acpi" "system" "debug" "lexical-environments" "inspect" "threads" "stepper" "weak-pointers" "random" "advice" "completion-ports" "security" "regions"
     "pci" "virtio" "virtio-net" "net" "net-udp" "net-tcp" "net-tcp-connections" "net-http" "net6"

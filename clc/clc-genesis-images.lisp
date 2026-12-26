@@ -194,12 +194,7 @@ That boot saves an executable image over its own file, and the next boot starts 
 ;;; ---- M8's exit: save, reboot, restore elsewhere, run the suite
 
 (defparameter *m8-driver*
-  "(defun m8-defining-form-p (form)
-  (and (consp form)
-       (member (car form) '(defun defvar defparameter defconstant defmacro defstruct defclass defgeneric
-                            defmethod deftype define-condition defsetf define-symbol-macro define-modify-macro
-                            define-setf-expander define-compiler-macro define-method-combination defpackage))))
-(defun m8-run-corpora (names)
+  "(defun m8-run-corpora (names operators)
   (let ((i 1) (eof (list :eof)))
     (dolist (name names)
       (with-open-file (s (format nil \"/data/m8-~A.lisp\" name) :external-format :utf-8)
@@ -208,7 +203,7 @@ That boot saves an executable image over its own file, and the next boot starts 
           (error \"Unexpected package declaration in corpus ~A\" name))
         (do ((form (read s nil eof) (read s nil eof))) ((eq form eof))
           (let ((f form) (n i))
-            (if (m8-defining-form-p f)
+            (if (and (consp f) (member (car f) operators))
                 (djos-system::report-guarded n (lambda () (eval f) (list (let ((d (second f))) (if (consp d) (car d) d)))))
                 (djos-system::report-guarded n (lambda () (multiple-value-list (eval f))))))
           (setq i (+ i 1)))))
@@ -317,7 +312,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                                               (list "*m8-saved*"
                                                     "(load \"/data/m8-driver.lisp\")"
                                                     (let ((*print-length* nil) (*print-level* nil) (*print-pretty* nil))
-                                                      (format nil "(m8-run-corpora '~S)" *corpora*))
+                                                      (format nil "(m8-run-corpora '~S '~S)" *corpora* *defining-operators*))
                                                     "(quit)")
                                               :port (djos-kernel::qemu-port 45968) :timeout 2400 :memory 1536
                                               :qemu-arguments drive))

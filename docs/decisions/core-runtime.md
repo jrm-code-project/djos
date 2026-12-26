@@ -196,7 +196,5 @@ records the listener, the debugger and traces alike. It appends to its file,
 stores it after each typed line, and ends with a message if that fails. A
 saved image starts without one (`*boot-state*`).
 
-**Not changed.** Malformed special forms still run where the standard leaves
-them undefined, functions and evaluated definitions keep no docstrings (a
-compiled `defvar` does), and type declarations are not checked; all three are
-allowed.
+Malformed special forms, docstrings of evaluated definitions and declared types
+were left as they were here; D223 changed all three.

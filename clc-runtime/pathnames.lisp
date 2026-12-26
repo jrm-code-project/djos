@@ -1085,8 +1085,8 @@ Mounted timestamps can collide, even for different writes to the same name."
          (= (%octet-ref octets 2) 66) (= (%octet-ref octets 3) 49))))
 
 (defun load-stream (stream print)
-  "Read and evaluate successive forms with local package and readtable bindings, optionally printing values."
-  (let ((*package* *package*) (*readtable* *readtable*) (eof (list nil)))
+  "Read and evaluate successive forms with local package, readtable and OPTIMIZE qualities, optionally printing values."
+  (let ((*package* *package*) (*readtable* *readtable*) (*safety* *safety*) (*speed* *speed*) (eof (list nil)))
     (do () (nil)
       (let ((form (read stream nil eof)))
         (when (eq form eof) (return t))

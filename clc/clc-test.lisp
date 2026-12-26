@@ -452,12 +452,15 @@ QEMU's exit code if the guest ended it (a power off: 0), else NIL."
         (stop-qemu process))
       (values (read-file-string serial) code))))
 
+(defparameter *defining-operators*
+  '(defun defvar defparameter defconstant defmacro defstruct defclass defgeneric
+    defmethod deftype define-condition defsetf define-symbol-macro define-modify-macro
+    define-setf-expander define-compiler-macro define-method-combination defpackage declaim)
+  "Operators of the toplevel forms a corpus reports by name, not by value.")
+
 (defun defining-form? (form)
-  "Forms reported by name, kept at toplevel so their compile-time effects happen."
-  (and (consp form)
-       (member (car form) '(defun defvar defparameter defconstant defmacro defstruct defclass defgeneric
-                            defmethod deftype define-condition defsetf define-symbol-macro define-modify-macro
-                            define-setf-expander define-compiler-macro define-method-combination defpackage))))
+  "Whether FORM is reported by name, and kept at toplevel so that its compile-time effects happen."
+  (and (consp form) (member (car form) *defining-operators*)))
 
 (defvar *genesis-boot* t
   "True: RUN-TARGET boots the split runtime (genesis unit plus warm modules from the initrd, D43);
@@ -616,7 +619,8 @@ which waits for its connection first: otherwise the next guest would count the s
 (defparameter *corpora*
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
-    "specials" "inlining" "lifting" "open-coded" "declared-floats" "unboxed-floats")
+    "specials" "inlining" "lifting" "open-coded" "declared-floats" "unboxed-floats"
+    "malformed" "declarations")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 

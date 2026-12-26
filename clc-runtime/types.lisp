@@ -117,7 +117,7 @@
                     (or (null args) (eq (first args) '*)
                         (typep (realpart x) (upgraded-complex-part-type (first args))))))
     ((string simple-string base-string simple-base-string)
-     (and (typep x head) (or (null args) (eq (first args) '*) (= (length x) (first args)))))
+     (and (typep x head) (or (null args) (eq (first args) '*) (= (array-dimension x 0) (first args)))))   ; whatever its fill pointer
     ((vector)
      ;; (vector element-type size)
      (and (typep x 'vector)

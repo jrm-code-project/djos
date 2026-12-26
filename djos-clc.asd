@@ -10,8 +10,10 @@
   :components
   ((:module "clc"
     :components ((:file "clc")
+                 ;; the runtime's, whose rules for malformed code and declarations are the compiler's too (D223)
+                 (:file "syntax" :pathname "../clc-runtime/syntax" :depends-on ("clc"))
                  (:file "clc-ir" :depends-on ("clc"))
-                 (:file "clc-convert" :depends-on ("clc-ir"))
+                 (:file "clc-convert" :depends-on ("clc-ir" "syntax"))
                  (:file "clc-analyze" :depends-on ("clc-ir"))
                  (:file "clc-optimize" :depends-on ("clc-analyze"))
                  (:file "clc-lift" :depends-on ("clc-optimize"))

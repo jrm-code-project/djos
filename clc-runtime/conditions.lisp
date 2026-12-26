@@ -294,7 +294,7 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   (:documentation "A type mismatch with an explicit formatted report in addition to the datum and expected type."))
 (define-condition program-error (error) ()
   (:documentation "Invalid program syntax or a violation of the calling conventions of a Lisp operator."))
-(define-condition simple-program-error (simple-condition program-error) ()
+(define-condition simple-program-error (simple-error program-error) ()
   (:documentation "A program error with a formatted diagnostic, such as a malformed macro call."))
 (define-condition control-error (error) ()
   (:documentation "An invalid transfer of control, such as attempting to invoke an unavailable restart."))

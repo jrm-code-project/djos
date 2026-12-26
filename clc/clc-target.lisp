@@ -61,3 +61,22 @@ whether there were warnings, and whether any was more than a STYLE-WARNING."
       (values (truename output) warnings? failure?))))
 
 (setf (fdefinition 'compile-file) #'native-compile-file)
+
+(defun definition-warnings (definition)
+  "COMPILE's check of a lambda expression: convert it as COMPILE-FILE would, for the warnings, and throw the result away.
+Return whether there were any, and whether any was more than a STYLE-WARNING."
+  (let ((warnings? nil) (failure? nil) (top (make-fn :name "COMPILE")))
+    (handler-bind ((warning (lambda (warning)
+                              (setq warnings? t)
+                              (unless (typep warning 'style-warning) (setq failure? t)))))
+      (let ((djos-system::*definition-checker* nil) (*gensym-counter* *gensym-counter*)
+            (*unit-safety* djos-system::*safety*) (*unit-speed* djos-system::*speed*)
+            (*inline-policies* (make-hash-table :test #'eq)) (*inline-definitions* (make-hash-table :test #'eq))
+            (*structure-functions* (make-hash-table :test #'eq))
+            (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil) (*source-forms* nil)
+            (*current-fn* top))
+        ;; the evaluator takes some definitions the compiler does not: those are no worse for it
+        (handler-case (convert `(function ,definition) nil) (error () nil))))
+    (values warnings? failure?)))
+
+(setq djos-system::*definition-checker* #'definition-warnings)

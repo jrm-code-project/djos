@@ -598,6 +598,36 @@ suspended calls, marks shadowed names, stores into shared variables and evaluate
         (has (part "(inspect-environment #'car)" "(inspect-environment (lambda") "a compiled function, named CAR")
         (has (part "(inspect-environment (lambda" "CL-USER> (quit)") "the null lexical environment")))))
 
+(test definitions-at-the-listener
+  "D223: a definition typed at the listener keeps its docstring, and COMPILE and COMPILE-FILE warn of malformed code and report
+failure; its functions signal a PROGRAM-ERROR when they reach it.  Files are compiled under the listener's qualities."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))))
+         (output (listener-session
+                  image
+                  '("(defun twice (x) \"Doubles X.\" (* 2 x))"
+                    "(list :doc (documentation 'twice 'function) (documentation #'twice t))"
+                    "(compile 'twice)"
+                    "(list :still (documentation 'twice 'function))"
+                    "(defun flags (definition) (rest (multiple-value-list (compile nil definition))))"
+                    "(list :compile (flags '(lambda () (if))) (flags '(lambda (x) x)) (flags '(lambda (x) (let ((y 1 2)) (list x y)))) (flags '(lambda (x) (when x (cond 5)))))"
+                    "(with-open-file (s \"/tmp/bad.lisp\" :direction :output) (print '(defun bad (x) (if x (let ((y 1 2)) y) :fine)) s) (print '(defun typed (x) (declare (type (integer 0 9) x)) x) s))"
+                    "(list :file (rest (multiple-value-list (compile-file \"/tmp/bad.lisp\"))))"
+                    "(load \"/tmp/bad.fasl\")"
+                    "(defun outcome (f x) (handler-case (funcall f x) (program-error () :malformed) (type-error () :type)))"
+                    "(list :loaded (outcome #'bad nil) (outcome #'bad t) (outcome #'typed 10))"
+                    "(progn (proclaim '(optimize (safety 3))) (compile-file \"/tmp/bad.lisp\") (load \"/tmp/bad.fasl\"))"
+                    "(list :strict (outcome #'typed 9) (outcome #'typed 10))"
+                    "(quit)")
+                  :timeout 300)))
+    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 5000))))))
+      (has "(:DOC \"Doubles X.\" \"Doubles X.\")")
+      (has "(:STILL \"Doubles X.\")")
+      (has "(:COMPILE (T T) (NIL NIL) (T T) (T T))")
+      (has "Malformed code: (Y 1 2) is not a binding")
+      (has "(:FILE (T T))")
+      (has "(:LOADED :FINE :MALFORMED 10)")
+      (has "(:STRICT 9 :TYPE)"))))
+
 (test dribble-and-prompts
   "D222: DRIBBLE records what the console shows, what is typed and the debugger, survives a broken transcript, and adds to
 the file when it starts again.  Y-OR-N-P and YES-OR-NO-P at the listener ask until they are answered."

@@ -15,6 +15,22 @@
               ((and doc-allowed (stringp (first body)) (rest body) (null doc))
                (setf doc (pop body)))
               (t (return (values (nreverse decls) body doc)))))))
+  (defun documentation-forms (name documentation &rest doc-types)
+    "Forms that keep DOCUMENTATION of the DOC-TYPES of NAME when its definition is evaluated: compiled code keeps none."
+    (when documentation
+      `((eval-when (:execute)
+          ,@(mapcar (lambda (doc-type) `(set-definition-documentation ',name ',doc-type ,documentation)) doc-types)))))
+  (defun check-pairs (operator pairs)
+    "Refuse PAIRS, the operands of OPERATOR, if the last place has no value."
+    (when (oddp (length pairs)) (error "~S: the place ~S has no value." operator (car (last pairs)))))
+  (defun remove-type-declarations (decls)
+    "DECLS without what they say of variables' types, for a binding whose value is not one of the program's."
+    (mapcar (lambda (declare)
+              (cons 'declare (remove-if-not (lambda (specifier)
+                                              (and (consp specifier)
+                                                   (member (car specifier) '(special ignore ignorable optimize inline notinline))))
+                                            (cdr declare))))
+            decls))
   (defun symbolicate (&rest parts)
     "Concatenate the string designators in PARTS and intern the result in the current package."
     (intern (apply #'concatenate 'string (mapcar #'string parts))))
@@ -215,8 +231,8 @@
               (setq ,tail (cdr ,tail))
               (go ,top)
               ,end)
-           ;; the body's declarations cover the result form too
-           (let ((,var nil)) (declare (ignorable ,var)) ,@decls ,result))))))
+           ;; the body's declarations cover the result form too, but NIL need not be of the elements' type
+           (let ((,var nil)) (declare (ignorable ,var)) ,@(remove-type-declarations decls) ,result))))))
 
 (defmacro psetq (&rest pairs)
   "Evaluate assignment values before updating any of the variables and return NIL."
@@ -370,6 +386,7 @@ the accessing form."
 
 (defmacro setf (&rest pairs &environment env)
   "Store each value in its generalized place in order and return the final assignment's values."
+  (check-pairs 'setf pairs)
   (cond ((null pairs) nil)
         ((cddr pairs) `(progn ,@(do ((tail pairs (cddr tail))
                                      (forms '() (cons `(setf ,(first tail) ,(second tail)) forms)))
@@ -384,6 +401,7 @@ the accessing form."
 
 (defmacro psetf (&rest pairs &environment env)
   "Evaluate all places and values before performing the stores, then return NIL."
+  (check-pairs 'psetf pairs)
   (let ((bindings '()) (setters '()))
     (do ((tail pairs (cddr tail))) ((atom tail))
       (multiple-value-bind (temps vals stores setter) (setf-expansion (first tail) env)
@@ -467,7 +485,10 @@ the accessing form."
 (defmacro defsetf (access-fn update-fn-or-lambda-list &rest more)
   "Specify a simple update function or a lambda-list-based setter for ACCESS-FN."
   ;; installed when compiled (for the code that follows) and when loaded or evaluated
-  (let ((definition
+  (let ((documentation (if (listp update-fn-or-lambda-list)
+                           (nth-value 2 (split-body (rest more) t))
+                           (first more)))
+        (definition
           (if (and (symbolp update-fn-or-lambda-list) update-fn-or-lambda-list)
               `(define-setter ',access-fn (lambda (temps store) `(,',update-fn-or-lambda-list ,@temps ,store)))
               (let* ((lambda-list update-fn-or-lambda-list)
@@ -493,6 +514,7 @@ the accessing form."
                                 (list* ',access-fn temps))))))))))
     `(progn (eval-when (:compile-toplevel) ,definition)
             (eval-when (:load-toplevel :execute) ,definition)
+            ,@(documentation-forms access-fn documentation 'setf)
             ',access-fn)))
 
 ;;; ---- destructuring
@@ -617,8 +639,8 @@ the accessing form."
          (predicate (symbolicate name "-P"))
          (include nil) (include-overrides '())
          (print-function nil) (print-object nil)
-         (type nil) (named nil) (initial-offset 0))
-    (when (stringp (first slot-descriptions)) (pop slot-descriptions))
+         (type nil) (named nil) (initial-offset 0)
+         (documentation (when (stringp (first slot-descriptions)) (pop slot-descriptions))))
     (dolist (option options)
       (let ((key (if (consp option) (first option) option))
             (args (if (consp option) (rest option) '())))
@@ -655,7 +677,7 @@ the accessing form."
                                 (let ((override (find (first s) include-overrides
                                                       :key (lambda (o) (if (consp o) (first o) o)))))
                                   (if (consp override)
-                                      (list (first s) (second override) (third s) (fourth s))
+                                      (list (first s) (second override) (getf (cddr override) :type (third s)) (fourth s))
                                       s)))
                               (and include (struct-slots include))))
            (slots (append inherited own))
@@ -691,7 +713,9 @@ the accessing form."
                        ;; (:TYPE (VECTOR BIT)) and the like: a vector of that element type
                        ((consp type) `(coerce (list ,@elements) ',type))
                        (vector-type `(vector ,@elements))
-                       (t `(make-structure ,layout ,@values))))))
+                       (t `(make-structure ,layout ,@values)))))
+             ;; a slot's type is declared of the values stored in it, so it is checked where the DEFSTRUCT's SAFETY is 3
+             (typed (form slot) (if (eq (third slot) t) form `(the ,(third slot) ,form))))
         `(progn
            (eval-when (:compile-toplevel)
              (setf (gethash ',name *structures*) ',(list slots type named offset spec all-accessors)))
@@ -729,7 +753,12 @@ the accessing form."
                                `(defun ,cname ,full
                                   "Construct an instance using the structure's explicit constructor argument list."
                                   ,(constructor-body
-                                    (mapcar (lambda (s) (if (member (first s) vars) (first s) (second s))) slots))))
+                                    (mapcar (lambda (s)
+                                              (cond ((not (member (first s) vars)) (typed (second s) s))
+                                                    ;; an &AUX variable without a value leaves its slot uninitialized
+                                                    ((member (first s) (member '&aux lambda-list)) (first s))
+                                                    (t (typed (first s) s))))
+                                            slots))))
                              ;; fresh variables: a slot may be named by a special variable,
                              ;; a keyword or a constant, and later initforms see the outer binding
                              (let ((vars (mapcar (lambda (s) (declare (ignore s)) (gensym "SLOT")) slots)))
@@ -738,7 +767,7 @@ the accessing form."
                                                                       (second s)))
                                                               slots vars))
                                   "Construct an instance, using slot defaults for omitted keywords."
-                                  ,(constructor-body vars))))))
+                                  ,(constructor-body (mapcar #'typed vars slots)))))))
                      constructors)
            ,@(let ((keyword-constructor (find-if (lambda (c) (null (rest c))) constructors)))
                (when (and keyword-constructor (not type))
@@ -770,10 +799,10 @@ the accessing form."
                                   (unless (fourth s)
                                     (list `(defun (setf ,accessor) (value ,object)
                                              "Store VALUE in this structure slot and return VALUE."
-                                             ,(cond ((eq vector-type 'list) `(setf (nth ,index ,object) value))
-                                                    (vector-type `(setf (elt ,object ,index) value))
+                                             ,(cond ((eq vector-type 'list) `(setf (nth ,index ,object) ,(typed 'value s)))
+                                                    (vector-type `(setf (elt ,object ,index) ,(typed 'value s)))
                                                     (t `(%instance-set (check-structure ,object ,layout)
-                                                                       ,index value))))))))))
+                                                                       ,index ,(typed 'value s)))))))))))
                        slots accessors))
            ;; the calls that follow in this unit are open-coded (D177)
            ,@(unless type
@@ -783,8 +812,9 @@ the accessing form."
                                                  (mapcan (lambda (s accessor)
                                                            (incf k)
                                                            (unless (member accessor inherited-accessors)
-                                                             (list (list accessor k (and (fourth s) t)))))
+                                                             (list (list accessor k (and (fourth s) t) (third s)))))
                                                          slots accessors))))))
+           ,@(documentation-forms name documentation 'structure 'type)
            ',name)))))
 
 (defmacro deftype (name lambda-list &body body)
@@ -798,6 +828,7 @@ the accessing form."
                              (destructuring-bind ,(deftype-lambda-list lambda-list) ,args
                                ,@(nth-value 0 (split-body body t))
                                (block ,name ,@(nth-value 1 (split-body body t))))))
+       ,@(documentation-forms name (nth-value 2 (split-body body t)) 'type)
        ',name)))
 
 (eval-when (:compile-toplevel)
@@ -894,6 +925,7 @@ the accessing form."
                     (mapcar (lambda (writer) `(define-condition-writer ',writer ',(first s) ',name))
                             (sixth s))))
                  own)
+       ,@(documentation-forms name (second (assoc :documentation options)) 'type)
        ',name)))
 
 (defmacro handler-bind (bindings &body body)
@@ -1164,7 +1196,7 @@ the accessing form."
             ((eq state :rest) (setq rest p))
             (t (push (if (consp p) (car p) p) names))))
     `(defmacro ,name (,place ,@lambda-list &environment ,env)
-       ,(or documentation "Update the place using its current value as the first function argument.")
+       ,@(when documentation (list documentation))
        (list* 'expand-modify-place ,place ,env ',function (list* ,@(reverse names) ,rest)))))
 
 (defmacro define-setf-expander (access-fn lambda-list &body body)
@@ -1183,6 +1215,7 @@ the accessing form."
                              ,@(body-in-block access-fn body))))))
     `(progn (eval-when (:compile-toplevel) ,definition)
             (eval-when (:load-toplevel :execute) ,definition)
+            ,@(documentation-forms access-fn (nth-value 2 (split-body body t)) 'setf)
             ',access-fn)))
 
 (defmacro define-compiler-macro (name lambda-list &body body)
@@ -1201,6 +1234,7 @@ the accessing form."
                                 (cdr ,form))
                           ,@(multiple-value-bind (decls forms) (split-body body t)
                               `(,@decls (block ,(if (consp name) (second name) name) ,@forms)))))))
+              ,@(documentation-forms name (nth-value 2 (split-body body t)) 'compiler-macro)
               ',name))))
 
 (defmacro time (form)

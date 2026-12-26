@@ -131,6 +131,13 @@ CL-USER> (cube 3)
 - **`fasl-binary-equal`** compares two files byte for byte. The self-host check uses
   it to see that the compiler reproduces itself.
 
+Malformed code, such as `(let ((x 1 2)) x)`, gives a warning and makes `compile-file` return true as its second
+and third values. The rest of the file is compiled, and the malformed form signals a `program-error` if it is
+reached (DECISIONS.md D223).
+
+`(declaim (optimize ...))` in a file holds to the end of that file. Declared types are checked at safety 3; at lower safety
+with speed above 1 they are trusted, so a wrong one can crash the system.
+
 Functions declaimed `inline` are copied into the calls in their own file, and in files
 compiled after theirs is loaded; reload and recompile the callers after changing one.
 

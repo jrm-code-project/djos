@@ -631,6 +631,8 @@ remains available for subsequent invocations.
 
 ## D148. Checked integer bounds
 
+Amended by D223: declarations are checked only at safety 3, and trusted at lower safety with speed above 1.
+
 Ordinary CLC code checks `fixnum` and `(unsigned-byte 8)` on lexical
 bindings (including parameters and multiple-value bindings), on assignments
 before changing the slot or box, and on the primary result of `the`.
@@ -883,6 +885,8 @@ The runtime's object grew by 0.7%.
 
 ## D183. Declared floats: checked variables, and expressions computed in XMM registers
 
+Amended by D223: declarations are checked only at safety 3, and trusted at lower safety with speed above 1.
+
 Each float operation called a routine that found its operands' types and made an object of its result (D176). Most of FFT's time went there,
 though it declares all its floats.
 
@@ -1093,3 +1097,48 @@ the limit. Calls of undefined functions now go through one jump in each unit, as
 
 **Limits.** Global functions still take and return objects, arrays and structures hold objects, and single-floats are
 immediate already. `*infer-types*` false turns the phase off.
+
+## D223. Malformed code signals an error, definitions keep docstrings, and SAFETY and SPEED decide about declared types
+
+Amends D148, D177, D183 and D217; replaces the last paragraph of D222.
+
+**Problem.** Malformed special forms such as `(if)`, `(quote a b)` or `(let ((x 1 2)) x)` ran as if nothing were wrong. A
+definition typed at the listener lost its docstring. Declared fixnums, octets and floats were checked by compiled code
+under every policy, other types and evaluated code never.
+
+**Malformed code.** `form-problem` (clc-runtime/syntax.lisp) says what is wrong with a special form, a lambda expression or
+a call. The compiler and the evaluator both ask it, so they agree, and the host loads the same file.
+- Evaluated, the form signals a `program-error` when it is reached. What came before it has run.
+- Compiled, it is replaced by code that signals the same error, and the compiler gives a `warning`. `compile` and
+  `compile-file` return true as their second and third values. ASDF takes that as a failed build, as it does on SBCL.
+- Included are bindings and assignments of constants, variables bound twice by one `let` or lambda list, dotted
+  calls, unknown `go` tags and block names, and macros whose expander signals an error.
+- A function named twice in one `flet` passes, as on SBCL.
+
+**Docstrings.** Evaluated DEFUN, DEFMACRO, DEFVAR, DEFPARAMETER, DEFCONSTANT, DEFSTRUCT, DEFTYPE, DEFCLASS, DEFINE-CONDITION,
+DEFSETF, DEFINE-SETF-EXPANDER, DEFINE-MODIFY-MACRO, DEFINE-METHOD-COMBINATION, DEFINE-COMPILER-MACRO and DEFPACKAGE
+record theirs; defining a function again without one forgets the old one, and `compile` keeps it. Files compiled by
+`compile-file` still leave out the docstrings of functions, macros and types, so the genesis disk does not carry the
+runtime's.
+
+**Declared types.**
+
+| Policy | A declared type is |
+|---|---|
+| `safety` 3 | checked: a wrong value is a `type-error` |
+| `safety` below 3, `speed` above 1 | trusted: the compiler takes it as proved. A wrong declaration is undefined behaviour and can damage the heap |
+| otherwise (both are 1 by default) | a hint: it chooses which fast path is tried first, and that path tests its operands |
+
+- Checked are lexical bindings and assignments to them, bindings of special variables, `the`, parameters, and a
+  structure's slots in its constructors and writers. Any type `typep` knows is checked; an unknown one checks nothing.
+- Trusted are fixnums, ranges within them, octets and the float formats, the types CLC has representations for.
+- The evaluator checks at safety 3 and never trusts. An evaluated function keeps the safety it was defined under.
+- `(declaim (optimize ...))` holds to the end of its file in `compile-file`, and `load` restores the evaluator's
+  qualities. At the listener it holds for what is typed next, and for `compile-file` there.
+- A build of the runtime starts at safety 1 and speed 1, so its bytes don't depend on the listener's qualities.
+
+**Consequence.** Code that declares its floats and sets no policy lost the proof its checks gave, and some speed with it: a
+loop of 3 million double-float steps takes 39 ms, was 16. `(optimize (speed 2))` or `(safety 3)` gives it back.
+
+**Limits.** `ftype` declarations, proclaimed types of global variables, declarations that belong to no binding, slot types of
+DEFCLASS, and assignments to special variables are not checked at any safety.

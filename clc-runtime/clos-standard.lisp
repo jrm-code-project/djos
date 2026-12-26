@@ -255,6 +255,12 @@
   "Prefer an explicit entry, falling back to DEFGENERIC documentation for a function or its name."
   (multiple-value-bind (doc found) (gethash (documentation-key x doc-type) *documentation*)
     (cond (found doc)
+          ;; a function typed at the listener: what its definition said is kept under its name
+          ((and (member doc-type '(function t)) (functionp x) (function-source x)
+                (let ((name (interpreted/name (function-source x))))
+                  (and name (fboundp name) (eq (fdefinition name) x)
+                       (values (gethash (cons name 'function) *documentation*))))))
+          ((and (eq doc-type 'type) x (symbolp x) (find-class x nil)) (%class-documentation (find-class x)))
           ;; a generic function keeps the documentation DEFGENERIC gave it
           ((let ((f (cond ((and (member doc-type '(function t)) (functionp x)) x)
                           ((and (eq doc-type 'function) (or (symbolp x) (consp x)) (fboundp x)) (fdefinition x)))))
@@ -273,6 +279,11 @@
   "Record DOCUMENTATION for X under DOC-TYPE in the runtime documentation table."
   ;; DEFVAR, DEFPARAMETER and DEFCONSTANT record their documentation here
   (setf (gethash (cons x doc-type) *documentation*) documentation))
+(defun set-definition-documentation (name doc-type documentation)
+  "Record what NAME's new definition, as a DOC-TYPE, says, forgetting what an older one said if DOCUMENTATION is NIL."
+  (if documentation
+      (note-documentation name doc-type documentation)
+      (remhash (cons name doc-type) *documentation*)))
 (defgeneric (setf documentation) (new-value x doc-type)
   (:documentation "Set the documentation for X and DOC-TYPE to NEW-VALUE, which may be NIL."))
 (defmethod (setf documentation) (new-value (x t) doc-type)

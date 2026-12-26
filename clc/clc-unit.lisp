@@ -930,6 +930,11 @@ only standalone raw entries, returning their verified byte bounds as a second va
          (*unit-name* name) (*label-counter* 0)
          (*toplevel-nodes* '()) (*ltv-forms* '()) (*ltv-cells* '()) (*literal-cells* nil)
          (*frame-records* nil) (*source-policy* *source-policy*) (*source-forms* nil)
+         ;; a build must not depend on the system that runs it
+         (*unit-safety* #+sbcl 1 #-sbcl (if *inline-bodies* 1 djos-system::*safety*))
+         (*unit-speed* #+sbcl 1 #-sbcl (if *inline-bodies* 1 djos-system::*speed*))
+         ;; the functions a macro's expander is made of are not the user's to be warned of
+         #-sbcl (djos-system::*definition-checker* nil)
          (*pending-fns* '())
          (*unit-float-routines* '())
          (*unit-constants* (make-hash-table :test #'eql))

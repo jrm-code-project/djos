@@ -1,8 +1,10 @@
 (in-package "DJOS-CL-USER")
 
 ;;; Arithmetic on declared floats (D183): the fast paths, their edges, and wrong expectations.
-;;; Wrong declarations are in test CHECKED-FLOATS, since the interpreter does not check them.
+;;; Wrong declarations are in test CHECKED-FLOATS.
 
+;; checked declarations prove types, so the code for floats relies on them (D223)
+(declaim (optimize (safety 3)))
 (progn (defun df-id (x) x) (declaim (notinline df-id)) (defun df-try (f &rest args) (handler-case (apply f args) (division-by-zero () :zero) (floating-point-overflow () :overflow) (type-error (c) (list :type (type-error-datum c))) (error () :error))) (defun df-bits (x) (if (floatp x) (multiple-value-bind (m e s) (integer-decode-float x) (list (if (typep x 'double-float) :d :s) (if (zerop m) 0 e) m s)) x)) nil)
 (progn (defun df-s (a b c) (declare (single-float a b c)) (- (* a b) (/ c 4) 1.5)) (defun df-d (a b c) (declare (type double-float a b) (double-float c)) (/ (+ (* a b) (* b c) 1) (- a 0.5))) (defun df-m (s d i) (declare (single-float s) (double-float d) (fixnum i)) (list (* s s d) (+ d (* s 0.1)) (* i s) (- d i) (+ s i 1/3) (- (* s s) i))) nil)
 (list (df-s 1.5 2.0 3.0) (df-s 0.1 0.2 0.3) (df-d 1.5d0 2d0 3d0) (df-d 0.1d0 0.2d0 0.3d0) (df-m 0.1 0.1d0 3) (df-m 1.5 -2.5d0 -7) (df-m 0.1 0.1d0 123456789) (df-m 0.1 0.1d0 4611686018427387903))
@@ -73,3 +75,4 @@
 (mapcar (lambda (p) (apply #'df-fuzz-try (lambda (a b c d x i v) (declare (single-float a b) (double-float c d) (fixnum i) (type (simple-array single-float (*)) v) (ignorable a b c d x i v)) (* (* x a (aref v 1)) (- -3 1e10))) p)) (list (list 1.5 0.3 2.5d0 0.7d0 4 5 (make-array 2 :element-type 'single-float :initial-contents '(1.0 2.5))) (list -0.1 1e20 1d200 -3d0 0.25 -2 (make-array 2 :element-type 'single-float :initial-contents '(1.0 -0.3))) (list 0.0 7.0 -0d0 1d-200 1.1d0 0 (make-array 2 :element-type 'single-float :initial-contents '(1.0 3e-30)))))
 (mapcar (lambda (p) (apply #'df-fuzz-try (lambda (a b c d x i v) (declare (single-float a b) (double-float c d) (fixnum i) (type (simple-array single-float (*)) v) (ignorable a b c d x i v)) 1/3) p)) (list (list 1.5 0.3 2.5d0 0.7d0 4 5 (make-array 2 :element-type 'single-float :initial-contents '(1.0 2.5))) (list -0.1 1e20 1d200 -3d0 0.25 -2 (make-array 2 :element-type 'single-float :initial-contents '(1.0 -0.3))) (list 0.0 7.0 -0d0 1d-200 1.1d0 0 (make-array 2 :element-type 'single-float :initial-contents '(1.0 3e-30)))))
 (mapcar (lambda (p) (apply #'df-fuzz-try (lambda (a b c d x i v) (declare (single-float a b) (double-float c d) (fixnum i) (type (simple-array single-float (*)) v) (ignorable a b c d x i v)) (setq x (- 2 (let ((y -3)) (* y (df-id d)))))) p)) (list (list 1.5 0.3 2.5d0 0.7d0 4 5 (make-array 2 :element-type 'single-float :initial-contents '(1.0 2.5))) (list -0.1 1e20 1d200 -3d0 0.25 -2 (make-array 2 :element-type 'single-float :initial-contents '(1.0 -0.3))) (list 0.0 7.0 -0d0 1d-200 1.1d0 0 (make-array 2 :element-type 'single-float :initial-contents '(1.0 3e-30)))))
+(declaim (optimize (safety 1)))

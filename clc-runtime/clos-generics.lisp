@@ -267,7 +267,7 @@
           (let* ((args (gensym "ARGS")) (next (gensym "NEXT"))
                  (block-name (if (consp name) (second name) name))
                  (plain (if (and (member '&key plain) (not (member '&allow-other-keys plain)))
-                            (append plain '(&allow-other-keys))
+                            (let ((aux (member '&aux plain))) (append (ldiff plain aux) '(&allow-other-keys) aux))
                             plain)))
             `(add-method-definition
               ',name ',(reverse qualifiers) (list ,@specializers) ',lambda-list

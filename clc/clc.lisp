@@ -165,10 +165,29 @@ What a macro makes is not in it, so that code counts as the macro call's.")
                (some (lambda (quality) (member quality '(debug (debug 3)) :test #'equal)) (rest decl))))
         decls))
 
-(defun djos-system::note-debug-policy (spec)
-  "Apply a top-level OPTIMIZE declaration that gives a DEBUG quality to subsequent functions."
+(defvar *unit-safety* 1 "The quality SAFETY of code in this unit whose declarations give none.")
+(defvar *unit-speed* 1 "The quality SPEED of code in this unit whose declarations give none.")
+
+(defun djos-system::note-optimize-policy (spec)
+  "Apply the qualities DEBUG, SAFETY and SPEED of a top-level OPTIMIZE declaration to subsequent code."
   (when (some (lambda (quality) (eq (if (consp quality) (first quality) quality) 'debug)) (rest spec))
-    (setf *source-policy* (records-source? (list spec)))))
+    (setf *source-policy* (records-source? (list spec))))
+  (setf *unit-safety* (or (djos-system::declared-quality 'safety (list spec)) *unit-safety*)
+        *unit-speed* (or (djos-system::declared-quality 'speed (list spec)) *unit-speed*)))
+
+(defun optimize-quality (quality decls env)
+  "The value of the OPTIMIZE QUALITY, SAFETY or SPEED, in the scope of the specifiers DECLS inside ENV."
+  (or (djos-system::declared-quality quality decls)
+      (some (lambda (entry)
+              (and (eq (first entry) :declarations) (djos-system::declared-quality quality (third entry))))
+            env)
+      (ecase quality (safety *unit-safety*) (speed *unit-speed*))))
+
+(defun declared-type-use (decls env)
+  "What to do with the types declared under DECLS inside ENV (D223): :CHECK them where SAFETY is 3, else :TRUST them
+where SPEED is above 1, else NIL, take them as hints."
+  (cond ((= (optimize-quality 'safety decls env) 3) :check)
+        ((> (optimize-quality 'speed decls env) 1) :trust)))
 
 (defun host-proclaim (spec)
   "Keep compile-time inlining directives in CLC, not in the cross-compiler's host Lisp."
@@ -292,14 +311,29 @@ the same name."
           (entry nil)
           (t (global-macro-function symbol)))))
 
+(defun malformed-code (control &rest arguments)
+  "Warn of code that cannot be compiled, and return a form to compile in its place: it signals a PROGRAM-ERROR with the
+same message when it runs.  The WARNING makes COMPILE-FILE and COMPILE report failure."
+  (let ((message (apply #'format nil control arguments)))
+    (warn "CLC: ~A" message)
+    `(error ',(sys "SIMPLE-PROGRAM-ERROR") :format-control "~A" :format-arguments '(,message))))
+
+(defun unassignable? (symbol)
+  "Is SYMBOL a constant, which no code may bind or assign?"
+  (or (null symbol) (eq symbol t) (keywordp symbol) (nth-value 1 (global-constant symbol))))
+
+(defun malformed-replacement (form)
+  "NIL if the compound FORM is well formed, else what MALFORMED-CODE gives instead of it."
+  (let ((problem (djos-system::form-problem form #'unassignable?)))
+    (when problem (malformed-code "Malformed code: ~A in ~S." problem form))))
+
 (defun expand-macro-form (expander form env)
   "The expansion of FORM; if the expander signals an error (a malformed form), code that signals a
 PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot compile."
   (handler-case (funcall expander form env)
     (error (e)
-      (let ((message (or (ignore-errors (princ-to-string e)) "error while expanding a macro")))
-        (format *error-output* "~&; CLC: expanding ~S signalled: ~A~%" (if (consp form) (car form) form) message)
-        `(error ',(sys "SIMPLE-PROGRAM-ERROR") :format-control "~A" :format-arguments '(,message))))))
+      (malformed-code "Expanding ~S signalled: ~A" (if (consp form) (car form) form)
+                      (or (ignore-errors (princ-to-string e)) "an error")))))
 
 (defun clc-macroexpand-1 (form env)
   "Expand one outer macro or symbol macro in ENV. Return the replacement and a success flag, or
@@ -600,8 +634,10 @@ forms."
   (when (and compile-time-too (standard-macro-form? form) (not (eq *toplevel-mode* :target-only)))
     (host-eval form)
     (setq compile-time-too nil))
-  (let ((form (clc-macroexpand form env)))
-    (cond ((atom form) (when form (add-code-node form env)))
+  (let* ((form (clc-macroexpand form env))
+         (replacement (and (consp form) (malformed-replacement form))))
+    (cond (replacement (add-code-node replacement env))
+          ((atom form) (when form (add-code-node form env)))
           ((eq (car form) 'progn)
            (dolist (f (cdr form)) (process-toplevel f env compile-time-too)))
           ((eq (car form) 'djos-let:compiler-let)
@@ -819,7 +855,7 @@ value cell and constant flag at load time."
                         (case (car spec)
                           (special (mapcar (lambda (n) `(,(sys "NOTE-SPECIAL") ',n)) (cdr spec)))
                           ((inline notinline) `((,(sys "NOTE-INLINE-POLICY") ',spec)))
-                          (optimize `((,(sys "NOTE-DEBUG-POLICY") ',spec)))))
+                          (optimize `((,(sys "NOTE-OPTIMIZE-POLICY") ',spec)))))
                       specs))
           ,@(mapcan (lambda (spec)
                       (case (car spec)

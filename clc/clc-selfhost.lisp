@@ -178,10 +178,14 @@ SB-.  Visit each cons once so shared or circular source need not be copied."
     found))
 
 (test constants-are-not-assigned
-  "SETQ of NIL, T, a keyword or no symbol is a compile-time error (it stopped the machine, its card mark being outside the
-card table), and a constant's name can still be a lexical variable's."
-  (dolist (name '(nil t :key 5))
-    (signals error (djos-clc:compile-unit-to-lap `((defun assigns-a-constant (y) (setq ,name y))) :name "T")))
+  "SETQ of NIL, T, a keyword, a constant or no symbol, and a binding of one, is malformed (D223): the compiler warns and
+leaves no store (one to NIL stopped the machine, its card mark being outside the card table)."
+  (dolist (form '((setq nil y) (setq t y) (setq :key y) (setq 5 y) (setq pi y) (cl:let ((t y)) y) (cl:let ((pi y)) y)))
+    (let ((djos-clc::*constants* (make-hash-table :test #'eq)))
+      (setf (gethash 'pi djos-clc::*constants*) pi)
+      (signals warning (djos-clc:compile-unit-to-lap `((defun assigns-a-constant (y) ,form)) :name "T"))
+      (is (null (handler-bind ((warning #'muffle-warning))
+                  (find :gset (alexandria:flatten (optimized-sexp form))))))))
   (is (consp (djos-clc:compile-unit-to-lap '((defvar *assigned* 0) (defun assigns (y) (setq *assigned* y y 1))) :name "T"))))
 
 (test compiler-source-is-portable
@@ -426,6 +430,8 @@ are left out, a dead owner's being taken over (BEGIN-BOOT-THREADS)."
     "*gensym-counter*" "*gentemp-counter*" "*random-state*" "*identity-counter*" "*file-clock*" "*file-revision*"
     "*load-ref-counter*" "*next-pid*" "*page-cache-generation*" "*w-next-handle*" "*w-fronts*" "*w-next-port*"
     "*code-names-units*"
+    ;; the user's OPTIMIZE qualities
+    "*safety*" "*speed*"
     ;; bound anew by whoever uses them, so the global value stays as it was
     "*loop-tokens*" "*loop-name*" "*loop-vars*" "*loop-prologue*" "*loop-initially*" "*loop-body*" "*loop-steps*"
     "*loop-epilogue*" "*loop-result*" "*loop-accumulators*" "*loop-terminating*" "*loop-user-vars*" "*labels*"

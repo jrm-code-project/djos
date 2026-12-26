@@ -75,15 +75,18 @@ function names. Bound the lookahead so nested arithmetic takes linear compilatio
          ((+ - *) (arithmetic-bounds op (integer-bounds (first args) (1- depth))
                                         (integer-bounds (second args) (1- depth)))))))))
 
-(defun cg-checked (value check ctx tail)
-  "Keep a proven assertion transparent, including for tail calls. Otherwise check even
-an unused primary value, without replacing a plural result with a single one."
+(defun cg-checked (value check ctx tail trusted?)
+  "Keep a proven assertion transparent, including for tail calls, and so one that is TRUSTED?. Otherwise check even
+an unused primary value, without replacing a plural result with a single one. An object made an unboxed double-float is
+always tested, since its type decides how it is read."
+  (when (and trusted? (not (eq ctx :double)))
+    (return-from cg-checked (let ((*tail* tail)) (cg value ctx))))
   (when (eq ctx :double)
     (return-from cg-checked
       (if (member check '(nil :double-float))
           ;; making an unboxed double-float of an object checks it
           (let ((*tail* tail)) (cg value :double))
-          (progn (cg-checked value check :value nil) (unbox-word t)))))
+          (progn (cg-checked value check :value nil trusted?) (unbox-word t)))))
   (multiple-value-bind (format certain) (if (float-check check) (float-format value) (values nil nil))
     (cond ((or (not check) (within-check? (integer-bounds value) check) (and certain (eq format check)))
            (let ((*tail* tail)) (cg value ctx)))
@@ -128,10 +131,10 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
      (single ctx))
     (:ref (unless (eq ctx :effect) (load-var (ref-node/var node))) (single ctx))
     (:value-cell (load-var-cell (value-cell-node/var node)) (single ctx))
-    (:checked (cg-checked (checked-node/value node) (checked-node/check node) ctx tail))
+    (:checked (cg-checked (checked-node/value node) (checked-node/check node) ctx tail (checked-node/trusted node)))
     (:set
      (let ((var (set-node/var node)))
-       (cg-checked (set-node/value node) (var/check var) (if (var-raw? var) :double :value) nil)
+       (cg-checked (set-node/value node) (var/check var) (if (var-raw? var) :double :value) nil (var/trusted var))
        (store-var var)
        (when (and (var-raw? var) (not (eq ctx :effect))) (box-word))
        (single ctx)))
@@ -316,9 +319,9 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                     `(mov ,(slot (car rest)) :r8))))
           (emit `(:label ,done))
           (mapc (lambda (var temp)
-                  (when (or (var/check var) (var-raw? var))
+                  (when (or (and (var/check var) (not (var/trusted var))) (var-raw? var))
                     (emit `(mov :rax ,(slot temp)))
-                    (when (var/check var) (check-primary-result (var/check var)))
+                    (when (and (var/check var) (not (var/trusted var))) (check-primary-result (var/check var)))
                     (when (var-raw? var)
                       (unbox-word nil)
                       (emit `(mov ,(slot temp) :rax)))))
@@ -326,7 +329,7 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
         (mapc (lambda (var init temp)
                 "Save INIT's primary result in TEMP before any of the parallel bindings takes effect."
                 ;; a value cell given to a lifted function is not itself the value
-                (cg-checked init (and (not (eq (var/shared var) :given)) (var/check var)) (if (var-raw? var) :double :value) nil)
+                (cg-checked init (and (not (eq (var/shared var) :given)) (var/check var)) (if (var-raw? var) :double :value) nil (var/trusted var))
                 (emit `(mov ,(slot temp) :rax)))
               vars inits temps))
     (let ((specials 0) (remaining inits))

@@ -242,3 +242,11 @@
 (mapcar (lambda (form) (handler-case (progn (eval form) :accepted) (error () :refused)))
         '((defconstant nil 3) (defparameter nil 3) (defparameter t 3) (defvar nil 3) (declaim (special nil)) (set nil 3) (set t 3)))
 (list nil t (symbol-value nil) (symbol-value t))
+
+;; a string type's size is the array's, whatever the fill pointer
+(let ((s (make-array 3 :element-type 'character :initial-element #\x :fill-pointer 1)))
+  (list (typep s '(string 3)) (typep s '(string 1)) (typep s '(vector character 3)) (length s)))
+;; DEFMETHOD accepts other methods' keywords before its &AUX variables
+(defgeneric aux-after-keys (x &key))
+(defmethod aux-after-keys ((x symbol) &key (k 1) &aux (both (list x k))) both)
+(list (aux-after-keys 'a) (aux-after-keys 'a :k 2) (handler-case (aux-after-keys 'a :other 2) (error () :refused)))

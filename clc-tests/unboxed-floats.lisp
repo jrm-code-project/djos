@@ -2,8 +2,10 @@
 
 ;;; Type inference and unboxed double-floats (D217): loops, arguments and results, what forces an object, the edges of the
 ;;; format, and integers whose ranges are inferred.  Test UNBOXED-CODE checks that the code allocates nothing, and wrong
-;;; declarations, which the interpreter does not check.
+;;; declarations.
 
+;; checked declarations prove types, so the code for floats relies on them (D223)
+(declaim (optimize (safety 3)))
 (progn (defun uf-id (x) x) (declaim (notinline uf-id)) (defvar *uf-seen* nil) (defun uf-try (f &rest args) (handler-case (apply f args) (division-by-zero () :zero) (floating-point-overflow () :overflow) (type-error (c) (list :type (type-error-datum c))) (error () :error))) nil)
 ;; loops with declared and with inferred variables
 (progn (defun uf-sum (n) (declare (fixnum n)) (let ((s 0d0)) (declare (double-float s)) (dotimes (i n s) (incf s (* i 0.25d0))))) (defun uf-product (n) (let ((x 1d0)) (dotimes (i n x) (setq x (* x 1.0625d0))))) (defun uf-do (n) (do ((i 0 (1+ i)) (a 1d0 b) (b 1.5d0 (- (* a 0.5d0) b))) ((>= i n) (list i a b)))) nil)
@@ -46,3 +48,4 @@
 ;; INCF's temporary gives its place to the delta, but not past what the delta changes
 (progn (defun uf-dot (a b) (declare (type (simple-array double-float (*)) a b)) (let ((s 0d0)) (declare (double-float s)) (dotimes (i (length a) s) (incf s (* (aref a i) (aref b i)))))) (defun uf-order (x) (let ((s x) (log '())) (incf s (progn (setq s (* s 10)) (push :delta log) s)) (decf s (let ((f (lambda () (setq s 100)))) (funcall f) 1)) (list s log))) nil)
 (let ((v (make-array 5 :element-type 'double-float :initial-contents '(1d0 2d0 3d0 4d0 5.5d0)))) (list (uf-dot v v) (uf-order 1) (uf-order 1.5d0)))
+(declaim (optimize (safety 1)))

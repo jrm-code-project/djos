@@ -36,13 +36,16 @@
 ;;; Binding objects
 
 (defstruct (var (:conc-name var/)
-                (:predicate var?) (:constructor make-var (name &optional special owner check elements)) (:copier nil))
+                (:predicate var?) (:constructor make-var (name &optional special owner check elements trusted hint)) (:copier nil))
   "Binding identity shared by references and assignments. Conversion records the owner; analysis
 decides capture and boxing before code generation assigns storage."
   ;; conversion: the name (for messages and special bindings), whether the binding is special, and
   ;; the function whose frame holds the binding
   (name nil :read-only t) (special nil :read-only t) owner
-  (check nil :read-only t)              ; required on binding and every lexical store
+  (check nil :read-only t)              ; what every value bound or stored is: checked then, unless TRUSTED
+  (trusted nil :read-only t)            ; CHECK is the program's word, or checked by code already in the tree (D223)
+  (hint nil :read-only t)               ; the float format a declaration names that is neither checked nor trusted
+  (type nil)                            ; conversion: the declared type that code in the tree checks, or NIL
   ;; the float format its declaration gives an array's elements: a hint, since arrays do not record it (D183)
   (elements nil)
   (bounds nil)                         ; code generation: proven inclusive fixnum interval
@@ -217,8 +220,8 @@ the predicate KIND-NODE?."
   (name :symbol))
 (define-node :prim "The primitive NAME (clc-codegen.lisp DEFPRIM) on ARGS."
   (name :symbol) (args :nodes))
-(define-node :checked "Check VALUE's primary result against CHECK, preserving all returned values."
-  (check :symbol) (value :node))
+(define-node :checked "Check VALUE's primary result against CHECK, preserving all returned values. If TRUSTED, only assume it."
+  (check :symbol) (value :node) (trusted :symbol))
 (define-node :block "Evaluate BODY with BLK as a lexical exit, accepting either normal results or a matching RETURN-FROM."
   (blk :blk) (body :node))
 (define-node :return "RETURN-FROM BLK with VALUE; ID, if any, designates the exit (a non-local exit)."

@@ -587,7 +587,8 @@ bindings and a nested search. Workers must not inherit the listener's choices."
   "Check type failures before publication, including boxed stores, and preserve THE's values."
   (let ((output
           (boot-split
-           '((defun checked-add (x y)
+           '((declaim (optimize (safety 3)))
+             (defun checked-add (x y)
                (declare (fixnum x) (type (unsigned-byte 8) y))
                (+ x y))
              (defun rejection (thunk)
@@ -617,11 +618,12 @@ bindings and a nested search. Workers must not inherit the listener's choices."
     (is (search "CHECKED-VALUES (1 :SECOND) 1" output))))
 
 (test checked-floats
-  "Declared floats (D183) are checked at bindings, stores and THE in compiled code, on an operation's fast
-and slow paths. Corpus declared-floats has the rest: these differ in the interpreter, which checks nothing."
+  "At safety 3 declared floats (D183, D223) are checked at bindings, stores and THE in compiled code, on an operation's
+fast and slow paths. Corpus declared-floats has the rest."
   (let ((output
           (boot-split
-           '((defun rejection (function &rest arguments)
+           '((declaim (optimize (safety 3)))
+             (defun rejection (function &rest arguments)
                (handler-case (apply function arguments)
                  (type-error (c) (list (type-error-datum c) (type-error-expected-type c)))))
              (defun single-product (a b) (declare (single-float a b)) (* a b 2))
@@ -642,12 +644,64 @@ and slow paths. Corpus declared-floats has the rest: these differ in the interpr
              (format t "~&MVB ~S~%"
                      (rejection (lambda (x) (multiple-value-bind (a b) (values 1.0 x) (declare (single-float a b)) (+ a b))) 2))
              (format t "~&FLOAT-VALUES ~S~%" (multiple-value-list (the single-float (values 1.0 :second))))))))
-    (is (search "PARAMETERS (6.0 (1 SINGLE-FLOAT) (2.0d0 SINGLE-FLOAT) 4.0d0 (1.0 DOUBLE-FLOAT) (NIL DOUBLE-FLOAT))" output) "~A" output)
+    (is (search "PARAMETERS (6.0 (1 SINGLE-FLOAT) (2.0d0 SINGLE-FLOAT) 4.0d0 (1.0 DOUBLE-FLOAT) (NIL (DOUBLE-FLOAT 0.0d0)))" output) "~A" output)
     (is (search "RESULTS (2.5 3.0 0.5 (2.0d0 SINGLE-FLOAT) (#C(1.0 2.0) SINGLE-FLOAT) (:BAD " output))
     (is (search "STORE (1.0 DOUBLE-FLOAT) 1.0d0" output))
     (is (search "UNUSED (1.0d0 SINGLE-FLOAT) (1.0 DOUBLE-FLOAT)" output))
     (is (search "MVB (2 SINGLE-FLOAT)" output))
     (is (search "FLOAT-VALUES (1.0 :SECOND)" output))))
+
+(test malformed-code
+  "Malformed code SBCL lets pass, or reports as another error than a PROGRAM-ERROR; corpus malformed has the rest (D223)."
+  (let ((output
+          (boot-split
+           '((defmacro fails-to-expand (x) (if (eq x 1) (error "no such thing") x))
+             (defun outcome (form) (handler-case (eval form) (program-error () :malformed) (error () :error)))
+             (format t "~&MALFORMED ~S~%"
+                     (remove :malformed
+                             (mapcar (lambda (form) (list (outcome form) form))
+                                     '((quote) (quote a b) (eval-when) (cond 5) (cond (nil 1) 5) (function) (function car cdr) (labels) (macrolet) (load-time-value) (if . 1) (list 1 . 2) (progn 1 . 2)
+                                       (setq *print-base*) (locally (declare 5) 1) (let ((x 1)) (declare (type)) x) (fails-to-expand 1)))
+                             :key #'first))
+             (format t "~&FINE ~S~%"
+                     (mapcar #'outcome '((fails-to-expand 2) (tagbody nil nil) (let ((x :symbol)) (declare (unheard-of x)) x)
+                                         (flet ((f () 1) (f () 2)) (declare (ignorable (function f))) 3))))))))
+    (is (search "MALFORMED NIL" output) "~A" output)
+    (is (search "FINE (2 NIL :SYMBOL 3)" output) "~A" output)))
+
+(test declaration-policy
+  "Declared types are checked only at safety 3 (D223): elsewhere a wrong one passes, in compiled code and in the evaluator.
+PROCLAIM sets the evaluator's quality, a function keeps what it was defined under, and LOAD restores it."
+  (let ((output
+          (boot-split
+           '((defun outcome (thunk) (handler-case (funcall thunk) (type-error () :type-error)))
+             (defmacro outcomes (&rest forms) `(list ,@(mapcar (lambda (form) `(outcome (lambda () ,form))) forms)))
+             (defstruct loose (slot 0 :type fixnum))
+             (format t "~&DEFAULT ~S~%"
+                     (outcomes (the fixnum :a) (let ((x :a)) (declare (fixnum x)) x) (let ((x 1)) (declare (double-float x)) (setq x :a) x)
+                               (multiple-value-bind (x) :a (declare (string x)) x) (loose-slot (make-loose :slot :a))
+                               (let ((s (make-loose))) (setf (loose-slot s) :a)) (funcall (lambda (x y) (declare (double-float x y)) (+ x y)) 1 2)))
+             (defun trusting (x) (declare (optimize (speed 3) (safety 0)) (fixnum x)) x)
+             (format t "~&TRUSTED ~S~%" (outcomes (trusting :a) (locally (declare (optimize speed)) (the (integer 0 5) :a))
+                                                  (locally (declare (optimize speed (safety 3))) (the (integer 0 5) :a))))
+             (defun evaluated (form) (outcome (lambda () (eval form))))
+             (let ((forms '((the fixnum :a) (let ((x :a)) (declare (fixnum x)) x) (let ((x 1)) (declare (fixnum x)) (setq x :a) x)
+                            (locally (declare (optimize (safety 3))) (the fixnum :a)) (defined-loosely :a))))
+               (eval '(defun defined-loosely (x) (declare (fixnum x)) x))
+               (format t "~&EVALUATED ~S~%" (mapcar #'evaluated forms))
+               (proclaim '(optimize (safety 3)))
+               (format t "~&PROCLAIMED ~S~%" (mapcar #'evaluated forms))
+               (eval '(defun defined-strictly (x) (declare (fixnum x)) (list (the symbol x))))
+               (with-input-from-string (s "(declaim (optimize (safety 0) (speed 3)))") (load s))
+               (format t "~&LOADED ~S~%" (list djos-system::*safety* djos-system::*speed*))
+               (proclaim '(optimize (safety 1)))
+               (format t "~&KEPT ~S~%" (list (evaluated '(defined-strictly :a)) (evaluated '(defined-strictly 1)))))))))
+    (is (search "DEFAULT (:A :A :A :A :A :A 3)" output) "~A" output)
+    (is (search "TRUSTED (:A :A :TYPE-ERROR)" output) "~A" output)
+    (is (search "EVALUATED (:A :A :A :TYPE-ERROR :A)" output) "~A" output)
+    (is (search "PROCLAIMED (:TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :A)" output) "~A" output)
+    (is (search "LOADED (3 1)" output) "~A" output)
+    (is (search "KEPT (:TYPE-ERROR :TYPE-ERROR)" output) "~A" output)))
 
 (test binding-parity
   "Run identical binding forms through CLC and EVAL, checking both against explicit results."

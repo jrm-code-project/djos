@@ -289,11 +289,11 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
            (let ((djos-clc::*optimize* optimize) (djos-clc::*verify-ir* t))
              (djos-clc:compile-unit-to-lap
               `((defun blend (x y) (declare ,@decls) (+ (* x 3) (* y 5))))))))
-    (let* ((decls '((type (unsigned-byte 8) x y)))
+    (let* ((decls '((optimize (speed 2)) (type (unsigned-byte 8) x y)))
            (small (code decls t))
            (generic (code decls nil)))
       (is (not (find 'djos-clc::jo small :key #'first)))
-      (is (find 'djos-clc::jo (code '((fixnum x y)) t) :key #'first))
+      (is (find 'djos-clc::jo (code '((optimize (speed 2)) (fixnum x y)) t) :key #'first))
       (is (find 'djos-clc::jo (code nil t) :key #'first))
       (is (< (length (djos-clc::asm-object-bytes small))
              (length (djos-clc::asm-object-bytes generic)))))))
@@ -348,14 +348,27 @@ surviving IR markers without depending on generated names or surrounding tree sh
   (or (eq sexp kind) (and (consp sexp) (or (ir-contains? (car sexp) kind) (ir-contains? (cdr sexp) kind)))))
 
 (test float-declarations
-  "Which checks and hints declarations leave in the IR (D183)."
-  (is (equal '(:checked :single-float (:gref x)) (optimized-sexp '(the single-float x))))
-  (is (equal '(:checked :double-float (:gref x)) (optimized-sexp '(the (double-float 0d0 1d0) x))))
-  (is (equal '(:gref x) (optimized-sexp '(the float x))))
+  "Which checks, facts and hints declarations leave in the IR (D183), by the qualities SAFETY and SPEED (D223)."
+  (flet ((the-form (type &rest qualities) (optimized-sexp `(locally (declare (optimize ,@qualities)) (the ,type x)))))
+    (is (equal '(:gref x) (the-form 'single-float)) "neither checked nor trusted")
+    (is (equal '(:checked :single-float (:gref x) nil) (the-form 'single-float '(safety 3))))
+    (is (equal '(:checked :single-float (:gref x) nil) (the-form 'single-float 'speed '(safety 3))) "safety wins")
+    (is (equal '(:checked :single-float (:gref x) t) (the-form 'single-float '(speed 2))))
+    (is (equal '(:checked :double-float (:gref x) t) (the-form '(double-float 0d0 1d0) '(speed 2) '(safety 0))))
+    (is (equal '(:checked :fixnum (:gref x) t) (the-form '(integer 0 1000) '(speed 2))))
+    (is (equal '(:checked :octet (:gref x) t) (the-form '(mod 7) '(speed 2))))
+    (is (equal '(:gref x) (the-form '(integer 0 *) '(speed 2))))
+    ;; no single check says all of the type
+    (is (eq :mvcall (first (the-form '(double-float 0d0 1d0) '(safety 3)))))
+    (is (eq :mvcall (first (the-form 'float '(safety 3)))))
+    (is (equal '(:gref x) (the-form 't '(safety 3)))))
   (flet ((var-of (form)
            "The first variable FORM, a LET, binds."
            (first (djos-clc::bind-node/vars (djos-clc::convert form nil)))))
-    (let ((djos-clc::*current-fn* (djos-clc::make-fn)))
+    (let ((var (let ((djos-clc::*current-fn* (djos-clc::make-fn))) (var-of '(cl:let ((v 1d0)) (declare (double-float v)) v)))))
+      (is (null (djos-clc::var/check var)))
+      (is (eq :double-float (djos-clc::var/hint var))))
+    (let ((djos-clc::*current-fn* (djos-clc::make-fn)) (djos-clc::*unit-safety* 3))
       (is (eq :double-float (djos-clc::var/check (var-of '(cl:let ((v 1d0)) (declare (type long-float v)) v)))))
       (is (eq :single-float (djos-clc::var/check (var-of '(cl:let ((v 1.0)) (declare (single-float v)) v)))))
       (is (null (djos-clc::var/check (var-of '(cl:let ((v 1.0)) (declare (type (or null single-float) v)) v)))))
@@ -366,8 +379,8 @@ surviving IR markers without depending on generated names or surrounding tree sh
 
 (defun unboxed-names (form)
   "The names of the variables that FORM's functions keep unboxed, and :PARAMETER and :RESULT for each such parameter and
-result of a lifted function, in the order of their code."
-  (let ((root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (names '()))
+result of a lifted function, in the order of their code.  Declarations are checked, so that they prove types."
+  (let* ((djos-clc::*unit-safety* 3) (root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (names '()))
     (djos-clc::optimize-function root)
     (djos-clc::lift-and-drift root)
     (djos-clc::infer-and-unbox root)
@@ -444,7 +457,8 @@ more often than an object of them is needed."
 preemption, whatever their bits look like."
   (let ((output
           (boot-split
-           '((defun uc-sum (n) (declare (fixnum n)) (let ((s 0d0)) (dotimes (i n s) (setq s (+ s (* i 0.5d0))))))
+           '((declaim (optimize (safety 3)))
+             (defun uc-sum (n) (declare (fixnum n)) (let ((s 0d0)) (dotimes (i n s) (setq s (+ s (* i 0.5d0))))))
              (defun uc-call (n) (declare (fixnum n)) (labels ((next (i acc) (if (= i n) acc (next (+ i 1) (+ (* acc 0.5d0) 1d0))))) (next 0 0d0)))
              (defun uc-dot (a n) (declare (type (simple-array double-float (*)) a) (fixnum n))
                (let ((s 0d0)) (declare (double-float s)) (dotimes (i n s) (incf s (* (aref a (logand i 3)) 0.5d0)))))

@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Malformed code signals a `program-error`, evaluated definitions keep their docstrings, and SAFETY and SPEED decide about
+  declared types (D223, 2026-12-26).
+  - New: corpora `malformed` and `declarations`, tests `malformed-code`, `declaration-policy` and `definitions-at-the-listener`.
+    Of 599 forms compared with SBCL again, only the intended ones changed.
+  - The full suite with `--selfhost` and `--ansi` under WHPX (5,537 checks) failed in `m8-exit`, whose own list of defining
+    forms lacked DECLAIM, and in four ANSI tests. Two of those showed older faults that the new checks brought out: DEFMETHOD put
+    `&allow-other-keys` after `&aux`, and `(typep x '(string n))` measured to the fill pointer. The other two wanted a
+    `simple-error`, which `simple-program-error` is now.
+  - After those fixes `m8-exit`, the corpora, suite CLC, `genesis-disk-fixed-point` and all 19,776 ANSI tests pass. The other QEMU
+    tests were not run again. Not run: CLC-WINDOWS and Hyper-V.
 - Bad arguments signal the standard's conditions, files hold any bounded integer type, prompts ask again and `dribble`
   records (D222, 2026-12-26).
   - Found by comparing what 565 forms do on a listener disk and in SBCL. `(apply #'list 1 2)`, `(defconstant nil 3)` and
