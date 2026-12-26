@@ -253,8 +253,9 @@ QEMU refuses to start while Windows has the data disk mounted. Run
 QEMU can run DJOS in two ways:
 
 - **TCG**, QEMU's own emulator, works everywhere and needs nothing extra, but it is
-  slow. Loading the CLC runtime and compiler takes minutes, and the full CLC test suite
-  took about 25 minutes, against 77 seconds accelerated.
+  slow. Loading the CLC runtime and compiler takes minutes. The QEMU suites, much smaller
+  then, once took about 25 minutes, against 77 seconds accelerated; today they take about
+  30 minutes accelerated.
 - **A hardware accelerator** runs the guest on the CPU directly: WHPX on Windows,
   KVM on Linux, HVF on macOS.
 
@@ -511,7 +512,10 @@ port 8080 to the guest's port 80, then:
 ```
 
 Opening http://localhost:8080/ on the host now shows `Hello from DJOS.`; with `:count 1` the server
-stops after that one connection. `:count nil` serves until you interrupt it. `:handler` takes a
+stops after that one connection. `:count nil` serves until you interrupt it. Up to 16 clients
+(`:connections`) are read from and answered at once, but the handler runs in your thread, for one
+request at a time. A client has 10 s (`:timeout`) to send its whole request, and a body may have
+16 MiB (`:body-limit`) (D218). `:handler` takes a
 function of an `http-request` (`http-request-path`, `http-request-query`, `http-header`,
 `http-request/body`) that returns the body: a string or octets. Its second and third values may
 be the status and an alist of headers. NIL is 404 and an error is 500, for example:
@@ -894,7 +898,7 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options -
 
 The QEMU suites boot QEMU many times; run only one test run at a time. Within a run the
 QEMU suites run side by side, each in its own SBCL with its own temporary directory, so
-the whole run takes about as long as its longest suite. Some tests use 16 GiB guests:
+the whole run takes about as long as its longest suite. A few tests use guests of 8 or 16 GiB:
 on Windows a guest starts only once the host has twice its memory free, or its memory
 plus 8 GiB for a larger one; until then the test waits and says so. Use `--serial` to run one shard at a time on a host
 with room for only one such guest. Each shard still gets a fresh SBCL process.

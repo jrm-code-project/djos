@@ -59,7 +59,7 @@ or NIL."
 DRAGDROP_E_INVALIDHWND."
   (cond ((null (lookup-w-window hwnd)) #x80040102)
         ((assoc hwnd *w-drop-targets*) #x80040101)
-        ((zerop target) #x80070057)                                             ; E_INVALIDARG
+        ((zerop target) +w-e-invalid-argument+)                                             ; E_INVALIDARG
         (t (w-com-call target 1)                                                ; AddRef
            ;; those of windows gone are forgotten
            (setf *w-drop-targets* (cons (cons hwnd target)
@@ -111,7 +111,7 @@ there a proxy (W-PROXY-FOR), let go after DragLeave and Drop.  (hresult . effect
                                        (let ((proxy (w-proxy-for source data)))
                                          (prog1 (w-drop-target-here (cdr target) slot (w-com/address proxy) keys pointl effect)
                                            (when (member slot '(5 6)) (w-proxy-let-go source data)))))))))
-          (if (consp answer) answer (cons #x80004005 0))))))
+          (if (consp answer) answer (cons +w-e-fail+ 0))))))
 
 (define-win32 w-do-drag-drop ("ole32.dll" :callback "DoDragDrop") (data source (allowed :uint) effect-address)
   "OLE's drag and drop: until the IDropSource SOURCE says to drop or to cancel (QueryContinueDrag, asked at each

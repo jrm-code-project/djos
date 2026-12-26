@@ -68,7 +68,7 @@ there; its status, the octets' count and an action that stores them, and a datag
   "Begin the operation that TRY-MAKER makes for HANDLE's socket: an overlapped one when OVERLAPPED is not zero, else
 waited for when the socket blocks: (values status bytes)."
   (let ((socket (w-socket-of handle)))
-    (cond ((null socket) (values #xC0000008 0))
+    (cond ((null socket) (values +w-status-invalid-handle+ 0))
           ((or (/= overlapped 0) (/= routine 0))
            (let ((status (w-begin socket direction overlapped (funcall try-maker socket) :routine routine)))
              (values status (if (or (= overlapped 0) (= status #x103)) 0 (w-u64 (+ overlapped 8))))))
@@ -318,7 +318,7 @@ times are taken as they are."
            (w-put-u64 result (w-add-handle (make-w-file nil :afd)))
            (w-put-u64 block 0) (w-put-u64 (+ block 8) 0)
            0)
-          (t #xC0000034))))
+          (t +w-status-name-not-found+))))
 
 (defun w-afd-events (socket wanted)
   "The AFD_POLL_ events of WANTED that SOCKET has now."
@@ -363,9 +363,9 @@ times are taken as they are."
 (define-win32 w-nt-device-control ("ntdll.dll" "NtDeviceIoControlFile") (handle event nil context block (code :uint) in (in-size :uint) out)
   "IOCTL_AFD_POLL on an AFD handle: an operation that ends when one of its sockets has an event it waits for."
   (let ((afd (w-handle-object handle)))
-    (cond ((not (and (w-file? afd) (eq (w-file/console afd) :afd))) #xC0000008)
+    (cond ((not (and (w-file? afd) (eq (w-file/console afd) :afd))) +w-status-invalid-handle+)
           ((/= code +w-afd-poll+) #xC0000010)
-          ((< in-size 32) #xC000000D)
+          ((< in-size 32) +w-status-invalid-parameter+)
           (t (let* ((count (w-u32 (+ in 8)))
                     (rows (map-range 0 count
                             (lambda (k)

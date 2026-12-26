@@ -53,6 +53,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                                                       (format nil "(format t \"ARENA ~~D~~%\" (- (djos-system::%word (+ (djos-system::static-space-base) ~D)) ~D))"
                                                               (djos-constants:static-offset :dynamic-end) djos-constants:+dynamic-space-start+)
                                                       (if restored (cons descriptor lines) lines))
+                                               :memory 16384    ; staging above 4 GiB, and equal arenas
                                                :port (djos-kernel::qemu-port port) :machine machine
                                                :timeout 600 :qemu-arguments
                                                (append drive (when network *qemu-network-arguments*)))))
@@ -200,9 +201,9 @@ leaves the previous one in place (D207)."
                         "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
            (check (session 45981
                            `("(in-package \"DJOS-SYSTEM\")"
-                             ,(format nil "(defvar *unit* (%memory-word ~D))" (+ state djos-constants:+gc-unit+))
+                             ,(format nil "(defvar *unit* (%word ~D))" (+ state djos-constants:+gc-unit+))
                              ;; quarters of U in generation 3's vector half after a full collection
-                             ,(format nil "(defun quarters () (%gc 3) (let ((e ~D)) (floor (* 4 (- (%memory-word (+ e 24)) (%memory-word e) (ash (%memory-word (+ e 8)) -1))) *unit*)))"
+                             ,(format nil "(defun quarters () (%gc 3) (let ((e ~D)) (floor (* 4 (- (%word (+ e 24)) (%word e) (ash (%word (+ e 8)) -1))) *unit*)))"
                                       (+ state 128 (* 3 64)))
                              "(defun fill-quarters (n) (make-array (* n (floor *unit* 4)) :element-type '(unsigned-byte 8) :initial-element 73))"
                              "(defvar *fill* (fill-quarters (- 11 (quarters))))"

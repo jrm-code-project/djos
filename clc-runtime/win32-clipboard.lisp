@@ -42,10 +42,6 @@ for both, as Windows' global atoms are (D163).")
             (push (cons id name) *w-atoms*)
             id)))))
 
-(defun w-clipboard-ended? (process)
-  "Whether PROCESS has ended."
-  (or (process/exit-code process) (process/signal process)))
-
 (defun w-clipboard-mine? ()
   "Whether the current program has the clipboard open."
   (eq (w-clipboard/process *w-clipboard*) *w-process*))
@@ -53,7 +49,7 @@ for both, as Windows' global atoms are (D163).")
 (defun w-clipboard-free? ()
   "Whether the current program may open the clipboard: no other program that is still running has it open."
   (let ((holder (w-clipboard/process *w-clipboard*)))
-    (or (null holder) (eq holder *w-process*) (w-clipboard-ended? holder))))
+    (or (null holder) (eq holder *w-process*) (process-ended? holder))))
 
 (defparameter +w-text-formats+ '(13 1 7)
   "CF_UNICODETEXT, CF_TEXT and CF_OEMTEXT: each is made from another when only that one is on the clipboard.")
@@ -147,7 +143,7 @@ clipboard changed), or a new handle of a CF_BITMAP's bitmap; 0 when it has none.
                        (setf (gethash address (win32/global-sizes *w*)) (length data))
                        (setf (w-clipboard/copies clipboard)
                              (cons (list *w-process* format sequence address)
-                                   (remove-if (lambda (c) (w-clipboard-ended? (first c))) (w-clipboard/copies clipboard)))))
+                                   (remove-if (lambda (c) (process-ended? (first c))) (w-clipboard/copies clipboard)))))
                      address)))))))
 
 (defun w-global-octets (handle)
@@ -415,3 +411,14 @@ program, rendered by its owner first when it was delayed, D164), or NIL."
   (when *w-invokes* (w-clipboard-render 13))
   (call-with-w-clipboard
     (lambda () (let ((data (w-clipboard-data 13))) (and (vectorp data) (w-clipboard-text data 13))))))
+
+(defun w-forget-clipboard-programs ()
+  "When an image starts: keep what the clipboard holds, but nothing of the programs that used it, which are over."
+  (let ((clipboard *w-clipboard*))
+    (setf (w-clipboard/formats clipboard) (remove :delayed (w-clipboard/formats clipboard) :key #'cdr)
+          (w-clipboard/owner clipboard) 0 (w-clipboard/process clipboard) nil (w-clipboard/window clipboard) 0
+          (w-clipboard/given clipboard) '() (w-clipboard/data-object clipboard) nil (w-clipboard/listeners clipboard) '()
+          (w-clipboard/copies clipboard) '() (w-clipboard/viewer clipboard) 0 (w-clipboard/rendering clipboard) nil
+          (w-clipboard/live clipboard) '())))
+
+(push 'w-forget-clipboard-programs *init-hooks*)

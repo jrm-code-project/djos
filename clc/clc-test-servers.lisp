@@ -48,11 +48,11 @@ The host and guest generate this pattern independently to check large transfers.
   "Drive TCP-SERVER through the forwarded host PORT, retrying the initial echo until the
 guest listens or the deadline expires.  Return a plist of replies for checking transfers,
 half-close handling and concurrent connections."
-  (let ((results '()) (ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s))))
+  (let ((results '()))
     ;; 1: a line echoed; tried again while the guest does not listen yet (its RST closes the connection)
     (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
-      (do ((answer (host-tcp-exchange port (funcall ascii (format nil "hello~%")))
-                   (host-tcp-exchange port (funcall ascii (format nil "hello~%")))))
+      (do ((answer (host-tcp-exchange port (text-octets (format nil "hello~%")))
+                   (host-tcp-exchange port (text-octets (format nil "hello~%")))))
           ((or (and (vectorp answer) (plusp (length answer))) (> (get-internal-real-time) deadline))
            (push (octets-string answer) results) (push :echo results))
         (sleep 0.5)))
@@ -67,12 +67,12 @@ half-close handling and concurrent connections."
     ;; 4: three connections waiting in the listener's queue at once
     (let ((threads (mapcar (lambda (name)
                              (sb-thread:make-thread
-                              (lambda () (octets-string (host-tcp-exchange port (funcall ascii (format nil "~A~%" name)))))))
+                              (lambda () (octets-string (host-tcp-exchange port (text-octets (format nil "~A~%" name)))))))
                            '("one" "two" "three"))))
       (push (mapcar #'sb-thread:join-thread threads) results)
       (push :queued results))
     ;; 5: after TCP-UNLISTEN the port refuses
-    (push (let ((answer (host-tcp-exchange port (funcall ascii (format nil "late~%")) :timeout 20)))
+    (push (let ((answer (host-tcp-exchange port (text-octets (format nil "late~%")) :timeout 20)))
             (if (or (eq answer :error) (zerop (length answer))) :refused (octets-string answer)))
           results)
     (push :refused results)
@@ -179,24 +179,56 @@ NIL when they hold no complete head."
                         (rest lines))
                 (subseq octets (+ end 4))))))))
 
+(defun trickling-request (port)
+  "Send a request to PORT one byte every half second, never finishing its head: the bytes the server answers, and
+the seconds until it did, or NIL after 40 seconds."
+  (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp))
+        (buffer (make-array 4096 :element-type '(unsigned-byte 8)))
+        (start (get-internal-real-time)))
+    (flet ((seconds () (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+      (unwind-protect
+           (progn
+             (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
+             (funcall (sock "SOCKET-SEND") socket (map '(vector (unsigned-byte 8)) #'char-code "GET /slow HTTP/1.1") nil)
+             (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+             (let next ()
+               (multiple-value-bind (data length) (funcall (sock "SOCKET-RECEIVE") socket buffer 4096)
+                 (cond ((and data length (< 0 length 4097)) (values (subseq buffer 0 length) (seconds)))
+                       ((or (and data (eql length 0)) (> (seconds) 40)) nil)
+                       (t (sleep 0.5)
+                          (ignore-errors (funcall (sock "SOCKET-SEND") socket (make-array 1 :element-type '(unsigned-byte 8) :initial-element 120) nil))
+                          (next))))))
+        (ignore-errors (funcall (sock "SOCKET-CLOSE") socket))))))
+
 (defun http-server-client (port)
   "The host's side of HTTP-SERVER: an alist from each request's name to its parsed response."
-  (let ((ascii (lambda (s) (map '(vector (unsigned-byte 8)) #'char-code s)))
-        (results '()))
+  (let ((results '()))
     (flet ((request (name text &optional (body #()))
              "Send TEXT and binary BODY over a fresh connection and save the parsed reply under NAME."
              (push (cons name (parse-http-response
-                               (host-tcp-exchange port (concatenate '(vector (unsigned-byte 8)) (funcall ascii text) body))))
+                               (host-tcp-exchange port (concatenate '(vector (unsigned-byte 8)) (text-octets text) body))))
                    results)))
       ;; the first, again while the guest does not listen yet
       (let ((deadline (+ (get-internal-real-time) (* 300 internal-time-units-per-second))))
         (do ((answer nil)) ((or answer (> (get-internal-real-time) deadline)) (push (cons :root answer) results))
           ;; the guest listens as soon as its network is up: an attempt made sooner waits for it
           (setq answer (parse-http-response
-                        (host-tcp-exchange port (funcall ascii (format nil "GET / HTTP/1.1~C~CHost: djos~C~C~C~C"
+                        (host-tcp-exchange port (text-octets (format nil "GET / HTTP/1.1~C~CHost: djos~C~C~C~C"
                                                                        #\Return #\Newline #\Return #\Newline #\Return #\Newline)))))
           (unless answer (sleep 0.5))))
-      (let ((crlf (format nil "~C~C" #\Return #\Newline)))
+      (let* ((crlf (format nil "~C~C" #\Return #\Newline))
+             (slow (sb-thread:make-thread (lambda () (handler-case (multiple-value-list (trickling-request port)) (error () nil)))
+                                          :name "slow HTTP client")))
+        (sleep 1)
+        ;; served while the slow client is still sending
+        (request :meanwhile (format nil "GET /lambda HTTP/1.1~A~A" crlf crlf))
+        (push (cons :overtaken (sb-thread:thread-alive-p slow)) results)
+        (mapc (lambda (entry)
+                (destructuring-bind (name . lengths) entry
+                  (request name (format nil "POST /echo HTTP/1.1~A~{Content-Length: ~A~A~}~A" crlf
+                                        (mapcan (lambda (length) (list length crlf)) lengths) crlf))))
+              '((:trailing "10abc") (:signed "+5") (:twice "3" "5") (:too-long "200001") (:short "7")))
+        (push (cons :slow (sb-thread:join-thread slow :default nil)) results)
         (request :echo (format nil "POST /echo?x=1 HTTP/1.1~AHost: djos~AContent-Length: 100000~A~A" crlf crlf crlf crlf)
                  (pattern-octets 100000 13 5))
         (request :big (format nil "GET /big HTTP/1.0~A~A" crlf crlf))
@@ -209,10 +241,12 @@ NIL when they hold no complete head."
 
 (defun check-http-server (device name)
   "HTTP-SERVE on the guest's port 8080, on QEMU's NIC model DEVICE (its driver's name starts with
-NAME), which QEMU forwards from a host port, answers a host thread's eight requests, one per
+NAME), which QEMU forwards from a host port, answers a host thread's requests, one per
 connection: the default page; a POST of 100000 bytes echoed with a status and a header of the
 handler's; a 200000-byte body; an error in the handler (500); a path the handler does not know (404);
-HEAD (the length, no body); a malformed request (400); a string body as UTF-8.  The guest then pings
+HEAD (the length, no body); a malformed request (400); a string body as UTF-8.  A client that sends a byte now and
+then is refused (408) once its time is up, and others are served meanwhile; so are malformed (400) and excessive
+(413) lengths, and one whose bytes do not come (408).  The guest then pings
 the gateway (not before: the host's first connection may reach it before it listens, and a reset
 does not always close QEMU's end, so the host would wait out its timeout)."
   (require :sb-bsd-sockets)
@@ -235,7 +269,8 @@ does not always close QEMU's end, so the host would wait out its timeout)."
                         (t nil))))
               (djos-system::network-start)
               (format t "~&HSERVED ~D~%"
-                      (djos-system::http-serve :handler #'handle :port 8080 :count 8 :log *standard-output*))
+                      (djos-system::http-serve :handler #'handle :port 8080 :count 15 :log *standard-output*
+                                                :timeout 6 :body-limit 200000))
               (format t "~&HPING ~D~%" (let ((*standard-output* (make-broadcast-stream)))
                                          (djos-system::ping "10.0.2.2" :count 2))))
             :timeout 600
@@ -255,10 +290,18 @@ does not always close QEMU's end, so the host would wait out its timeout)."
       (let ((p (search "DJOS: network: " output)))
         (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p)))))
       (has "HPING 2")
-      (has "HSERVED 8")
+      (has "HSERVED 15")
       (has "10.0.2.2 GET /boom 500")
       (has "10.0.2.2 - - 400")
       (is (listp host) "the host's client: ~S" host)
+      (is (response :overtaken) "the slow client held up another")
+      (is (eql (first (response :meanwhile)) 200) "meanwhile: ~S" (response :meanwhile))
+      (destructuring-bind (&optional octets seconds) (response :slow)
+        (is (eql 408 (first (parse-http-response octets))) "slow: ~S" octets)
+        (is (and seconds (< 4 seconds 20)) "slow: answered after ~S s" seconds))
+      (mapc (lambda (name status)
+              (is (eql status (first (response name))) "~A: ~S" name (response name)))
+            '(:trailing :signed :twice :too-long :short) '(400 400 400 413 408))
       (destructuring-bind (&optional status headers body) (response :root)
         (is (eql status 200) "/: ~S" (response :root))
         (is (search "Hello from DJOS." (text body)) "/: ~S" (text body))
@@ -287,7 +330,7 @@ does not always close QEMU's end, so the host would wait out its timeout)."
       (is (equalp (third (response :lambda)) #(206 187 120)) "lambda: ~S" (third (response :lambda))))))
 
 (test http-server
-  "Exercise the guest HTTP server over virtio-net.  Check the host's eight responses,
+  "Exercise the guest HTTP server over virtio-net.  Check the host's responses,
 including binary bodies and error statuses, and verify the guest can ping the gateway."
   (check-http-server "virtio-net-pci,disable-legacy=on" "virtio-net"))
 

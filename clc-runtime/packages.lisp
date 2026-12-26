@@ -7,10 +7,6 @@
   "Test whether X has the runtime's nine-word package representation."
   (and (instance? x) (fixnum? (%object-ref x 0)) (= (%object-length x) 9)))
 
-(defun %package-tables (p)
-  "Return P's internal and external symbol tables as two values."
-  (values (%object-ref p 5) (%object-ref p 6)))
-
 (defun package-name (p)
   "Return the primary name of the designated package, NIL for a deleted package object."
   (%object-ref (find-package-or-lose p) 1))

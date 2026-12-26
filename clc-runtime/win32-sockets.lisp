@@ -551,9 +551,6 @@ SOCKET_ERROR."
   (let ((socket (w-socket-of handle)))
     (if socket (w-receive socket (list (cons buffer count)) flags address length) +w-socket-error+)))
 
-(defun w-sent (n result)
-  "WSASend's and WSARecv's answer for N octets, stored at RESULT: zero, or SOCKET_ERROR."
-  (cond ((eql n +w-socket-error+) n) (t (when (/= result 0) (w-put-u32 result n)) 0)))
 (define-win32 w-shutdown ("ws2_32.dll" "shutdown") (handle (how :uint)) "Say that nothing more will be sent (1, 2)."
   (let ((socket (w-socket-of handle)))
     (cond ((null socket) +w-socket-error+)

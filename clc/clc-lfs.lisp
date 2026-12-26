@@ -70,11 +70,6 @@ Pass READ-ONLY through to the filesystem rather than formatting a new volume."
   (multiple-value-bind (read write flush blocks) (memory-disk-functions disk)
     (djos-lfs::lfs-open read write flush blocks :read-only read-only)))
 
-(defun octets (string)
-  "Return a fresh vector of character codes for STRING, one octet per
-character.  Fixture strings must contain only characters with codes below 256."
-  (map '(vector (unsigned-byte 8)) #'char-code string))
-
 (defun lfs-tree (fs)
   "Everything on the volume FS, comparable with EQUAL: the directories and (path . contents) of
 each file, sorted."
@@ -102,7 +97,7 @@ each file, sorted."
     (dolist (d directories) (djos-lfs::lfs-make-directory fs d))
     (dolist (file files)
       (let ((path (car file)) (contents (cdr file)))
-        (djos-lfs::lfs-store fs path (if (stringp contents) (octets contents) contents))))
+        (djos-lfs::lfs-store fs path (if (stringp contents) (text-octets contents) contents))))
     (memory-disk/bytes disk)))
 
 (in-suite clc)
@@ -115,22 +110,22 @@ volume reopened from its bytes holds the same tree and passes LFS-VERIFY."
     (djos-lfs::lfs-make-directory fs "src/")
     (djos-lfs::lfs-make-directory fs "src/deep/")
     (is (null (djos-lfs::lfs-make-directory fs "src/")))
-    (djos-lfs::lfs-store fs "empty" (octets ""))
-    (djos-lfs::lfs-store fs "src/hello.lisp" (octets "(print 'hello)"))
+    (djos-lfs::lfs-store fs "empty" (text-octets ""))
+    (djos-lfs::lfs-store fs "src/hello.lisp" (text-octets "(print 'hello)"))
     (let ((big (make-array 70000 :element-type '(unsigned-byte 8))))
       (dotimes (i (length big)) (setf (aref big i) (mod (* i 13) 256)))
       (djos-lfs::lfs-store fs "src/deep/big.bin" big)
       (is (equalp (car (djos-lfs::lfs-file fs "src/deep/big.bin")) big)))
-    (djos-lfs::lfs-store fs "Ünïcode name.txt" (octets "x"))
-    (djos-lfs::lfs-store fs "src/hello.lisp" (octets "(print 'again)"))
-    (is (equalp (car (djos-lfs::lfs-file fs "src/hello.lisp")) (octets "(print 'again)")))
+    (djos-lfs::lfs-store fs "Ünïcode name.txt" (text-octets "x"))
+    (djos-lfs::lfs-store fs "src/hello.lisp" (text-octets "(print 'again)"))
+    (is (equalp (car (djos-lfs::lfs-file fs "src/hello.lisp")) (text-octets "(print 'again)")))
     (djos-lfs::lfs-rename fs "src/hello.lisp" "hello.lisp")
     (djos-lfs::lfs-rename fs "src/deep" "deeper")
     (is (null (djos-lfs::lfs-file fs "src/hello.lisp")))
     (is (equal (djos-lfs::lfs-files fs "" t) '("deeper/big.bin" "empty" "hello.lisp" "Ünïcode name.txt")))
     (signals djos-lfs::lfs-error (djos-lfs::lfs-delete fs "deeper" t))
     (signals djos-lfs::lfs-error (djos-lfs::lfs-rename fs "deeper" "deeper/inside"))
-    (signals djos-lfs::lfs-error (djos-lfs::lfs-store fs "missing/file" (octets "x")))
+    (signals djos-lfs::lfs-error (djos-lfs::lfs-store fs "missing/file" (text-octets "x")))
     (djos-lfs::lfs-delete fs "deeper/big.bin")
     (djos-lfs::lfs-delete fs "deeper" t)
     (is (djos-lfs::lfs-directory? fs "src/"))
@@ -156,7 +151,7 @@ come back; a file too large for the free space is refused and leaves the volume 
       (signals djos-lfs::lfs-error (djos-lfs::lfs-store fs "huge" (make-array (* 60 4096) :element-type '(unsigned-byte 8))))
       (is (= (djos-lfs::lfs-volume/live fs) live))
       (is (equal (lfs-tree fs) tree))
-      (djos-lfs::lfs-store fs "small" (octets "still writable"))
+      (djos-lfs::lfs-store fs "small" (text-octets "still writable"))
       (is (equal (lfs-tree (lfs-open-memory disk)) (lfs-tree fs))))))
 
 (test lfs-detects-damage
@@ -164,7 +159,7 @@ come back; a file too large for the free space is refused and leaves the volume 
 it mounts the volume read-only; with both superblocks gone the volume does not open."
   (let* ((disk (make-memory-disk 128)) (fs (lfs-format-memory disk)))
     (djos-lfs::lfs-make-directory fs "d/")
-    (djos-lfs::lfs-store fs "d/file" (octets "precious"))
+    (djos-lfs::lfs-store fs "d/file" (text-octets "precious"))
     (let* ((parent (djos-lfs::lfs-load-node fs (djos-lfs::lfs-volume-root-ref fs "d/")))
            (block (first (first (cdr (djos-lfs::lfs-entry/ref (first (djos-lfs::lfs-node/entries parent))))))))
       (setf (aref (memory-disk/bytes disk) (+ (* block 4096) 3)) 0)
@@ -173,7 +168,7 @@ it mounts the volume read-only; with both superblocks gone the volume does not o
         (setf (aref (memory-disk/bytes disk) (+ (* dblock 4096) 9)) 255)
         (let ((damaged (lfs-open-memory disk)))
           (is (search "damaged" (djos-lfs::lfs-volume/read-only damaged)))
-          (signals djos-lfs::lfs-error (djos-lfs::lfs-store damaged "x" (octets "y"))))))
+          (signals djos-lfs::lfs-error (djos-lfs::lfs-store damaged "x" (text-octets "y"))))))
     (fill (memory-disk/bytes disk) 0 :end 8192)
     (signals djos-lfs::lfs-error (lfs-open-memory disk))))
 
@@ -197,9 +192,9 @@ leaves a volume that opens writable, verifies, and holds the tree from before th
 tree after it; nothing written before the final flush shows without the superblock."
   (let* ((disk (make-memory-disk 256)) (fs (lfs-format-memory disk)) (bad 0) (points 0))
     (djos-lfs::lfs-make-directory fs "a/")
-    (djos-lfs::lfs-store fs "a/one" (octets "one"))
+    (djos-lfs::lfs-store fs "a/one" (text-octets "one"))
     (dolist (change (list (lambda (fs) (djos-lfs::lfs-store fs "a/two" (make-array 9000 :element-type '(unsigned-byte 8) :initial-element 7)))
-                          (lambda (fs) (djos-lfs::lfs-store fs "a/one" (octets "ONE, replaced")))
+                          (lambda (fs) (djos-lfs::lfs-store fs "a/one" (text-octets "ONE, replaced")))
                           (lambda (fs) (djos-lfs::lfs-make-directory fs "a/b/"))
                           (lambda (fs) (djos-lfs::lfs-rename fs "a/one" "a/b/one"))
                           (lambda (fs) (djos-lfs::lfs-delete fs "a/two"))

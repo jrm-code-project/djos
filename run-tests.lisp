@@ -3,7 +3,7 @@
 (in-package "COMMON-LISP-USER")
 
 ;;; Usage: sbcl --non-interactive --load run-tests.lisp [--no-qemu] [--windows] [--lap] [--selfhost]
-;;;        [--accel tcg|whpx|kvm|hvf] [--serial]
+;;;        [--accel tcg|whpx|kvm|hvf] [--serial] [--ansi]
 ;;; Loads LAP and DJOS from sibling directories and runs every test suite.  The host suites run first,
 ;;; the last of them, CLC, in five shards side by side in child SBCLs;
 ;;; then the QEMU suites do the same: CLC-QEMU in five shards, and with
@@ -12,6 +12,7 @@
 ;;; and its own fixed QEMU ports (DJOS_QEMU_PORT_OFFSET, djos-kernel:qemu-port); its output comes
 ;;; prefixed with its group.
 ;;; --serial runs the same child groups one at a time.
+;;; --ansi adds the ANSI Common Lisp test suite, from the checkout the environment variable ANSI_TEST names.
 ;;; --smoke runs only the suite CLC-SMOKE, one boot in this process, for a quick answer while working.
 ;;; (--suites A,B, used for the children, runs just those suites.)
 
@@ -52,10 +53,30 @@
   "Whether the command line has the option NAME."
   (member name sb-ext:*posix-argv* :test #'string=))
 
+(defun refuse-warnings (system warnings)
+  "Compiling SYSTEM gave WARNINGS (not STYLE-WARNINGs), such as a misspelled variable's: say which and count SYSTEM as
+failed.  Its FASLs are deleted, so that the next run compiles it again and does not pass."
+  (format t "~&~A was compiled with ~D warning~:P:~%~{  ~A~%~}" system (length warnings) warnings)
+  (push system *failed*)
+  (dolist (component (asdf:required-components system :keep-component 'asdf:cl-source-file))
+    (when (uiop:subpathp (asdf:component-pathname component) (uiop:pathname-directory-pathname *load-truename*))
+      (mapc #'uiop:delete-file-if-exists (asdf:output-files 'asdf:compile-op component)))))
+
 (defun load-suite-system (system)
   "Load SYSTEM, a test system, and for djos-clc/test set the QEMU accelerator and report the test paths once."
   (asdf:find-system (subseq system 0 (position #\/ system)))
-  (ql:quickload system :silent t)
+  (let* ((warnings '())
+         ;; :VERBOSE, or Quicklisp hides what the compiler says.  An undefined variable is only written of, when the
+         ;; compilation unit ends, and not signalled, so this reads the output.
+         (output (with-output-to-string (out)
+                   (let ((*standard-output* out) (*error-output* out))
+                     (ql:quickload system :verbose t)))))
+    (do ((at (search "caught WARNING:" output) (search "caught WARNING:" output :start2 (1+ at))))
+        ((null at))
+      (let* ((line (1+ (or (position #\Newline output :start at) (1- (length output)))))
+             (text (string-trim "; " (subseq output line (position #\Newline output :start line)))))
+        (pushnew text warnings :test #'search)))
+    (when warnings (refuse-warnings system (reverse warnings))))
   (when (and (string= system "djos-clc/test") (not *reported-test-paths*)
              (not (uiop:getenvp "DJOS_QEMU_PORT_OFFSET")))
     (format t "~&DJOS: ~A~%LAP: ~A~%QEMU: ~A~%Firmware: ~A~%"
@@ -75,7 +96,7 @@ naming it LABEL (else SUITE)."
     (unless (if tests
                 (let ((results (apply #'append (mapcar (lambda (name) (fiveam:run (find-symbol name package))) tests))))
                   (fiveam:explain! results)
-                  (fiveam:results-status results))
+                  (and results (fiveam:results-status results)))   ; no result is no success
                 (fiveam:run! (find-symbol suite package)))
       (push system *failed*))
     (format t "~&SUITE ~A: ~D s~%" (or label suite) (round (- (get-internal-real-time) start) internal-time-units-per-second))
@@ -84,7 +105,8 @@ naming it LABEL (else SUITE)."
 (defparameter *child-suites*
   '(("CLC" "djos-clc/test" "DJOS-CLC-TEST")
     ("CLC-QEMU" "djos-clc/test" "DJOS-CLC-TEST")
-    ("CLC-SELFHOST" "djos-clc/test" "DJOS-CLC-TEST"))
+    ("CLC-SELFHOST" "djos-clc/test" "DJOS-CLC-TEST")
+    ("CLC-ANSI" "djos-clc/test" "DJOS-CLC-TEST"))
   "The suites that run in child processes: (suite system package).")
 
 (defun suite-test-names (suite package)
@@ -126,8 +148,14 @@ SUITE#K-N shard K (from 1) of N of its tests (SHARD-TEST-NAMES)."
                            (k (parse-integer name :start (1+ hash) :end dash))
                            (n (parse-integer name :start (1+ dash))))
                       (load-suite-system system)
+                      (when (string= suite "CLC-ANSI") (load-ansi-tests))
                       (run-suite system package suite (shard-test-names suite package k n) name)))
               (t (run-suite system package suite)))))))
+
+(defun load-ansi-tests ()
+  "Define the tests of CLC-ANSI, whose sources are not in this repository (clc/clc-ansi.lisp)."
+  (load (asdf:system-relative-pathname "djos-clc" "clc/clc-ansi.lisp"))
+  (funcall (find-symbol "DEFINE-ANSI-TESTS" "DJOS-CLC-TEST")))
 
 (defun shards (suite n)
   "The group names of SUITE in N shards, one group each."
@@ -224,6 +252,9 @@ line by line with the group's first suite as prefix.  Records a group that fails
                            (mapcar (lambda (test) (list (format nil "CLC-SELFHOST/~A" test)))
                                    (suite-test-names "CLC-SELFHOST" "DJOS-CLC-TEST"))))))
   (run-groups groups))
+
+;; the ANSI Common Lisp test suite, compiled by CLC (D38): needs ANSI_TEST
+(when (option? "--ansi") (run-groups (shards "CLC-ANSI" 8)))
 
 ;; NTFS volumes DJOS changed, checked by chkdsk (D71): needs an elevated shell and Hyper-V's
 ;; PowerShell module, for Mount-VHD

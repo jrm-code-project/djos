@@ -21,8 +21,8 @@ Its code memory is not reclaimed, like that of any unit."
   "A table from address to name of the kernel's exports and the genesis unit's external labels, from
 the directory the loader resolves names in."
   (let ((names (make-hash-table))
-        (thunks (djos-system::%memory-word (djos-constants:static-address :export-thunks))))
-    (let next ((entry (djos-system::%memory-word (djos-constants:static-address :boot-symbols))))
+        (thunks (djos-system::%word (djos-constants:static-address :export-thunks))))
+    (let next ((entry (djos-system::%word (djos-constants:static-address :boot-symbols))))
       (let ((size (djos-system::%mem-ref32 entry)))
         (if (zerop size)
             names

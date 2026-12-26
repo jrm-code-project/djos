@@ -137,7 +137,7 @@ line of its own."
         (write-string text out :start start :end (cond (color? escape) (escape (+ escape 2)) (t nil)))
         (when escape (next (if color? (1+ end) (+ escape 2))))))))
 
-(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 16384) qemu-arguments
+(defun listener-session (image lines &key (port (djos-kernel::qemu-port 45893)) (timeout 600) (memory 2048) qemu-arguments
                                        (format "raw") (machine "q35") expect-power-off colors)
   "Boot IMAGE in QEMU on MACHINE with MEMORY MiB, disk FORMAT (raw or vhdx)
 and extra QEMU-ARGUMENTS.  COM1 uses localhost PORT and the monitor PORT+1.

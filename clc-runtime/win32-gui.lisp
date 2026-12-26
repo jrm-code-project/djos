@@ -256,7 +256,8 @@ one of its calls, where ring 3 may be called; whether there was anything (D164).
             any?
             (progn (incf (w-gui/serving gui))
                    (setf (w-request/result request)
-                         (unwind-protect (handler-case (funcall (w-request/function request)) (error () 0))
+                         (unwind-protect (handler-case (funcall (w-request/function request))
+                             (error (condition) (report-failure "what a thread asked of another's window" condition) 0))
                            (decf (w-gui/serving gui)))
                          (w-request/done request) t)
                    (next t)))))))
@@ -315,7 +316,3 @@ call made now; without, NIL at once, the call queued even for the running thread
   (let ((b (make-array 16 :element-type '(unsigned-byte 8))))
     (for-each-from 0 4 rect (lambda (i v) (put-u32 b i (ldb (byte 32 0) v))))
     (w-write address b)))
-
-(defun w-tick ()
-  "Return the low 32 bits of the millisecond clock for message and timer timestamps."
-  (ldb (byte 32 0) (floor (* (get-internal-real-time) 1000) internal-time-units-per-second)))

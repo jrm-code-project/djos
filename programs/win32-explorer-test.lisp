@@ -12,24 +12,6 @@
 (defparameter *program* (djos-system::run-program "/explorer.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&EXPLORER-TIMEOUT~%")))
-
-(defparameter *main* nil)
-
-(defun control (id)
-  "The WIN32-CONTROLS entry of the main window's control ID."
-  (find id (win32-controls (first *main*)) :key #'second))
-
-(defun corner (id)
-  "The screen point of control ID's top left corner."
-  (subseq (fifth (control id)) 0 2))
-
-(defun middle (entry)
-  "The screen point in the middle of a WIN32-CONTROLS entry."
-  (destructuring-bind (x y width height) (fifth entry) (list (+ x (floor width 2)) (+ y (floor height 2)))))
-
 (defun row (id k)
   "The screen point in the middle of row K of the list or tree view ID."
   (win32-common-row (first (control id)) k))

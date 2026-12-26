@@ -76,7 +76,7 @@ HGLOBAL or stream (as the FORMATETC allows) in the STGMEDIUM at MEDIUM; E_FAIL w
   (let* ((octets (w-read formatetc 32)) (tymeds (w-u32 (+ formatetc 24)))
          (answer (w-proxy-ask this (lambda (data) (lambda () (w-data-object-fetch data octets))))))
     (if (null answer)
-        #x80004005
+        +w-e-fail+
         (destructuring-bind (result tymed bytes) answer
           (declare (ignore tymed))
           (if (logbitp 31 result) result (w-fill-medium medium bytes tymeds))))))
@@ -84,16 +84,16 @@ HGLOBAL or stream (as the FORMATETC allows) in the STGMEDIUM at MEDIUM; E_FAIL w
 (define-win32 w-proxy-query-get-data ("ole32.dll" :callback "DjosProxyQueryGetData") (this formatetc)
   "IDataObject::QueryGetData of another program's data object, asked there."
   (let ((octets (w-read formatetc 32)))
-    (first (or (w-proxy-ask this (lambda (data) (lambda () (list (w-data-object-query data octets))))) '(#x80004005)))))
+    (first (or (w-proxy-ask this (lambda (data) (lambda () (list (w-data-object-query data octets))))) (list +w-e-fail+)))))
 
 (define-win32 w-proxy-enum-format-etc ("ole32.dll" :callback "DjosProxyEnumFormatEtc") (this (direction :uint) out)
   "IDataObject::EnumFormatEtc of another program's data object: an IEnumFORMATETC here of the formats its own gives
 there (DATADIR_GET only)."
   (if (/= direction 1)
-      #x80004001
+      +w-e-not-implemented+
       (let ((formats (w-proxy-ask this (lambda (data) (lambda () (list (w-data-object-formats data)))))))
         (if (null formats)
-            #x80004005
+            +w-e-fail+
             (let ((formats (first formats)))
               (w-put-u64 out (w-com/address (w-com-new :format-enumerator (cons formats formats))))
               0)))))
@@ -148,7 +148,7 @@ that object's; NIL when there is none."
   (call-with-mutex *w-drag-images-lock*
     (lambda ()
       (let ((ended '()))
-        (maphash (lambda (key value) (declare (ignore value)) (when (w-clipboard-ended? (car key)) (push key ended)))
+        (maphash (lambda (key value) (declare (ignore value)) (when (process-ended? (car key)) (push key ended)))
                  *w-drag-images*)
         (dolist (key ended) (remhash key *w-drag-images*)))
       (setf (gethash (cons *w-process* data) *w-drag-images*) image))))
@@ -174,7 +174,7 @@ that object's; NIL when there is none."
 drag image of the IDataObject DATA."
   (let ((bitmap (w-object (w-u64 (+ shdragimage 16)))))
     (if (not (w-bitmap? bitmap))
-        #x80070057
+        +w-e-invalid-argument+
         (progn (w-set-drag-image data (w-bitmap-drag-image bitmap (w-s32 (w-u32 (+ shdragimage 8)))
                                                            (w-s32 (w-u32 (+ shdragimage 12))) (w-u32 (+ shdragimage 24))))
                (remhash (w-u64 (+ shdragimage 16)) (w-gui/handles (current-w-gui)))
@@ -212,9 +212,9 @@ image (NULL: its middle).  E_FAIL when there is none."
                         (progn (unless (zerop point)
                                  (w-set-drag-image data (hotspot (w-drag-image data))))
                                0)
-                        #x80004005)
+                        +w-e-fail+)
                  (w-free shdragimage))))
-            (t #x80004005)))))
+            (t +w-e-fail+)))))
 
 (defun w-drop-helper-show (image x y)
   "Show the drag image IMAGE with its hotspot at the screen point X, Y, translucent; NIL IMAGE: take it away."
@@ -268,3 +268,9 @@ program's, through its proxy) shows at POINT."
     (setf (fourth state) (/= show 0))
     (w-drop-helper-show (and (fourth state) (first state)) (second state) (third state))
     0))
+
+(defun w-forget-drag-images ()
+  "When an image starts: the programs whose drag images these were are over."
+  (clrhash *w-drag-images*))
+
+(push 'w-forget-drag-images *init-hooks*)

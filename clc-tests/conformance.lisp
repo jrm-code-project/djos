@@ -149,3 +149,41 @@
 (loop for x on '(1 2 3) until (null (cdr x)) collect (car x))
 (loop for i of-type fixnum from 0 below 4 for sq = (* i i) collect sq)
 (loop for (k . v) in '((a . 1) (b . 2)) collect k collect v)
+
+;;; a closed stream refuses input and output (TECHNICAL-DEBT.md 16)
+(defun closed-stream-answer (stream function)
+  "Close STREAM, then what calling FUNCTION on it does: :REFUSED for a STREAM-ERROR, else its value."
+  (close stream)
+  (handler-case (funcall function stream) (stream-error () :refused)))
+(list (closed-stream-answer (make-string-input-stream "abc") #'read-char)
+      (closed-stream-answer (make-string-input-stream "abc") #'read-line)
+      (closed-stream-answer (make-string-output-stream) (lambda (s) (write-char #\x s)))
+      (closed-stream-answer (make-string-output-stream) (lambda (s) (write-string "xyz" s))))
+(let ((s (make-string-input-stream "abc")))
+  (list (read-char s) (progn (unread-char #\a s) (close s)) (close s) (open-stream-p s)
+        (handler-case (read-char s) (stream-error () :refused))))
+
+;;; what is no sequence is refused
+(mapcar (lambda (function) (handler-case (progn (funcall function 5) :accepted) (type-error () :refused)))
+        (list #'length #'reverse #'nreverse #'copy-seq
+              (lambda (s) (find 1 s)) (lambda (s) (position 1 s)) (lambda (s) (count 1 s)) (lambda (s) (remove 1 s))
+              (lambda (s) (reduce #'+ s)) (lambda (s) (map 'list #'identity s)) (lambda (s) (every #'identity s))
+              (lambda (s) (some #'identity s)) (lambda (s) (subseq s 0)) (lambda (s) (elt s 0)) (lambda (s) (sort s #'<))
+              (lambda (s) (concatenate 'list s)) (lambda (s) (fill s 1)) (lambda (s) (search s '(1)))
+              (lambda (s) (mismatch s '(1))) (lambda (s) (substitute 1 2 s)) (lambda (s) (remove-duplicates s))
+              (lambda (s) (replace s '(1))) (lambda (s) (merge 'list s '(1) #'<))))
+
+(list (aref (adjust-array (make-array nil :initial-element 'x) nil))
+      (aref (adjust-array (make-array nil :initial-element 'x) nil :initial-element 'y))
+      (aref (adjust-array (make-array nil :displaced-to (make-array nil :initial-element 'z)) nil)))
+
+(loop for nil being the external-symbols of (or (find-package "LOOP-NIL") (make-package "LOOP-NIL" :use '())) count t)
+(let ((p (or (find-package "LOOP-NIL-2") (make-package "LOOP-NIL-2" :use '())))) (intern "A" p) (intern "B" p)
+  (loop for nil being the symbols of p count t))
+;; constants are not assigned
+(mapcar (lambda (form) (handler-case (progn (eval form) :accepted) (error () :refused)))
+        '((setq nil 1) (setq t 1) (set nil 1) (set t 1) (setf (symbol-value nil) 1) (setq :k 1) (rplaca nil 1) (setf (cdr nil) 2)))
+
+(let* ((a (merge-pathnames #p"cf-5.lsp")) (b (read-from-string (prin1-to-string a))) (h (make-hash-table :test 'equalp)))
+  (setf (gethash a h) :found)
+  (list (equal a b) (equalp a b) (gethash b h) (equalp a (make-pathname :type "txt" :defaults a))))

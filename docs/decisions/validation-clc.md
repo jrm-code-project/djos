@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The ANSI suite runs with `run-tests.lisp --ansi`, and a compiler warning fails a run (TECHNICAL-DEBT.md 20, 24-26, 2026-12-26).
+  - Eight shards, about 5 min under WHPX. The first complete run passed 19,774 tests and failed two, COMPILE-FILE.16 and
+    MISC.629, the second by how the harness cuts files into boots. With both mended all
+    19,776 pass. The full suite with `--selfhost` and `--ansi` under WHPX (5,410 checks) had
+    four failing tests: `image-state-is-declared`, for want of an entry for `*system-calls*`, and `disk-fixed-point`,
+    `genesis-disk-fixed-point` and `quicklisp-genesis-disk`, whose guests had too little memory. All four passed after that.
+    Not run: CLC-WINDOWS and Hyper-V.
+  - Defects found on the way and mended: EQUALP of equal pathnames, the warning and failure flags of COMPILE-FILE, `:verbose`
+    for LOAD of a stream, ADJUST-ARRAY of rank 0, and LOOP over a hash table with NIL as a variable.
+  - A misspelled variable, put in on purpose, ended `run-tests.lisp` with exit code 1 and its name, also on the next run.
 - Nine large source files are split by subject, 77 files in all (2026-12-26). Runtime: `win32-gui`, `net`, `environment`,
   `win32-crt`, `fat` and `win32-async`; tests: `clc-test`, `clc-genesis` and `clc-programs-win32`. The first file of each
   keeps the name, and most of their headers list the others in load order.

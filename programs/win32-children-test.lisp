@@ -9,10 +9,6 @@
 (defparameter *program* (djos-system::run-program "/children.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&CHILDREN-TIMEOUT~%")))
-
 (defun child (parent id)
   "The visible child window ID of the window PARENT: (handle id rectangle client-rectangle)."
   (find id (win32-child-windows parent) :key #'second))

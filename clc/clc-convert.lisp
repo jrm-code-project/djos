@@ -9,6 +9,9 @@
 
 (in-package "DJOS-CLC")
 
+(defparameter +symbol-widetag+ (djos-constants:widetag :symbol)
+  "Low header byte identifying heap symbols independently of their TLS index.")
+
 (defvar *current-fn* nil "The function whose body is being converted: the owner of new bindings.")
 (defvar *ltv-forms* nil
   "Load-time-value forms of the toplevel form being converted, newest first: (cell . form).")
@@ -707,9 +710,12 @@ assignment's value."
 
 (defun convert-setq (name value env)
   "Resolve NAME as a lexical store, a SETF of a symbol-macro expansion, or a dynamic value-cell
-store. VALUE is still a source form."
+store. VALUE is still a source form.  A constant is refused: NIL's and T's value cells are in static space, which
+the store's card mark would miss."
   (let ((entry (lookup :var name env)))
-    (cond ((and entry (eq (first entry) :var) (not (var/special (third entry))))
+    (cond ((and (null entry) (or (member name '(nil t)) (not (symbolp name)) (keywordp name)))
+           (error "~S is no variable and cannot be assigned." name))
+          ((and entry (eq (first entry) :var) (not (var/special (third entry))))
            (make-set-node (third entry) (convert value env)))
           ((and entry (eq (first entry) :symbol-macro))
            (convert `(setf ,(third entry) ,value) env))

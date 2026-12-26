@@ -30,13 +30,16 @@ sbcl --dynamic-space-size 4096 --non-interactive --load make-image-disk.lisp   #
 # CLC-SELFHOST test.  Each child has its own TEMP and its own fixed QEMU ports
 # (env DJOS_QEMU_PORT_OFFSET; a test's fixed port goes through djos-kernel::qemu-port).  Each prints
 # "SUITE NAME: N s".
-sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--serial]
+sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [--no-qemu] [--windows] [--lap] [--selfhost] [--ansi] [--serial]
 # --no-qemu skips the QEMU suites; --windows runs CLC-WINDOWS (elevated, Mount-VHD, chkdsk); --lap runs LAP's suite;
 # --selfhost adds CLC-SELFHOST (the target compiles CLC, its runtime, kernel and disk to fixed points;
 #   its longest test, runtime-build-fixed-point, about 3 min alone under WHPX); --serial runs all the
 #   shards in separate child processes, one after another.
+# --ansi adds CLC-ANSI in 8 shards (about 5 min): the ANSI test suite of the checkout named by the environment variable
+#   ANSI_TEST (https://gitlab.common-lisp.net/ansi-test/ansi-test), in slices of 100 KB of source a boot
+# a compiler WARNING in a test system fails the run (REFUSE-WARNINGS), and so does a suite without results
 # --accel NAME picks QEMU's accelerator (djos-kernel:*qemu-accelerator*, env DJOS_QEMU_ACCEL): whpx is the
-#   default on Windows (CLC-QEMU 77 s against ~25 min under tcg), tcg elsewhere
+#   default on Windows (CLC-QEMU takes about 30 min, its slowest shard; under tcg far longer), tcg elsewhere
 # --smoke (.\smoke.ps1, ./smoke.sh) runs only CLC-SMOKE: one boot, under a minute, exit code 0 and "SMOKE GREEN" when heap and
 #   collector, a static ELF, a PE with window callbacks and the power off work.  For the inner loop; it does not replace the
 #   affected tests before a commit
@@ -53,7 +56,7 @@ sbcl --noinform --non-interactive --load run-tests.lisp --end-toplevel-options [
 | `djos-gc-sim/test` | `DJOS-GC-SIM-TEST`, `DJOS-GC-GEN-SIM-TEST` | `GC-SIM`, `GC-GEN-SIM` |
 | `sysraw/test` | `DJOS-SYSRAW-TEST` | `SYSRAW` |
 | `djos-disk/test` | `DJOS-DISK-TEST` | `DISK` (disk builders, VHDX, data disk, keymaps, font) |
-| `djos-clc/test` | `DJOS-CLC-TEST` | `CLC` (host), `CLC-QEMU` (boots QEMU), `CLC-SELFHOST` (opt-in), `CLC-WINDOWS` (opt-in), `CLC-SMOKE` (`--smoke`; `clc-smoke.lisp`) |
+| `djos-clc/test` | `DJOS-CLC-TEST` | `CLC` (host), `CLC-QEMU` (boots QEMU), `CLC-SELFHOST` (opt-in), `CLC-ANSI` (`--ansi`; `clc-ansi.lisp`), `CLC-WINDOWS` (opt-in), `CLC-SMOKE` (`--smoke`; `clc-smoke.lisp`) |
 
 Probes of the kernel itself are CLC-QEMU tests (`kernel-probes`, `kernel-stops`, `kernel-lock-sections`, ...): `(run-target forms)` boots a runtime with the forms and compares what they print; `listener-session` (clc-genesis-session.lisp) types at a listener disk. A harness function that boots a guest uses `start-qemu`/`stop-qemu` (clc-test.lisp): they wait until Windows can commit the guest's memory and as much again (at most 8 GiB), start guests one at a time across test processes (a named mutex), and report QEMU's own error if it gives up. A serial port QEMU waits on goes through `start-qemu`'s `:serial-port`, never `wait=on` in the arguments: such a guest claims its memory only once connected. After changing the kernel lock, the stop of the world or `hashtables.lisp`, run the stress tests in `clc/clc-stress.lisp` with `DJOS_STRESS_SECONDS=60` or more (default 10; `DJOS_STRESS_SEED` varies them). Write host-side probe forms in package `DJOS-CLC-TEST`, not CL-USER: the user's CL-USER shadows `let` and `+`. Since D97 there is no KERNEL, OS-QEMU or COMPILER suite: the old cross-compiler, its OS session, the cold image and warm load, library FASLs and D37's images are gone (git history has them).
 

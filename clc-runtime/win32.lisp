@@ -12,6 +12,21 @@
 
 (in-package "DJOS-SYSTEM")
 
+;;; ---- what the native API (NTSTATUS) and COM (HRESULT) answer, where more than one file does; the tables that turn
+;;; one kind of code into another keep the numbers
+
+(defconstant +w-status-access-violation+ #xC0000005 "STATUS_ACCESS_VIOLATION.")
+(defconstant +w-status-invalid-handle+ #xC0000008 "STATUS_INVALID_HANDLE.")
+(defconstant +w-status-invalid-parameter+ #xC000000D "STATUS_INVALID_PARAMETER.")
+(defconstant +w-status-access-denied+ #xC0000022 "STATUS_ACCESS_DENIED.")
+(defconstant +w-status-name-not-found+ #xC0000034 "STATUS_OBJECT_NAME_NOT_FOUND.")
+(defconstant +w-e-invalid-argument+ #x80070057 "E_INVALIDARG.")
+(defconstant +w-e-fail+ #x80004005 "E_FAIL.")
+(defconstant +w-e-no-interface+ #x80004002 "E_NOINTERFACE.")
+(defconstant +w-e-not-implemented+ #x80004001 "E_NOTIMPL.")
+(defconstant +w-e-unexpected+ #x8000FFFF "E_UNEXPECTED.")
+(defconstant +w-e-out-of-memory+ #x8007000E "E_OUTOFMEMORY.")
+
 ;;; ---- the address space
 
 (defconstant +w-system-base+ #x7FF000000000 "The system image: the ring-3 code, then the stubs.")

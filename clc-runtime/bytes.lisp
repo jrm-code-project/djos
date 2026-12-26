@@ -16,7 +16,21 @@
   "Return the smallest multiple of positive ALIGNMENT not less than N."
   (* alignment (ceiling n alignment)))
 
+;;; ---- vectors and words
+
+(defun zero-octets (n)
+  "Return a fresh vector of N zero octets."
+  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
+
+(defun rotl32 (x n)
+  "Rotates the 32-bit word X left by N bits (0 < N < 32)."
+  (logand #xFFFFFFFF (logior (ash x n) (ash x (- n 32)))))
+
 ;;; ---- text
+
+(defun ascii-octets (string)
+  "The codes of STRING's characters, all below 256, as octets."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun zero-terminated-string (v start &optional (end (length v)))
   "The string of the bytes of V from START up to a zero byte or END, as Latin-1 characters, and whether a zero byte
@@ -51,12 +65,6 @@ ended it."
   "Stores the low 32 bits of N little-endian at I of V; returns N."
   (put-u16 v i (ldb (byte 16 0) n))
   (put-u16 v (+ i 2) (ldb (byte 16 16) n))
-  n)
-
-(defun put-u48 (v i n)
-  "Stores the low 48 bits of N little-endian at I of V; returns N."
-  (put-u32 v i (ldb (byte 32 0) n))
-  (put-u16 v (+ i 4) (ldb (byte 16 32) n))
   n)
 
 (defun put-u64 (v i n)

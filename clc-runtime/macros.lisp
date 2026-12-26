@@ -587,10 +587,6 @@ the accessing form."
              (setf ,place ,v)))))))
 
 
-(defmacro lambda-list-keywords-placeholder ()
-  "Return NIL as the bootstrap placeholder for lambda-list keyword information."
-  nil)
-
 ;;; ---- structures
 
 (eval-when (:compile-toplevel)

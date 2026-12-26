@@ -80,10 +80,6 @@ pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 
   (mapcar (lambda (name) (cons (concatenate 'string directory name) (read-octets-file (wine-file name))))
           '("cmd.exe" "find.exe" "hostname.exe")))
 
-(defun text-octets (string)
-  "STRING's character codes, all below 256, as octets."
-  (map '(vector (unsigned-byte 8)) #'char-code string))
-
 (defun check-guest-lines (output &rest expected)
   "Check that OUTPUT, its CR LFs as line ends, has each of EXPECTED, showing its end when not."
   (let ((output (remove #\Return output)))
@@ -184,6 +180,12 @@ exit codes 0 for a match and 1 for none.  1 GiB, since LOAD-WARM-MODULES keeps t
     (is (not (search "ended: exception" output)) "~A" output)))
 
 ;;; ---- threads, exceptions and sockets (D151): the programs of clc-tests/win32/, whose build.bat makes them
+
+(defun win32-script (path name)
+  "The initrd file PATH that is the script programs/NAME.lisp after what the scripts share, win32-prelude.lisp."
+  (flet ((text (name) (uiop:read-file-string
+                       (asdf:system-relative-pathname "djos-clc" (format nil "programs/~A.lisp" name)))))
+    (cons path (concatenate 'string (text "win32-prelude") (string #\Newline) (text name)))))
 
 (defun win32-fixture-files (names &optional library?)
   "The programs NAMES of clc-tests/win32/ in /w/, for BOOT-SPLIT's :EXTRA-FILES; with LIBRARY? Microsoft's C++ library's

@@ -158,9 +158,6 @@
         (setf (%class-wrapper class) new)))))
 
 ;;; A class slot's location is a cons: (name . value).
-(defun class-slot-value-cell? (location)
-  "Distinguish shared class slot cells from numeric instance slot locations."
-  (consp location))
 
 (defun standard-compute-default-initargs (class)
   "Collect default initargs in precedence order, keeping the most specific entry per key."

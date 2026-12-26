@@ -36,9 +36,6 @@
 (defun w-wsa-status (code)
   "An NTSTATUS for the Winsock error CODE."
   (or (first (find code +w-statuses+ :key #'third)) #xC0000001))
-(defun w-error-status (code)
-  "An NTSTATUS for the Windows error CODE."
-  (or (first (find code +w-statuses+ :key #'second)) #xC0000001))
 
 ;;; ---- completion ports
 
@@ -253,7 +250,7 @@ the next deadline."
       (if (w-operation/cancelled op)
           #xC0000120
           (handler-case (funcall (w-operation/try op))
-            (w-fault () #xC0000005)))
+            (w-fault () +w-status-access-violation+)))
     (when status (w-finish op status (or bytes 0) action) t)))
 
 (defun w-finish (op status bytes action &optional at-once)
@@ -262,7 +259,7 @@ the pool, and the completion routine hear of it.  AT-ONCE when it finished in th
   (let* ((service (win32/service *w*)) (object (w-operation/object op)) (modes (w-completion-modes object))
          (target (w-operation/target op)))
     (when service (setf (w-service/operations service) (remove op (w-service/operations service))))
-    (when action (handler-case (funcall action) (w-fault () (setq status #xC0000005 bytes 0))))
+    (when action (handler-case (funcall action) (w-fault () (setq status +w-status-access-violation+ bytes 0))))
     (let ((block (w-operation/block op)))
       (unless (= block 0)
         (w-put-u64 (+ block 8) bytes)
@@ -294,7 +291,7 @@ no packet."
     (let ((waiting (and (not (eq direction :other))
                         (find-if (lambda (o) (and (eq (w-operation/object o) object) (eq (w-operation/direction o) direction)))
                                  (w-service/operations service)))))
-      (multiple-value-bind (status bytes action) (if waiting nil (let ((*w-keep-lock* t)) (handler-case (funcall try) (w-fault () #xC0000005))))
+      (multiple-value-bind (status bytes action) (if waiting nil (let ((*w-keep-lock* t)) (handler-case (funcall try) (w-fault () +w-status-access-violation+))))
         (cond (status (w-finish op status (or bytes 0) action t) status)
               (t (setf (w-service/operations service) (append (w-service/operations service) (list op)))
                  (w-poke service)
@@ -362,4 +359,4 @@ ERROR_IO_PENDING (997) for an operation that goes on."
 (define-win32 w-nt-cancel ("ntdll.dll" "NtCancelIoFileEx") (handle block status) "Cancel an operation of a handle by its status block."
   (let* ((object (w-handle-object handle)) (done (and object (= (w-cancel object block) 1))))
     (unless (= status 0) (w-put-u64 status (if done 0 #xC0000225)) (w-put-u64 (+ status 8) 0))
-    (cond ((null object) #xC0000008) (done 0) (t #xC0000225))))
+    (cond ((null object) +w-status-invalid-handle+) (done 0) (t #xC0000225))))

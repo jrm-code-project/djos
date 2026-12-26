@@ -23,6 +23,9 @@
       (format t "~&~A-SPECIAL ~S ~S~%" tag (let ((*image-special* 20)) (image-special)) (image-special))
       (format t "~&~A-READ ~S~%" tag (read-from-string "(a b #\\c 1.5 \"s\")"))
       (format t "~&~A-EVAL ~S~%" tag (eval '(let ((x 3)) (* x x))))
+      (format t "~&~A-CLOCK ~S ~S~%" tag     ; this boot's: the real-time clock's time, and none before zero
+              (<= -2 (- (floor (djos-system::realtime-ns) 1000000000) (- (get-universal-time) 2208988800)) 2)
+              (>= (get-internal-real-time) 0))
       (format t "~&~A-INTERN ~S~%" tag (eq (intern "IMAGE-REPORT" (symbol-package 'image-report)) 'image-report))
       ;; a few collections: the restored heap is the collector's like any other
       (let ((before (djos-system::gc-count)) (keep '()))
@@ -51,8 +54,8 @@ an intervening major invalidates the lease instead of exposing recycled pages."
              (defvar *payload* (make-array 8388608 :element-type '(unsigned-byte 8) :initial-element 37))
              (defvar *chunk* (djos-system::dma-allocate 65536))
              (let* ((s (djos-system::%image-snapshot))
-                    (base (djos-system::%memory-word (+ s 16)))
-                    (size (djos-system::%memory-word (+ s 24))))
+                    (base (djos-system::%word (+ s 16)))
+                    (size (djos-system::%word (+ s 24))))
                (unwind-protect
                     (progn
                       (setf (aref *payload* 4194304) 99)
@@ -119,6 +122,7 @@ again, and that image boots too."
                     (has output (format nil "~A-SPECIAL 20 10" tag))
                     (has output (format nil "~A-READ (A B #\\c 1.5 \"s\")" tag))
                     (has output (format nil "~A-EVAL 9" tag))
+                    (has output (format nil "~A-CLOCK T T" tag))
                     (has output (format nil "~A-INTERN T" tag))
                     (has output (format nil "~A-GC SOME :FOUND (:POINT 1) (1 2 3 \"three\" #\\x 1.5d0 1267650600228229401496703205376 3/4)" tag))))
            (let* ((start (get-internal-real-time))
@@ -148,6 +152,7 @@ again, and that image boots too."
                                                          (+ (djos-system::static-space-base) 128 8))) 10)
                                            :element-type '(unsigned-byte 8) :initial-element 73))
                              (format t "~&FIRST-CLOSURE ~S~%" (funcall *image-closure*))
+                             (djos-system::realtime-ns) (sleep 5)   ; so that this boot's clock would be wrong in the next
                              (format t "~&FIRST-LATER ~S~%" (linked-later 4))
                              (djos-system::save-lisp-and-die "/djos/test.core" :toplevel 'image-main)))
                           :extra-files (list (cons "/extra/later.lfb" later))
@@ -245,7 +250,7 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                            (djos-system::sls-record (first (djos-system::block-devices)) 2 0)
                          (djos-system::block-write 0 lba data))
                        ;; A torn primary leaves only the redo anchor for discovery.
-                       (djos-system::block-write 0 0 (djos-system::lfs-octets 512))
+                       (djos-system::block-write 0 0 (djos-system::zero-octets 512))
                        (djos-system::block-flush 0)))
                    (write-line "SLS INTERRUPTED"))
                  "SLS INTERRUPTED")

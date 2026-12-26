@@ -7,9 +7,10 @@
 
 ;;; ---- the self-host disk: no input at all
 
-(defun boot-disk-unattended (image &key (timeout 3600) (memory 16384) (expect "DJOS: compiled code returned"))
+(defun boot-disk-unattended (image &key (timeout 3600) (memory 8192) (expect "DJOS: compiled code returned"))
   "Boots the raw disk IMAGE in QEMU with nothing attached but the disk and the serial port, written to
-a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass."
+a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass.
+MEMORY, in MiB, is for a target that compiles the compiler: with 4,096 the heap runs out."
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
          (process (start-qemu memory
                               (list "-drive" (format nil "file=~A,format=raw" (namestring image))

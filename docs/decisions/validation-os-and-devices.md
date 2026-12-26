@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- TECHNICAL-DEBT.md 14-19 and 21-23: certificates, clocks, closed streams, HTTP, TCP and appends (D218, D219, 2026-12-26).
+  - `certificate-constraints` makes chains with OpenSSL and compares its verdicts with `certificate-chain`'s. Before, five
+    chains that OpenSSL refuses were `:ok`.
+  - `image-save-and-boot` compares `realtime-ns` with the RTC in the restored system, which was 33.6 s slow after 25 s of
+    uptime. The host test `image-state-is-declared` finds a variable that nobody declared.
+  - `tcp-over-a-lossy-link`: 600 KB over 20 ms each way, before and after: 1.13 and 1.00 s clean, 34.7 and 1.7 s with 2% lost,
+    23.4 and 2.8 s with 10% overtaken. With the segment that opens a closed window lost it failed; now 1.5 s.
+  - `binary-file-ranges`: two appends to a 1 MiB FAT file read 2,050 sectors and write 6, where they wrote 4,236. On a
+    100,000-character file a store writes 201 sectors, an append 2 and an overwrite 207.
+  - `sls-listener-checkpoint` failed with the new default of 2,048 MiB, since it needs memory above 4 GiB; it asks for 16,384.
+  - The full suite with `--selfhost` and `--ansi` under WHPX (5,410 checks) had
+    four failing tests: `image-state-is-declared`, for want of an entry for `*system-calls*`, and `disk-fixed-point`,
+    `genesis-disk-fixed-point` and `quicklisp-genesis-disk`, whose guests had too little memory. All four passed after that.
+    Not run: CLC-WINDOWS and Hyper-V.
 - The debugger's text is colored by ANSI escape sequences, which the framebuffer console now shows (D216, 2026-12-26).
   - CLC-QEMU `debugger-colors` compares the sequences on COM1, the colors of pixels on screendumps, also after scrolling back,
     what the grid makes of sequences it does not use, and the debugger's lines with colors and without, which are the same.

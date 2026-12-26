@@ -49,16 +49,12 @@ pitch is the byte distance between successive scan lines, including any padding.
     (format stream "~S ~Dx~D ~S at #x~X" (framebuffer/source fb) (framebuffer/width fb) (framebuffer/height fb)
             (framebuffer/format fb) (framebuffer/address fb))))
 
-(defun word64 (address)
-  "Read an unsigned little-endian 64-bit word at ADDRESS using two 32-bit memory reads."
-  (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
-
 (defun gop-framebuffer ()
   "The GOP mode the UEFI stage recorded (a console kernel), as a framebuffer, or NIL."
   (let ((c (console-block)))
-    (when (logtest (word64 c) 2)
-      (make-framebuffer :gop (word64 (+ c 8)) (word64 (+ c 64)) (word64 (+ c 72)) (word64 (+ c 16))
-                         (if (= (word64 (+ c 208)) 1) :bgrx :rgbx)))))
+    (when (logtest (%word c) 2)
+      (make-framebuffer :gop (%word (+ c 8)) (%word (+ c 64)) (%word (+ c 72)) (%word (+ c 16))
+                         (if (= (%word (+ c 208)) 1) :bgrx :rgbx)))))
 
 ;;; Bochs DISPI
 
@@ -149,7 +145,7 @@ beyond the low 4 GiB."
 
 (defun runlight-on? ()
   "True when the runlight is shown."
-  (/= 0 (word64 (+ (console-block) 2048))))
+  (/= 0 (%word (+ (console-block) 2048))))
 
 (defun runlight-on (&optional (fb (framebuffer)))
   "Shows the runlight in FB's bottom right corner: a 12x20 pill whose letter says what the machine
@@ -175,7 +171,7 @@ lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Retu
 (defun runlight-counts ()
   "How many times the runlight has painted each state since it was turned on: a plist."
   (let ((base (+ (console-block) 2088)))
-    (mapcan (lambda (state i) (list state (word64 (+ base (* 8 i)))))
+    (mapcan (lambda (state i) (list state (%word (+ base (* 8 i)))))
             '(:user :system :io :gc :idle) '(0 1 2 3 4))))
 
 ;;; Canvases

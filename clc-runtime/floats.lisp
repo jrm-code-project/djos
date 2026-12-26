@@ -420,12 +420,6 @@
   "Convert X to double precision for the transcendental kernels."
   (to-double x))
 
-(defun float-series (x terms)
-  "Evaluate a polynomial at X by Horner's rule with double coefficients in ascending degree order."
-  ;; sum of TERMS[i] * x^i by Horner's rule, TERMS a list of double coefficients
-  (let ((acc 0d0))
-    (dolist (c (reverse terms) acc) (setq acc (%d+ (%d* acc x) c)))))
-
 (defconstant +ln2-fixed+ 235865763225513294137944142764154484399
   "Natural logarithm of two scaled by 2^128 for fixed-point exponential range reduction.") ; ln 2 * 2^128
 

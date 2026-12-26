@@ -169,7 +169,7 @@ executable image SAVE-LISP-AND-DIE writes (with TOPLEVEL), the kernel's PE file 
 section of its own, as \\EFI\\BOOT\\BOOTX64.EFI, the disk's only file.  Booted, that kernel finds
 the image in itself.  Needs a kernel that read its own file at boot (a listener kernel)."
   (let ((info (boot-info-address)))
-    (when (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))
+    (when (or (< (%word (+ info 8)) 3) (zerop (%word (+ info 88))))
       (error "This kernel did not read its own EFI file at boot (a listener kernel does): the disk would have no kernel.")))
   (let* ((p (format-boot-disk device :label label))
          (point (mount (partition/device p) :partition p :at "/image-disk/"))

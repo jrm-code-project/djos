@@ -43,7 +43,7 @@
 
 (defun ntfs-utf16-octets (string)
   "Encode STRING as UTF-16LE octets without appending a terminator."
-  (let* ((units (ntfs-units string)) (v (ntfs-octets (* 2 (length units)))))
+  (let* ((units (ntfs-units string)) (v (zero-octets (* 2 (length units)))))
     (let ((i 0))
       (dolist (u units) (put-u16 v i u) (setq i (+ i 2))))
     v))
@@ -142,25 +142,25 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
   (and (= (ntfs-blob-type b) type) (string= (ntfs-blob-name b) name)))
 (defun ntfs-blob-attr (b)
   "The reader's attribute for blob B."
-  (ntfs-merge (ntfs-record-attributes (let ((v (ntfs-octets (+ (length b) 8))))
+  (ntfs-merge (ntfs-record-attributes (let ((v (zero-octets (+ (length b) 8))))
                                      (replace v b)
                                      (put-u32 v (length b) #xFFFFFFFF)
                                      ;; a record whose first attribute is at 0: put B at the header's offset
-                                     (let ((r (ntfs-octets (+ (length v) #x38))))
+                                     (let ((r (zero-octets (+ (length v) #x38))))
                                        (put-u16 r #x14 #x38)
                                        (replace r v :start1 #x38)
                                        r)))))
 
 (defun ntfs-name-blob-part (name)
   "Return the UTF-16LE name field for an attribute, empty for an unnamed stream."
-  (if (string= name "") (ntfs-octets 0) (ntfs-utf16-octets name)))
+  (if (string= name "") (zero-octets 0) (ntfs-utf16-octets name)))
 
 (defun ntfs-resident-blob (type name value &key (flags 0) indexed)
   "Build an eight-byte-aligned resident attribute with the given TYPE, NAME, VALUE, FLAGS and
 indexed flag."
   (let* ((nm (ntfs-name-blob-part name))
          (value-offset (ntfs-align8 (+ #x18 (length nm))))
-         (b (ntfs-octets (ntfs-align8 (+ value-offset (length value))))))
+         (b (zero-octets (ntfs-align8 (+ value-offset (length value))))))
     (put-u32 b 0 type) (put-u32 b 4 (length b))
     (setf (aref b 9) (floor (length nm) 2)) (put-u16 b 10 #x18) (put-u16 b 12 flags)
     (put-u32 b 16 (length value)) (put-u16 b 20 value-offset) (setf (aref b 22) (if indexed 1 0))
@@ -193,7 +193,7 @@ indexed flag."
          (encoded (ntfs-encode-runs runs))
          (runs-offset (ntfs-align8 (+ #x40 (length nm))))
          (clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 runs))
-         (b (ntfs-octets (ntfs-align8 (+ runs-offset (length encoded))))))
+         (b (zero-octets (ntfs-align8 (+ runs-offset (length encoded))))))
     (put-u32 b 0 type) (put-u32 b 4 (length b)) (setf (aref b 8) 1)
     (setf (aref b 9) (floor (length nm) 2)) (put-u16 b 10 #x40) (put-u16 b 12 flags)
     (put-u64 b #x10 0) (put-u64 b #x18 (- clusters 1)) (put-u16 b #x20 runs-offset)
@@ -222,7 +222,7 @@ indexed flag."
   "Record V with its attributes replaced by BLOBS (sorted by type and name, kept in order otherwise; a blob
 whose id is #xFFFF gets the next free one): fresh octets, or NIL when they do not fit."
   (let* ((size (ntfs-volume/record-bytes fs)) (start (u16 v #x14))
-         (out (ntfs-octets size))
+         (out (zero-octets size))
          (next-id (u16 v #x28))
          (blobs (stable-sort (copy-list blobs) (lambda (a b) (ntfs-blob-before? fs a b))))
          (end (+ start (fold-left (lambda (sum b) (+ sum (length b))) 0 blobs))))
@@ -320,7 +320,7 @@ for writeback."
     (dolist (r runs)
       (let* ((start (* (first r) cb)) (end (min (length octets) (+ start (* (second r) cb)))))
         (when (< start end)
-          (let ((chunk (ntfs-octets (* cb (ceiling (- end start) cb)))))
+          (let ((chunk (zero-octets (* cb (ceiling (- end start) cb)))))
             (replace chunk octets :start2 start :end2 end)
             (ntfs-attr-write fs a start chunk)))))))
 
@@ -352,7 +352,7 @@ out-of-range records."
 
 (defun ntfs-empty-record (fs n sequence)
   "A record N not in use, of SEQUENCE."
-  (let ((v (ntfs-octets (ntfs-volume/record-bytes fs))))
+  (let ((v (zero-octets (ntfs-volume/record-bytes fs))))
     (replace v (map 'vector #'char-code "FILE"))
     (put-u16 v 4 #x30) (put-u16 v 6 (+ 1 (floor (length v) 512)))
     (put-u16 v #x10 sequence) (put-u16 v #x14 #x38)
@@ -379,7 +379,7 @@ out-of-range records."
       (when (> (ceiling (+ records added) 8) (length (ntfs-mft-bitmap fs)))
         (signal-ntfs-error "the $MFT's $BITMAP has no room for more records"))
       ;; the new records, formatted, before the $MFT says it has them
-      (let ((octets (ntfs-octets (* count cb))))
+      (let ((octets (zero-octets (* count cb))))
         (dotimes (k added)
           (replace octets (ntfs-unfix (ntfs-empty-record fs (+ records k) 1) size) :start1 (* k size)))
         (ntfs-write-clusters fs (ntfs-vcn-runs new 0) octets))
@@ -432,7 +432,7 @@ out-of-range records."
             (replace new bits :start1 (u16 blob 20) :end2 (little-endian-u32 blob 16))
             (ntfs-rewrite-record fs 0 v (substitute new blob blobs :test #'equalp)))
           (let ((a (ntfs-blob-attr blob)))
-            (ntfs-attr-write fs a 0 (let ((out (ntfs-octets (* 512 (ceiling (length bits) 512)))))
+            (ntfs-attr-write fs a 0 (let ((out (zero-octets (* 512 (ceiling (length bits) 512)))))
                                        (replace out bits)
                                        out)))))
     (setf (ntfs-volume/mft-bitmap-dirty fs) nil))
@@ -515,7 +515,7 @@ caches are dropped (what reached the disk stays: the volume is marked dirty)."
 (defun ntfs-si-value (time attributes security-id)
   "Build a $STANDARD_INFORMATION value with all four timestamps set to TIME and the given
 attributes and security ID."
-  (let ((v (ntfs-octets 72)))
+  (let ((v (zero-octets 72)))
     (dolist (o '(0 8 16 24)) (put-u64 v o time))
     (put-u32 v 32 attributes)
     (put-u32 v 52 security-id)
@@ -524,7 +524,7 @@ attributes and security ID."
 (defun ntfs-fn-value (parent-reference name namespace time allocated size attributes)
   "Build a $FILE_NAME value with parent reference, metadata and namespace, rejecting names longer
 than 255 UTF-16 units."
-  (let* ((nm (ntfs-utf16-octets name)) (v (ntfs-octets (+ #x42 (length nm)))))
+  (let* ((nm (ntfs-utf16-octets name)) (v (zero-octets (+ #x42 (length nm)))))
     (when (> (length nm) 510) (signal-ntfs-error "the name ~A is too long" name))
     (put-u64 v 0 parent-reference)
     (dolist (o '(8 16 24 32)) (put-u64 v o time))
@@ -627,7 +627,7 @@ read: Windows keeps them up to date), the directory's own times left: T."
   "The entries of a node: ITEMS ((reference key child) lists, CHILD a node number or NIL), then the
 last entry, pointing to END-CHILD."
   (let* ((size (+ (ntfs-entries-bytes items) (if end-child 24 16)))
-         (out (ntfs-octets size)) (i 0))
+         (out (zero-octets size)) (i 0))
     (dolist (item items)
       (destructuring-bind (reference key child) item
         (let ((length (ntfs-entry-bytes key child)))
@@ -664,7 +664,7 @@ end-child), and the lifted entries, each pointing to the node before it."
 
 (defun ntfs-indx-block (fs node vcn vcn-of)
   "The INDX record of NODE, (items end-child), at VCN, fixups to be applied."
-  (let* ((size (ntfs-volume/index-bytes fs)) (v (ntfs-octets size))
+  (let* ((size (ntfs-volume/index-bytes fs)) (v (zero-octets size))
          (count (+ 1 (floor size 512)))
          (header #x18) (entries-at (ntfs-align8 (+ #x28 (* 2 count))))
          (entries (ntfs-node-octets (first node) (second node) vcn-of)))
@@ -682,7 +682,7 @@ end-child), and the lifted entries, each pointing to the node before it."
   "Encode an $INDEX_ROOT value using ROOT-HEAD's first 16 bytes and the node entries with child
 pointers mapped by VCN-OF."
   (let* ((entries (ntfs-node-octets items end-child vcn-of))
-         (v (ntfs-octets (+ 32 (length entries)))))
+         (v (zero-octets (+ 32 (length entries)))))
     (replace v root-head :end2 16)
     (put-u32 v 16 16) (put-u32 v 20 (+ 16 (length entries))) (put-u32 v 24 (+ 16 (length entries)))
     (put-u32 v 28 (if end-child 1 0))
@@ -745,7 +745,7 @@ the directory's times to TIME."
                (blocks (floor (* clusters cb) size))
                (vcn-of (lambda (k) (floor (* k size) unit)))
                (a (make-ntfs-attr :runs (coerce runs 'vector)))
-               (bits (ntfs-octets (ntfs-align8 (ceiling blocks 8)))))
+               (bits (zero-octets (ntfs-align8 (ceiling blocks 8)))))
           (let ((k 0))
             (dolist (node nodes)
               (ntfs-attr-write fs a (* k size) (ntfs-unfix (ntfs-indx-block fs node (funcall vcn-of k) vcn-of) size))
@@ -875,7 +875,7 @@ or sparse."
            (return-from make t)))
        (multiple-value-bind (n sequence) (ntfs-allocate-record fs)
          (let* ((time (ntfs-now)) (size (ntfs-volume/index-bytes fs)) (cb (ntfs-volume/cluster-bytes fs))
-                (head (ntfs-octets 16))
+                (head (zero-octets 16))
                 (v (ntfs-empty-record fs n sequence))
                 (fn (ntfs-resident-blob #x30 "" (ntfs-fn-value (ntfs-reference-of fs parent) name
                                                                  +ntfs-posix-namespace+ time 0 0 #x10000000)

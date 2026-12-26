@@ -250,7 +250,7 @@ target saves itself with this and the host builds image disks with it."
          (section (+ optional (u16 kernel (+ header 20)) (* 40 section-count))) ; the new section's header
          (rva (round-up (pe/size pe) (pe/section-alignment pe)))
          (raw-size (round-up image-length (pe/file-alignment pe)))
-         (magic (search (map '(vector (unsigned-byte 8)) #'char-code #.djos-constants:+pe-core-magic+) kernel))
+         (magic (search (ascii-octets #.djos-constants:+pe-core-magic+) kernel))
          (descriptor (and magic (+ magic 16))) (descriptor-rva (and descriptor (pe-file-offset-rva pe descriptor)))
          (out (copy-seq kernel)))
     (unless descriptor (error "This kernel has no image section descriptor (only listener kernels do)."))

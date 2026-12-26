@@ -66,24 +66,12 @@ one), then at each WriteMultiple the dictionary when it names a property first, 
 set lacks them (the user-defined properties start with none), then new properties.  A value is (vartype . data):
 octets for a fixed size, a string of UTF-16 units for a string, octets for a BLOB, (format . octets) for a CF, a list
 of the elements' data for a VT_VECTOR (each a value for VT_VARIANT)."
-  (fmtid nil :read-only t) (clsid (w-byte-array 16)) (codepage +w-property-unicode+) (locale #x409)
+  (fmtid nil :read-only t) (clsid (zero-octets 16)) (codepage +w-property-unicode+) (locale #x409)
   (case-sensitive? nil) (properties '()) (names '()) (order '()) (capacity 0))
-
-(defun w-property-set-copy (set)
-  "A copy of SET whose lists may change apart from SET's (values are never changed in place)."
-  (let ((copy (make-w-property-set (w-property-set/fmtid set))))
-    (setf (w-property-set/clsid copy) (copy-seq (w-property-set/clsid set))
-          (w-property-set/codepage copy) (w-property-set/codepage set)
-          (w-property-set/locale copy) (w-property-set/locale set)
-          (w-property-set/case-sensitive? copy) (w-property-set/case-sensitive? set)
-          (w-property-set/properties copy) (copy-alist (w-property-set/properties set))
-          (w-property-set/names copy) (copy-alist (w-property-set/names set))
-          (w-property-set/order copy) (copy-list (w-property-set/order set)))
-    copy))
 
 (defun w-guid-octets (string)
   "The 16 bytes of the GUID STRING (8-4-4-4-12 hexadecimal digits), as W-GUID reads them."
-  (let ((digits (remove #\- string)) (octets (w-byte-array 16)))
+  (let ((digits (remove #\- string)) (octets (zero-octets 16)))
     (flet ((field (start length) (parse-integer digits :start start :end (+ start length) :radix 16)))
       (put-u32 octets 0 (field 0 8))
       (setf (aref octets 4) (ldb (byte 8 0) (field 8 4)) (aref octets 5) (ldb (byte 8 8) (field 8 4))
@@ -117,7 +105,7 @@ else the FMTID's 128 bits five at a time in a-z0-5, a character starting a byte 
   (let ((known (rassoc name +w-property-set-names+ :test #'string-equal)))
     (if known
         (w-guid-octets (car known))
-        (let ((alphabet "abcdefghijklmnopqrstuvwxyz012345") (octets (w-byte-array 16)))
+        (let ((alphabet "abcdefghijklmnopqrstuvwxyz012345") (octets (zero-octets 16)))
           (when (<= (length name) 26)
             (let next ((k 0) (bit 0))
               (if (= k (length name))
@@ -232,7 +220,7 @@ and each padded, another's in its code page counted in bytes and padded once at 
                           (cond ((= id 0) (and (w-property-set/names set) (cons 0 :dictionary)))
                                 ((= id 1) (cons 1 (cons 2 (vector (ldb (byte 8 0) codepage) (ldb (byte 8 8) codepage)))))
                                 ((= id +w-property-locale+)
-                                 (cons id (cons 19 (let ((b (w-byte-array 4))) (put-u32 b 0 (w-property-set/locale set)) b))))
+                                 (cons id (cons 19 (let ((b (zero-octets 4))) (put-u32 b 0 (w-property-set/locale set)) b))))
                                 ((= id +w-property-behavior+) (cons id (cons 19 (vector 1 0 0 0))))
                                 (t (let ((value (cdr (assoc id (w-property-set/properties set))))) (and value (cons id value))))))
                         (w-property-set/order set)))))
@@ -421,7 +409,7 @@ a CF as a CLIPDATA, a VARIANT as a PROPVARIANT."
 (defun w-put-propvariant (address value)
   "Write the value (vartype . data), or NIL for VT_EMPTY, as a PROPVARIANT at ADDRESS, what it points to newly
 allocated, the program's to free (PropVariantClear)."
-  (w-write address (w-byte-array 24))
+  (w-write address (zero-octets 24))
   (when value
     (destructuring-bind (type . data) value
       (w-put-u16 address type)
@@ -450,7 +438,7 @@ allocated, the program's to free (PropVariantClear)."
     (30 (w-octets-units (w-cbytes (w-u64 address))))
     (31 (w-wstring (w-u64 address)))
     (71 (let ((size (w-u32 address)))
-          (cons (w-u32 (+ address 4)) (if (> size 4) (w-read (w-u64 (+ address 8)) (- size 4)) (w-byte-array 0)))))
+          (cons (w-u32 (+ address 4)) (if (> size 4) (w-read (w-u64 (+ address 8)) (- size 4)) (zero-octets 0)))))
     (12 (w-propvariant-value address))
     (14 (let ((data (w-read address 16))) (setf (aref data 0) 0 (aref data 1) 0) data))
     (t (w-read address (cdr (assoc type +w-variant-sizes+))))))
@@ -519,7 +507,7 @@ data is (bounds . elements), bounds (count . lower) as SafeArrayCreate takes the
                            (w-interface-release (w-u64 (+ versioned 16)))
                            (w-free versioned))))
           ((member type '(8 30 31)) (w-free-variant-element (+ address 8) type)))
-    (w-write address (w-byte-array 24))
+    (w-write address (zero-octets 24))
     0))
 
 (define-win32 w-prop-variant-clear ("ole32.dll" "PropVariantClear") (variant)
@@ -574,7 +562,7 @@ CONTENTS stream (NIL if it has none)."
 (defun w-store-put-property-set (store set &optional (extent 0))
   "Write SET into the stream STORE, beside the other sets it holds, zeros after them to EXTENT bytes (W-STORE-WITH-SET)."
   (let ((octets (w-store-with-set store set)))
-    (w-store-replace store (if (< (length octets) extent) (replace (w-byte-array extent) octets) octets))))
+    (w-store-replace store (if (< (length octets) extent) (replace (zero-octets extent) octets) octets))))
 
 (defun w-store-with-set (store set)
   "The bytes of the stream STORE with SET in it, beside the other sets it holds: the user-defined properties after
@@ -764,7 +752,7 @@ keeps, (type . element name), and the CopyTo's HRESULT (0 when there was none)."
         (values kept (w-property-store-foreign storage name value))
         (let* ((octets (and (w-indirect-stream? (car value)) (w-stream-rest-octets pointer)))
                (contents (cond (octets (make-w-stream-store octets (length octets) 0 nil))
-                               ((w-indirect-stream? (car value)) (make-w-stream-store (w-byte-array 0) 0 0 nil))
+                               ((w-indirect-stream? (car value)) (make-w-stream-store (zero-octets 0) 0 0 nil))
                                (t (w-storage-snapshot pointer))))
                (old (w-storage-element node name))
                (result 0))
@@ -796,9 +784,9 @@ keeps, (type . element name), and the CopyTo's HRESULT (0 when there was none)."
 
 (defun w-property-value (set id)
   "The value of property ID in SET: the code page and locale too, NIL when it has none."
-  (cond ((= id 1) (cons 2 (let ((b (w-byte-array 2)) (cp (w-property-set/codepage set)))
+  (cond ((= id 1) (cons 2 (let ((b (zero-octets 2)) (cp (w-property-set/codepage set)))
                             (setf (aref b 0) (ldb (byte 8 0) cp) (aref b 1) (ldb (byte 8 8) cp)) b)))
-        ((= id +w-property-locale+) (cons 19 (let ((b (w-byte-array 4))) (put-u32 b 0 (w-property-set/locale set)) b)))
+        ((= id +w-property-locale+) (cons 19 (let ((b (zero-octets 4))) (put-u32 b 0 (w-property-set/locale set)) b)))
         (t (cdr (assoc id (w-property-set/properties set))))))
 
 (define-win32 w-property-read-multiple ("ole32.dll" :callback "DjosPropertyReadMultiple") (this (count :uint) specs variants)
@@ -824,7 +812,7 @@ on its element (a callback: in the program's own storage, through its methods)."
                                   (nth-value 1 (w-foreign-element foreign (if (w-indirect-stream? (car value)) :open-stream :open-storage)
                                                                   (w-indirect-name value) mode)))
                                  (t 0))))
-              (w-write at (w-byte-array 24))
+              (w-write at (zero-octets 24))
               (unless (zerop opened)
                 (w-put-u16 at (car value))
                 (if (= (car value) 73)
@@ -1004,7 +992,7 @@ set opened to read."
 (defun w-put-statpropsetstg (address set non-simple? &optional enumerated?)
   "Write a STATPROPSETSTG of SET at ADDRESS: FMTID, class, flags, no times, the system that wrote it; ENUMERATED?,
 as IEnumSTATPROPSETSTG gives it: no class, NONSIMPLE the only flag."
-  (w-write address (w-byte-array 64))
+  (w-write address (zero-octets 64))
   (w-write address (w-property-set/fmtid set))
   (unless enumerated? (w-write (+ address 16) (w-property-set/clsid set)))
   (w-put-u32 (+ address 32) (if enumerated? (if non-simple? 1 0) (w-property-set-flags set non-simple?)))
@@ -1030,7 +1018,7 @@ how many at FETCHED; S_OK when all, else S_FALSE."
     (do () ((or (>= n count) (null (cdr state))))
       (destructuring-bind (name id type) (pop (cdr state))
         (let ((at (+ array (* 16 n))))
-          (w-write at (w-byte-array 16))
+          (w-write at (zero-octets 16))
           (w-put-u64 at (if name (w-new-text name t) 0))
           (w-put-u32 (+ at 8) id)
           (w-put-u16 (+ at 12) type)))
@@ -1082,7 +1070,7 @@ user-defined properties, which list them at their first WriteMultiple."
 CONTENTS stream): its stream's W-STREAM-STORE."
   (let ((element (w-storage-element node name)))
     (or (and element (w-property-element-store (cdr element)))
-        (let* ((store (make-w-stream-store (w-byte-array 0) 0 0 nil))
+        (let* ((store (make-w-stream-store (zero-octets 0) 0 0 nil))
                (contents (if non-simple?
                              (let ((inner (w-storage-node-new)))
                                (setf (w-storage-node/elements inner) (list (cons "CONTENTS" store)))
@@ -1202,7 +1190,7 @@ storage (their references the caller's); NIL for anything else, or for a program
                                                                  (if create? #x1012 #x12))
                                             (if (logbitp 31 result)
                                                 (progn (w-com-call foreign 2) nil)
-                                                (let ((octets (if create? (w-byte-array 0) (w-stream-octets contents))))
+                                                (let ((octets (if create? (zero-octets 0) (w-stream-octets contents))))
                                                   (values (make-w-stream-store octets (length octets) 0 nil) nil t #x12 nil
                                                           contents foreign))))))
                                  (w-free iid)))

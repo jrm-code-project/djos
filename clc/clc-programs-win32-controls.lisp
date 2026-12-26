@@ -20,8 +20,7 @@ dialogs, controls, frames."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/dialog.lisp")
                      (error (e) (format t "~&DIALOG-ERROR ~A~%" e))))
-                 :extra-files (cons (cons "/dialog.lisp" (uiop:read-file-string
-                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-dialog-test.lisp")))
+                 :extra-files (cons (win32-script "/dialog.lisp" "win32-dialog-test")
                                     (win32-fixture-files '("dialog")))
                  :memory 1024 :timeout 300)))
     (dolist (line '("DIALOG START" "INIT 102 1"
@@ -45,7 +44,7 @@ dialogs, controls, frames."
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
-    (dolist (bad '("DIALOG-ERROR" "DIALOG-TIMEOUT" "DJOS lacks"))
+    (dolist (bad '("DIALOG-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-controls
@@ -59,8 +58,7 @@ list; the children are gone with their parent.  Then nothing is left: windows, h
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/controls.lisp")
                      (error (e) (format t "~&CONTROLS-ERROR ~A~%" e))))
-                 :extra-files (cons (cons "/controls.lisp" (uiop:read-file-string
-                                                            (asdf:system-relative-pathname "djos-clc" "programs/win32-controls-test.lisp")))
+                 :extra-files (cons (win32-script "/controls.lisp" "win32-controls-test")
                                     (win32-fixture-files '("controls")))
                  :memory 1024 :timeout 300)))
     (dolist (line '("CREATED 10 12 1 1 1"
@@ -72,7 +70,7 @@ list; the children are gone with their parent.  Then nothing is left: windows, h
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
-    (dolist (bad '("CONTROLS-ERROR" "CONTROLS-TIMEOUT" "DJOS lacks"))
+    (dolist (bad '("CONTROLS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-child-windows
@@ -87,8 +85,7 @@ it.  Then nothing is left: windows, hosts, controls, frames."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/children.lisp")
                      (error (e) (format t "~&CHILDREN-ERROR ~A~%" e))))
-                 :extra-files (cons (cons "/children.lisp" (uiop:read-file-string
-                                                            (asdf:system-relative-pathname "djos-clc" "programs/win32-children-test.lisp")))
+                 :extra-files (cons (win32-script "/children.lisp" "win32-children-test")
                                     (win32-fixture-files '("children")))
                  :memory 1024 :timeout 300)))
     (dolist (line '("CREATED 23 1 1 1 1 20 20 4" "PAINTED 0" "PAINTED 21" "PAINTED 23" "PAINTED 22"
@@ -102,7 +99,7 @@ it.  Then nothing is left: windows, hosts, controls, frames."
     (is (< (search "DESTROY 0 1" output) (search "DESTROY 21 1" output)) "Destroy order: ~A" output)
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
-    (dolist (bad '("CHILDREN-ERROR" "CHILDREN-TIMEOUT" "DJOS lacks"))
+    (dolist (bad '("CHILDREN-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-family
@@ -119,8 +116,7 @@ colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/family.lisp")
                      (error (e) (format t "~&FAMILY-ERROR ~A~%" e))))
-                 :extra-files (cons (cons "/family.lisp" (uiop:read-file-string
-                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-family-test.lisp")))
+                 :extra-files (cons (win32-script "/family.lisp" "win32-family-test")
                                     (win32-fixture-files '("family")))
                  :memory 1024 :timeout 300)))
     (dolist (line '("CREATED 41 42 00ffffff" "PAINTED 0" "PAINTED 41" "PAINTED 42"
@@ -132,7 +128,7 @@ colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
-    (dolist (bad '("FAMILY-ERROR" "FAMILY-TIMEOUT" "DJOS lacks"))
+    (dolist (bad '("FAMILY-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-common-controls
@@ -150,8 +146,7 @@ and a header click, full-row selected.  Then nothing is left."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/common.lisp")
                      (error (e) (format t "~&COMMON-ERROR ~A~%" e))))
-                 :extra-files (cons (cons "/common.lisp" (uiop:read-file-string
-                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-common-test.lisp")))
+                 :extra-files (cons (win32-script "/common.lisp" "win32-common-test")
                                     (win32-fixture-files '("common")))
                  :memory 1024 :timeout 300)))
     (dolist (line '("CREATED 2 3 5 2" "RGN 3 1 2 5 5 10 10 3 0" "PIXELS 0000ff 00ff00 ff0000 00ffff ffffff" "TM 1"
@@ -167,7 +162,7 @@ and a header click, full-row selected.  Then nothing is left."
                     "CANCEL" "GONE 0 0" "COMMON-EXIT 0" "COMMON-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
     (is (= 2 (count-matches "LV SEL 1 101" output)) "~A" output)
-    (dolist (bad '("COMMON-ERROR" "COMMON-TIMEOUT" "DJOS lacks"))
+    (dolist (bad '("COMMON-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-explorer
@@ -182,8 +177,7 @@ The start-up lines up to SHOWN are those Windows 11 printed."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/explorer.lisp")
                      (error (e) (format t "~&EXPLORER-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/explorer.lisp" (uiop:read-file-string
-                                                                    (asdf:system-relative-pathname "djos-clc" "programs/win32-explorer-test.lisp"))))
+                 :extra-files (append (list (win32-script "/explorer.lisp" "win32-explorer-test"))
                                       (win32-fixture-files '("explorer"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
@@ -194,7 +188,7 @@ The start-up lines up to SHOWN are those Windows 11 printed."
                     "TV BEGINDRAG Fruit bin" "EXPLORER-TIP \"Read the manual first\"" "TIP LINK" "EXPLORER-TIP-GONE T"
                     "SYSLINK 1 - two" "EXPLORER-EXIT" "EXPLORER-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("EXPLORER-ERROR" "EXPLORER-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("EXPLORER-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-shell
@@ -213,8 +207,7 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/shell.lisp")
                      (error (e) (format t "~&SHELL-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/shell.lisp" (uiop:read-file-string
-                                                                 (asdf:system-relative-pathname "djos-clc" "programs/win32-shell-test.lisp")))
+                 :extra-files (append (list (win32-script "/shell.lisp" "win32-shell-test")
                                             (cons "/w/shell.ani" (read-octets-file (djos-build-file "clc-tests/win32/shell.ani"))))
                                       (win32-fixture-files '("shell"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
@@ -236,7 +229,7 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
                     "SHELL-NOTHING T" "DODRAGDROP 40100 0 1 1"
                     "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("SHELL-ERROR" "SHELL-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("SHELL-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-views
@@ -251,8 +244,7 @@ to SHOWN are those Windows 11 printed.  Text is Inconsolata, standing in for the
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/views.lisp")
                      (error (e) (format t "~&VIEWS-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/views.lisp" (uiop:read-file-string
-                                                                 (asdf:system-relative-pathname "djos-clc" "programs/win32-views-test.lisp"))))
+                 :extra-files (append (list (win32-script "/views.lisp" "win32-views-test"))
                                       (win32-fixture-files '("views"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
@@ -266,5 +258,5 @@ to SHOWN are those Windows 11 printed.  Text is Inconsolata, standing in for the
                     "TV END Dog" "VIEWS-TREE ((0 \"Animals\" T NIL NIL) (1 \"Dog\" NIL T T) (1 \"Called\" NIL NIL NIL) (0 \"Plants\" NIL NIL NIL))"
                     "VIEWS-TIP T \"View\" T" "VIEWS-EXIT" "VIEWS-END 0 0 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("VIEWS-ERROR" "VIEWS-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("VIEWS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

@@ -127,8 +127,6 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 (defun vector16 (octets) "OCTETS after their two-octet length." (concat-octets (be16-octets (length octets)) octets))
 (defun vector24 (octets) "OCTETS after their three-octet length." (concat-octets (be24-octets (length octets)) octets))
 (defun handshake-message (type body) "A handshake message of TYPE." (concat-octets (u8-vector type) (vector24 body)))
-(defun ascii-octets (string) "STRING's characters as octets." (map '(vector (unsigned-byte 8)) #'char-code string))
-
 ;;; ---- records out
 
 (defun tls-record (type body)
@@ -487,7 +485,8 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
     (when (null certificates) (tls-fail :certificate-required 116))
     (setf (tls/certificates tls) certificates)
     (multiple-value-bind (verdict chain)
-        (certificate-chain certificates (tls/roots tls) :host (and (tls/check-host? tls) (tls-host-identity (tls/host tls))))
+        (certificate-chain certificates (tls/roots tls) :host (and (tls/check-host? tls) (tls-host-identity (tls/host tls)))
+                                                        :purpose "1.3.6.1.5.5.7.3.1") ; server authentication
       (cond ((eq verdict :ok) (setf (tls/chain tls) chain))
             ((tls/verify? tls) (tls-fail verdict (case verdict (:expired 45) (:bad-signature 51) (t 42))))
             (t (setf (tls/certificate-problem tls) verdict))))

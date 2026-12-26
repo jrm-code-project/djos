@@ -13,10 +13,6 @@
 (defparameter *program* (djos-system::run-program "/shell.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&SHELL-TIMEOUT~%")))
-
 (defun move (point &optional (down nil))
   "The mouse to POINT, the left button DOWN (:DOWN, :UP) or as it is; the pointer drawn there."
   (destructuring-bind (x y) point

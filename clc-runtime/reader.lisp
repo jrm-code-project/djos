@@ -847,9 +847,5 @@ T, NIL and NIL if a macro returned no values, or the EOF marker."
                 (read s eof-error-p eof-value))
             (string-input-buffer/index s))))
 
-(defun readtable-case* (rt)
-  "Return the case mode of RT through READTABLE-CASE."
-  (readtable-case rt))
-
 (defvar *readtable* (copy-readtable nil)
   "Active character syntax and macro definitions used by the reader.")

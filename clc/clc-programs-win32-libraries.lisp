@@ -17,8 +17,7 @@ an access violation, recycling the library, and closing it, which gives back eve
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/library.lisp")
                      (error (e) (format t "~&DLL-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/library.lisp" (uiop:read-file-string
-                                                                    (asdf:system-relative-pathname "djos-clc" "programs/win32-library-test.lisp"))))
+                 :extra-files (append (list (win32-script "/library.lisp" "win32-library-test"))
                                       (list (cons "/w/library.dll"
                                                   (read-octets-file (djos-build-file "clc-tests/win32/library.dll")))))
                  :memory 1024 :qemu-arguments '("-smp" "2") :timeout 300)))
@@ -157,8 +156,7 @@ second time with 1411.  Closing the library gives back every frame."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/guilib.lisp")
                      (error (e) (format t "~&GUI-ERROR ~A~%" e))))
-                 :extra-files (list (cons "/guilib.lisp" (uiop:read-file-string
-                                                          (asdf:system-relative-pathname "djos-clc" "programs/win32-gui-library-test.lisp")))
+                 :extra-files (list (win32-script "/guilib.lisp" "win32-gui-library-test")
                                     (cons "/w/guilib.dll" (read-octets-file (djos-build-file "clc-tests/win32/guilib.dll"))))
                  :memory 1024 :timeout 300)))
     (dolist (line (append *win32-gui-library-lines*

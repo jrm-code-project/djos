@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The kernel's long generators and the system-call dispatch are split (TECHNICAL-DEBT.md 27, 2026-12-26).
+  - Six kernel variants, the genesis unit and the runtime units are byte-identical before and after, but for `syscalls`, which
+    changed on purpose, and `sequences`, which lost a dead function.
+  - `syscalls.lisp` has 82 `define-system-call` definitions entered in a table; its object grew from 356,833 to 611,374 bytes.
+    `system-call-cost`: 10,145 cycles a call with `-cpu max` and 9,735 with the default model, against 11,133 to 13,746 in
+    earlier records.
+  - Passed: `elf-program`, `busybox-on-volumes`, `threads-and-signals`, `go-program`, `glibc-programs`, `process-lifetime`,
+    `cffi-cages`, `glibc-library-cage`, `large-files`, `mapped-files`, `job-control`, `interactive-shell`, `shell-scripts`,
+    the ring-3 and the kernel tests. The full suite with `--selfhost` and `--ansi` under WHPX (5,410 checks) had
+    four failing tests: `image-state-is-declared`, for want of an entry for `*system-calls*`, and `disk-fixed-point`,
+    `genesis-disk-fixed-point` and `quicklisp-genesis-disk`, whose guests had too little memory. All four passed after that.
+    Not run: CLC-WINDOWS and Hyper-V.
 - Four ways a thread waited for ever (D209, 2026-12-25), found by reading; no hang had been reproduced before.
   - CLC-QEMU `hangs` (17/17) brings each interleaving about on purpose. The runtime before the change, with the same test:
     a finished task's kill, signal and wake reached the thread that had got its block (1 1 2, now 0 0 0); a waiter whose

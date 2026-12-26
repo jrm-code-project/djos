@@ -3,10 +3,6 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defun check-sequence (s)
-  "Return S if it is a list or vector, otherwise signal a sequence type error."
-  (if (or (listp s) (vectorp s)) s (error 'type-error :datum s :expected-type 'sequence)))
-
 (defun length (s)
   "Count the elements of S, using the active length for vectors with fill pointers."
   (cond ((listp s) (let ((n 0))

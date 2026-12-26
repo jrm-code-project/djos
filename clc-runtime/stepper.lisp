@@ -125,7 +125,7 @@ lock, so that no collection moves anything meanwhile; allocates nothing."
           ((let* ((object (- (%mem-ref-word address) tag))
                   (unit (find-if (lambda (u) (<= (first u) object (+ (first u) (second u) -16))) (image-units))))
              (and unit (= tag #.djos-constants:+other-lowtag+) (zerop (mod object 16))
-                  (= (%stack-word object) #.(djos-constants:widetag :simple-base-string))
+                  (= (%word object) #.(djos-constants:widetag :simple-base-string))
                   (<= (+ object 16 (ash (%mem-ref32 (+ object 8)) -1)) (+ (first unit) (second unit)))))
            (values (%stack-object address) t))
           (t (%with-kernel-lock
@@ -138,7 +138,7 @@ lock, so that no collection moves anything meanwhile; allocates nothing."
 
 (defun register-text (stepper address)
   "What the register saved at ADDRESS holds, for the reader: an object, or what an address points into."
-  (let* ((word (%stack-word address))
+  (let* ((word (%word address))
          (text (cond ((< (%frame-pointer) word (control-stack-high)) "stack")
                      ((find-if (lambda (u) (< -1 (- word (first u)) (second u))) (image-units))
                       (multiple-value-bind (object object?) (%saved-object address)
@@ -251,7 +251,7 @@ compiled, with the same arguments.  Return the entry to go on at."
 
 (defun step-event (stepper frame)
   "Decide what the instruction boundary at FRAME means to STEPPER.  Values as for %STEP-STOPPED."
-  (let* ((rip (%stack-word (+ frame 8))) (rsp (+ frame 16)) (rbp (%stack-word frame))
+  (let* ((rip (%word (+ frame 8))) (rsp (+ frame 16)) (rbp (%word frame))
          (called? (= 1 (step-field :step-called))))
     (let next ()                         ; forget the generic functions that have returned
       (when (and (stepper/dispatches stepper) (> rsp (car (first (stepper/dispatches stepper)))))
@@ -395,11 +395,11 @@ as a line of text.  Else NIL."
     (destructuring-bind ((left . left-offset) (right . right-offset) &rest more) tail
       (declare (ignore more))
       (format t "~&  ~3A ~16,'0X ~44A ~3A ~16,'0X ~A~%"
-              left (%stack-word (+ frame left-offset)) (register-text stepper (+ frame left-offset))
-              right (%stack-word (+ frame right-offset)) (register-text stepper (+ frame right-offset)))))
-  (let ((flags (%stack-word (- frame 8))))
+              left (%word (+ frame left-offset)) (register-text stepper (+ frame left-offset))
+              right (%word (+ frame right-offset)) (register-text stepper (+ frame right-offset)))))
+  (let ((flags (%word (- frame 8))))
     (format t "~&  RIP ~16,'0X RSP ~16,'0X RBP ~16,'0X  flags~:[~; CF~]~:[~; ZF~]~:[~; SF~]~:[~; OF~]~%"
-            (%stack-word (+ frame 8)) (+ frame 16) (%stack-word frame)
+            (%word (+ frame 8)) (+ frame 16) (%word frame)
             (logbitp 0 flags) (logbitp 6 flags) (logbitp 7 flags) (logbitp 11 flags)))
   ;; these four are the same everywhere in a thread's Lisp code
   (format t "~&  R12 ~16,'0X cards  R13 ~16,'0X thread  R14 ~16,'0X  R15 ~16,'0X~%"
@@ -409,7 +409,7 @@ as a line of text.  Else NIL."
 (defun stepped-function (frame code rip)
   "The closure in the frame of the function stopped at RIP in CODE, or NIL while its prologue runs."
   (and (>= rip (stepped-code/body code))
-       (multiple-value-bind (object object?) (%saved-object (- (%stack-word frame) 8))
+       (multiple-value-bind (object object?) (%saved-object (- (%word frame) 8))
          (and object? (functionp object) object))))
 
 (defun print-stop (stepper frame code record rip value)
@@ -427,7 +427,7 @@ as a line of text.  Else NIL."
     (mapcar (lambda (entry)
               (destructuring-bind (stub . pc) entry
                 (let ((code (code-extent (1- pc))))
-                  (make-frame (or (cdr (assoc code names)) (code-name (1- pc)) '??) (%stack-word stub) pc))))
+                  (make-frame (or (cdr (assoc code names)) (code-name (1- pc)) '??) (%word stub) pc))))
             (remove-if (lambda (entry) (>= (car entry) (stepper/base stepper))) (backtrace-frames frame)))))
 
 (defun print-step-variables (frame code rip)
@@ -436,7 +436,7 @@ as a line of text.  Else NIL."
       (write-line "     The function has no frame yet.")
       (let ((*debugger-locations* (make-hash-table)))
         ;; FRAME-PC looks one byte before a return address
-        (debugger-print-bindings (make-frame nil (%stack-word frame) (1+ rip))))))
+        (debugger-print-bindings (make-frame nil (%word frame) (1+ rip))))))
 
 (defun step-help ()
   "Print the stepper's commands."
@@ -446,10 +446,10 @@ as a line of text.  Else NIL."
 (defun step-out-word (frame code rip)
   "The address of the stack word with the return address of the function stopped at RIP in CODE, and its
 caller's RBP.  The prologue is PUSH RBP, MOV RBP, RSP, and RET comes after POP RBP."
-  (let ((rsp (+ frame 16)) (rbp (%stack-word frame)))
+  (let ((rsp (+ frame 16)) (rbp (%word frame)))
     (cond ((or (= rip (stepped-code/entry code)) (= (%mem-ref8 rip) #xC3)) (values rsp rbp))
           ((= rip (1+ (stepped-code/entry code))) (values (+ rsp 8) rbp))
-          (t (values (+ rbp 8) (%stack-word rbp))))))
+          (t (values (+ rbp 8) (%word rbp))))))
 
 (defun step-move (stepper frame code rip motion)
   "Start MOTION from the stop at RIP in CODE.  Values as for %STEP-STOPPED."
@@ -563,7 +563,7 @@ function and evaluated arguments."
 being stepped at the moment.  False if the address is nowhere in the stack's frames."
   (let ((return (step-field :step-return)) (trampoline (step-field :step-trampoline)))
     (or (zerop return)
-        (let ((entry (find-if (lambda (entry) (= (%stack-word (+ (car entry) 8)) trampoline))
+        (let ((entry (find-if (lambda (entry) (= (%word (+ (car entry) 8)) trampoline))
                               (backtrace-frames (%frame-pointer)))))
           (when entry
             (%mem-set-word (+ (car entry) 8) return)
@@ -605,9 +605,9 @@ one that ends when the outermost function that records its source returns, or TA
   (or *stepper*
       (let* ((old (thread/stepper (current-thread))) (stepper (make-stepper 0 nil))
              (last (or (find-if (lambda (frame) (frame-sourced? stepper frame)) frames :from-end t) target))
-             (return-address (%stack-word (+ (frame/rbp last) 8))))
+             (return-address (%word (+ (frame/rbp last) 8))))
         (multiple-value-bind (entry end) (code-extent (1- return-address))
-          (setf (stepper/base stepper) (%stack-word (frame/rbp last))
+          (setf (stepper/base stepper) (%word (frame/rbp last))
                 (stepper/driver stepper) (if entry (cons entry (- end entry)) (cons return-address 16))
                 (stepper/names stepper) (and old (stepper/names old))
                 (stepper/prompted? stepper) t
@@ -633,7 +633,7 @@ Return the function's STEPPED-CODE."
 (defun step-on-return (stepper frame)
   "Have STEPPER go on when the call FRAME is in returns.  The kernel replaces that call's return address
 at the next instruction boundary."
-  (let ((callee (find-if (lambda (entry) (and (= (cdr entry) (frame/return-address frame)) (= (%stack-word (car entry)) (frame/rbp frame))))
+  (let ((callee (find-if (lambda (entry) (and (= (cdr entry) (frame/return-address frame)) (= (%word (car entry)) (frame/rbp frame))))
                          (backtrace-frames (%frame-pointer))))
         (code (stepper/code stepper)))
     (when callee
@@ -667,7 +667,7 @@ expression, or by instructions if it records none.  Returns only if that is not 
         (cond ((and *interrupted-frame* (> (frame/rbp frame) *interrupted-frame*))
                ;; interrupted there or in something it called: at the interrupted instruction
                (let ((flags (+ *interrupted-frame* +interrupt-frame-flags+)))
-                 (%mem-set-word flags (logior (%stack-word flags) #x100)))
+                 (%mem-set-word flags (logior (%word flags) #x100)))
                (apply #'invoke-restart restart arguments))
               ((step-on-return stepper frame) (apply #'invoke-restart restart arguments))
               (t (step-end)

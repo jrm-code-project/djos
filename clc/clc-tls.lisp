@@ -37,20 +37,16 @@
   "OCTETS in lower-case hexadecimal."
   (format nil "~(~{~2,'0X~}~)" (coerce octets 'list)))
 
-(defun ascii (string)
-  "STRING's characters as octets."
-  (map '(vector (unsigned-byte 8)) #'char-code string))
-
 (test crypto-vectors
   "The hashes, HMAC and HKDF, AES, GCM, ChaCha20-Poly1305 and X25519 against FIPS 180/197, NIST's GCM test case 4,
 RFC 4231, RFC 5869, RFC 7748 and RFC 8439."
-  (is (string= "a9993e364706816aba3e25717850c26c9cd0d89d" (tls-hex (djos-tls::sha1-octets (ascii "abc")))))
+  (is (string= "a9993e364706816aba3e25717850c26c9cd0d89d" (tls-hex (djos-tls::sha1-octets (text-octets "abc")))))
   (is (string= "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
-               (tls-hex (djos-tls::sha384-octets (ascii "abc")))))
+               (tls-hex (djos-tls::sha384-octets (text-octets "abc")))))
   (is (string= "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c33596fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445"
-               (tls-hex (djos-tls::sha512-octets (ascii "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))))
+               (tls-hex (djos-tls::sha512-octets (text-octets "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))))
   (is (string= "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
-               (tls-hex (djos-tls::hmac :sha256 (ascii "key") (ascii "The quick brown fox jumps over the lazy dog")))))
+               (tls-hex (djos-tls::hmac :sha256 (text-octets "key") (text-octets "The quick brown fox jumps over the lazy dog")))))
   (is (string= "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
                (tls-hex (djos-tls::hkdf-expand :sha256 (djos-tls::hkdf-extract :sha256 (hex-octets "000102030405060708090a0b0c")
                                                                                (hex-octets "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"))
@@ -72,7 +68,7 @@ RFC 4231, RFC 5869, RFC 7748 and RFC 8439."
     (is (null (djos-tls::gcm-open gcm nonce aad sealed)) "a changed ciphertext is refused"))
   (let* ((key (hex-octets "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))
          (nonce (hex-octets "070000004041424344454647")) (aad (hex-octets "50515253c0c1c2c3c4c5c6c7"))
-         (plain (ascii "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."))
+         (plain (text-octets "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."))
          (sealed (djos-tls::chacha20-poly1305-seal key nonce aad plain)))
     (is (string= "1ae10b594f09e26a7e902ecbd0600691" (tls-hex (subseq sealed (- (length sealed) 16)))))
     (is (string= "d31a8d34648e60db7b86afbc53ef7ec2" (tls-hex (subseq sealed 0 16))))
@@ -88,7 +84,7 @@ verify, and changed ones do not."
     (multiple-value-bind (a public-a) (djos-tls::ec-key-pair curve (djos-tls::secure-random-octets 56))
       (multiple-value-bind (b public-b) (djos-tls::ec-key-pair curve (djos-tls::secure-random-octets 56))
         (is (equalp (djos-tls::ecdh curve a public-b) (djos-tls::ecdh curve b public-a)))
-        (let* ((digest (djos-tls::sha256-octets (ascii "message")))
+        (let* ((digest (djos-tls::sha256-octets (text-octets "message")))
                (signature (djos-tls::ecdsa-sign curve a digest (djos-tls::secure-random-octets 56))))
           (is (djos-tls::ecdsa-verify? curve public-a digest (first signature) (second signature)))
           (is (not (djos-tls::ecdsa-verify? curve public-b digest (first signature) (second signature))))))))
@@ -99,7 +95,7 @@ verify, and changed ones do not."
            (do ((n (logior (ash 1 (1- bits)) 1 (random (ash 1 (1- bits)) djos-tls::*test-random*)) (+ n 2)))
                ((every (lambda (base) (= 1 (djos-tls::mod-expt base (1- n) n))) '(2 3 5 7 11 13 17 19 23 29 31 37)) n))))
     (let* ((p (prime 512)) (q (prime 512)) (n (* p q)) (e 65537) (d (djos-tls::mod-inverse e (* (1- p) (1- q))))
-           (digest (djos-tls::sha256-octets (ascii "signed"))))
+           (digest (djos-tls::sha256-octets (text-octets "signed"))))
       (when d
         (let ((pkcs1 (djos-tls::rsa-pkcs1-sign n d p q :sha256 digest))
               (pss (djos-tls::rsa-pss-sign n d p q :sha256 digest (djos-tls::secure-random-octets 32))))
@@ -107,7 +103,68 @@ verify, and changed ones do not."
           (is (djos-tls::rsa-pss-verify? n e :sha256 digest pss))
           (setf (aref pss 10) (logxor (aref pss 10) 1))
           (is (not (djos-tls::rsa-pss-verify? n e :sha256 digest pss)))
-          (is (not (djos-tls::rsa-pkcs1-verify? n e :sha256 (djos-tls::sha256-octets (ascii "other")) pkcs1))))))))
+          (is (not (djos-tls::rsa-pkcs1-verify? n e :sha256 (djos-tls::sha256-octets (text-octets "other")) pkcs1))))))))
+
+(defun openssl-certificate (openssl directory name issuer extensions)
+  "Make in DIRECTORY, with OPENSSL, a key and a certificate for NAME with the lines EXTENSIONS of its configuration,
+signed by ISSUER, a name made so before, or by itself when that is NIL.  Returns the parsed certificate."
+  (flet ((file (name type) (format nil "~A.~A" name type))
+         (openssl-run (&rest arguments)
+           (uiop:run-program (cons openssl arguments) :directory (uiop:native-namestring directory) :output nil :error-output nil)))
+    (with-open-file (out (merge-pathnames (file name "cnf") directory) :direction :output :if-exists :supersede)
+      (format out "~{~A~%~}" extensions))
+    (openssl-run "req" "-newkey" "ec" "-pkeyopt" "ec_paramgen_curve:P-256" "-nodes" "-keyout" (file name "key") "-out" (file name "csr")
+         "-subj" (format nil "/CN=~A" name))
+    (apply #'openssl-run "x509" "-req" "-in" (file name "csr") "-days" "300" "-extfile" (file name "cnf") "-out" (file name "pem")
+           (if issuer
+               (list "-CA" (file issuer "pem") "-CAkey" (file issuer "key") "-CAcreateserial")
+               (list "-signkey" (file name "key"))))
+    (djos-tls::parse-certificate
+     (first (djos-tls::pem-certificates (uiop:read-file-string (merge-pathnames (file name "pem") directory)))))))
+
+(test certificate-constraints
+  "CERTIFICATE-CHAIN heeds what a certificate restricts (TECHNICAL-DEBT.md 14): a CA's path length and key usage, a
+certificate's purpose, and a critical extension it does not know, name constraints among them; OpenSSL's verify
+refuses the same chains."
+  (let ((openssl (host-openssl)))
+    (if (null openssl)
+        (skip "no openssl on the host")
+        (let ((directory (merge-pathnames (format nil "djos-chains-~36R/" (random (expt 36 8) (make-random-state t))) (uiop:temporary-directory)))
+              (made (make-hash-table :test #'equal)) (ca "basicConstraints=critical,CA:TRUE") (host "subjectAltName=DNS:a.test"))
+          (ensure-directories-exist directory)
+          (unwind-protect
+               (progn
+                 (mapc (lambda (entry)
+                         (destructuring-bind (name issuer &rest extensions) entry
+                           (setf (gethash name made) (openssl-certificate openssl directory name issuer extensions))))
+                       `(("root" nil ,ca)
+                         ("good" "root" ,host)
+                         ("last" "root" "basicConstraints=critical,CA:TRUE,pathlen:0" "keyUsage=critical,keyCertSign")
+                         ("by-last" "last" ,host "extendedKeyUsage=serverAuth")
+                         ("too-deep" "last" ,ca)
+                         ("by-too-deep" "too-deep" ,host)
+                         ("no-signer" "root" ,ca "keyUsage=critical,digitalSignature")
+                         ("by-no-signer" "no-signer" ,host)
+                         ("client" "root" ,host "extendedKeyUsage=critical,clientAuth")
+                         ("strange" "root" ,host "1.2.3.4=critical,DER:0500")
+                         ("known" "root" ,host "1.2.3.4=DER:0500")
+                         ("named" "root" ,ca "nameConstraints=critical,permitted;DNS:.other.test")
+                         ("by-named" "named" ,host)))
+                 (flet ((verdict (names &optional (purpose "1.3.6.1.5.5.7.3.1"))
+                          (values (djos-tls::certificate-chain (mapcar (lambda (name) (gethash name made)) names)
+                                                               (list (gethash "root" made)) :host "a.test" :purpose purpose))))
+                   (is (eq :ok (verdict '("good"))))
+                   (is (eq :ok (verdict '("known"))))
+                   (is (eq :ok (verdict '("by-last" "last"))))
+                   (is (eq :invalid-ca (verdict '("by-too-deep" "too-deep" "last"))))
+                   (is (eq :invalid-ca (verdict '("by-no-signer" "no-signer"))))
+                   (is (eq :wrong-usage (verdict '("client"))))
+                   (is (eq :ok (verdict '("client") nil)))
+                   (is (eq :critical-extension (verdict '("strange"))))
+                   (is (eq :critical-extension (verdict '("by-named" "named"))))
+                   ;; a certificate that may not be an issuer at all
+                   (is (not (eq :ok (verdict '("by-last" "good")))))))
+            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
 
 (defun tls-fetch (port host roots &rest options)
   "Connect to 127.0.0.1:PORT with the runtime's TLS client for HOST, trusting ROOTS, send a GET and return the answer,
@@ -131,7 +188,7 @@ and the client; or the TLS-ERROR's reason."
                          (map nil (lambda (c) (write-char (code-char c) answer)) (djos-tls::tls-take-plaintext tls))
                          (when (and (eq state :connected) (not sent))
                            (setq sent t)
-                           (out (djos-tls::tls-encrypt tls (ascii (format nil "GET / HTTP/1.0~C~C~C~C" #\Return #\Newline #\Return #\Newline)))))
+                           (out (djos-tls::tls-encrypt tls (text-octets (format nil "GET / HTTP/1.0~C~C~C~C" #\Return #\Newline #\Return #\Newline)))))
                          (unless (eq state :closed) (next))))))
                  (values (get-output-stream-string answer) tls))
              (djos-tls::tls-error (c) (djos-tls::tls-error-reason c)))

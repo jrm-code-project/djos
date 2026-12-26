@@ -57,18 +57,14 @@ file compiled) makes it again, or the new unit's functions would be named after 
 (defun linked-unit-count ()
   "Read the unit count used to invalidate cached code names, or zero before linking."
   (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
-    (if (and (integerp table) (plusp table)) (%stack-word table) 0)))
-
-(defun %stack-word (address)
-  "Read a raw 64-bit word at ADDRESS from its two little-endian halves."
-  (logior (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
+    (if (and (integerp table) (plusp table)) (%word table) 0)))
 
 (defun %function-entry (function)
   "Read the raw entry address of a closure, retrying if a collection moved it."
   ;; the raw entry of a closure (its element 0, [closure+5]); read again if a collection moved it
   (let next ()
     (let* ((count (gc-count))
-           (entry (%stack-word (+ (%address function) 5))))
+           (entry (%word (+ (%address function) 5))))
       (if (= count (gc-count)) entry (next)))))
 
 (defun last-of-each-address (entries)
@@ -95,9 +91,9 @@ to compare: REMOVE-DUPLICATES on the unsorted list compared every pair, which to
     ;; before its first global function (its toplevel forms), its end code that is no unit's
     (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
       (when (and (integerp table) (plusp table))
-        (dotimes (i (%stack-word table))
-          (let ((code (%stack-word (+ table 32 (* 32 i))))
-                (size (%stack-word (+ table 40 (* 32 i)))))
+        (dotimes (i (%word table))
+          (let ((code (%word (+ table 32 (* 32 i))))
+                (size (%word (+ table 40 (* 32 i)))))
             (push (cons code :toplevel) entries)
             (push (cons (+ code size) nil) entries)))))
     (setq *code-names-units* (linked-unit-count))
@@ -127,14 +123,14 @@ to compare: REMOVE-DUPLICATES on the unsorted list compared every pair, which to
   "The address to show for the code *INTERRUPTED-FRAME* interrupted, as a return address: readers look one
 byte before it.  An assembly routine has no frame and no name, so for one it is the return address into the
 compiled function that called it, the innermost such address on the stack above that function's frame."
-  (let* ((rip (%stack-word (+ *interrupted-frame* +interrupt-frame-rip+)))
+  (let* ((rip (%word (+ *interrupted-frame* +interrupt-frame-rip+)))
          (start (+ *interrupted-frame* +interrupt-frame-end+))
-         (end (min (%stack-word *interrupted-frame*) (+ start 512) (control-stack-high))))
+         (end (min (%word *interrupted-frame*) (+ start 512) (control-stack-high))))
     (if (code-extent rip)
         (1+ rip)
         (let next ((address start))
           (cond ((>= address end) (1+ rip))
-                ((code-extent (1- (%stack-word address))) (%stack-word address))
+                ((code-extent (1- (%word address))) (%word address))
                 (t (next (+ address 8))))))))
 
 (defun backtrace-frames (rbp)
@@ -145,10 +141,10 @@ compiled function that called it, the innermost such address on the stack above 
         (trampoline (%mem-ref-word (+ (%thread-block-address) #.(djos-constants:thread-offset :step-trampoline)))))
     (let next ((rbp rbp) (count 0) (frames '()))
       (if (and (< count 5000) (< 0 rbp high) (zerop (logand rbp 7)))
-          (let* ((caller (%stack-word rbp))
+          (let* ((caller (%word rbp))
                  (return-address (if (eql rbp *interrupted-frame*)
                                      (interrupted-address)
-                                     (%stack-word (+ rbp 8))))
+                                     (%word (+ rbp 8))))
                  (frames (cons (cons rbp (if (and (= return-address trampoline) (plusp stepped)) stepped return-address))
                                frames)))
             (if (< rbp caller high) (next caller (+ count 1) frames) (nreverse frames)))
@@ -319,7 +315,7 @@ address may lie past the end of either."
   "The frames outside the debugger and what brought the condition to it, innermost first."
   (let* ((frames (mapcar (lambda (entry)
                            (destructuring-bind (stub . return-address) entry
-                             (make-frame (or (code-name return-address) '??) (%stack-word stub) return-address)))
+                             (make-frame (or (code-name return-address) '??) (%word stub) return-address)))
                          (backtrace-frames (%frame-pointer))))
          (start (position 'invoke-debugger frames :key #'frame/name))
          (outside (if start (nthcdr (1+ start) frames) frames)))

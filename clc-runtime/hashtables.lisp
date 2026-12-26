@@ -415,10 +415,10 @@ in it, and every other entry is, once."
                              (unless (and found (equalp v v2)) (return-from compare nil))))
                          x)
                 t)))
+        ((pathname-object? x) (equal x y))        ; before structures, which pathnames are too
         ((structure? x)
          (and (structure? y)
               (eq (%object-ref x 0) (%object-ref y 0))
               (dotimes (i (- (%object-length x) 1) t)
                 (unless (equalp (%object-ref x (+ i 1)) (%object-ref y (+ i 1))) (return nil)))))
-        ((pathname-object? x) (equal x y))
         (t nil)))

@@ -19,11 +19,6 @@
 
 (defparameter *target* (start "target"))
 
-(defun settle (&rest programs)
-  "Wait until each of PROGRAMS waits for input again (or has ended)."
-  (dolist (program programs)
-    (unless (win32-wait-idle program :timeout 60) (format t "~&CLIP-TIMEOUT~%"))))
-
 (settle *target*)
 (defparameter *source* (start "source"))
 (settle *source* *target*)

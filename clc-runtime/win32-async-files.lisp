@@ -37,7 +37,7 @@
                  (cond ((null n) #xC000014B)
                        (t (incf done n) (when (> n 0) (pipe-wake data)) (if (>= done (length octets)) (values 0 done) nil)))))
               (t (when offset (setf (w-file/position file) offset))
-                 (let ((n (w-file-write file octets))) (if (< n 0) #xC0000022 (values 0 n)))))))))
+                 (let ((n (w-file-write file octets))) (if (< n 0) +w-status-access-denied+ (values 0 n)))))))))
 
 (define-win32 w-read-file ("kernel32.dll" "ReadFile") (handle buffer (count :uint) result overlapped)
   "Read bytes at a file's position or the OVERLAPPED's offset, from a pipe, a socket or the console; zero bytes and

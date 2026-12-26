@@ -53,10 +53,6 @@
 
 ;;; ---- the ChaCha permutation
 
-(defun rotl32 (x n)
-  "Rotates the 32-bit word X left by N bits (0 < N < 32)."
-  (logand #xFFFFFFFF (logior (ash x n) (ash x (- n 32)))))
-
 (defun chacha-quarter-round (v a b c d)
   "One ChaCha quarter round over the words A, B, C, D of the 32-bit word vector V."
   (let ((va (svref v a)) (vb (svref v b)) (vc (svref v c)) (vd (svref v d)))

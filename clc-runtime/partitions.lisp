@@ -10,10 +10,6 @@
 
 ;;; ---- octets, CRC-32 and UTF-8 (fields: bytes.lisp)
 
-(defun zero-octets (n)
-  "Return a fresh vector of N zero octets."
-  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
-
 (defun utf-8-octets (string)
   "STRING encoded in UTF-8, an octet vector."
   (let ((n 0))

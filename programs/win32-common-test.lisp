@@ -10,43 +10,12 @@
 (defparameter *program* (djos-system::run-program "/common.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&COMMON-TIMEOUT~%")))
-
-(defparameter *colors*
-  '((:red 255 0 0) (:green 0 255 0) (:blue 0 0 255) (:yellow 255 255 0) (:magenta 255 0 255) (:cyan 0 255 255)
-    (:white 255 255 255) (:navy 0 0 128))
-  "The colors the program and the controls paint with.")
-
-(defun color-at (x y)
-  "The name of the color at the screen point X, Y, or the pixel."
-  (let ((pixel (djos-system::canvas-pixel djos-system::*w-screen* x y)))
-    (or (car (find-if (lambda (c) (= pixel (djos-system::w-color (second c) (third c) (fourth c)))) *colors*)) pixel)))
-
-(defun count-color (name x y width height)
-  "How many pixels of the screen rectangle X, Y, WIDTH, HEIGHT are the color NAME."
-  (let ((n 0))
-    (dotimes (dy height n)
-      (dotimes (dx width)
-        (when (eq (color-at (+ x dx) (+ y dy)) name) (incf n))))))
-
-(defparameter *main* nil)
 (defparameter *origin* nil)
 
 (defun main-point (x y)
   "The screen point of X, Y in the main window's client area."
   (list (+ (first *origin*) x) (+ (second *origin*) y)))
 
-(defun control (id)
-  "The WIN32-CONTROLS entry of the main window's control ID."
-  (find id (win32-controls (first *main*)) :key #'second))
-
-(defun middle (entry)
-  "The screen point in the middle of a WIN32-CONTROLS entry."
-  (destructuring-bind (x y width height) (fifth entry) (list (+ x (floor width 2)) (+ y (floor height 2)))))
-
-(defun click (point) (win32-click (first point) (second point)) (settle))
 ;; a tip shows after its initial delay (500 ms, D160)
 (defun hover (point) (win32-mouse (first point) (second point)) (settle) (sleep 0.7) (settle))
 (defun focus-id ()

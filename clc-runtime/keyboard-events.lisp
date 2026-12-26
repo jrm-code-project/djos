@@ -55,10 +55,6 @@
   "Whether Hyper was down at the key EVENT."
   (getf (cdr event) :hyper))
 
-(defun key-event-shift? (event)
-  "Whether Shift was down at the key EVENT."
-  (getf (cdr event) :shift))
-
 (defun key-event-state (event)
   "Whether the key EVENT is a key going :DOWN or :UP."
   (getf (cdr event) :state :down))

@@ -44,7 +44,7 @@ itself, and for anything outside it."
   (unless (string= path "/")
     (let ((mount (mount-of path)))
       (and (not (and mount (string= (directory-key path) (car mount))))
-           (file-octets path mount)))))
+           (entry-octets path mount)))))
 
 (defun path-directory? (path)
   "Return true for the root, a mount point or an existing directory at normalized PATH."

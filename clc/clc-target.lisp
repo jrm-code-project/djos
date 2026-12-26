@@ -29,7 +29,8 @@
 (defun native-compile-file (input-file &key output-file (verbose *compile-verbose*) print external-format)
   "COMPILE-FILE on the target: the forms of INPUT-FILE, each read after the one before it has been
 processed, compiled into one unit named after the file, written as a native FASL (one member).
-Gensym names start from 0, so compiling the same file twice gives the same bytes."
+Gensym names start from 0, so compiling the same file twice gives the same bytes.  The second and third values say
+whether there were warnings, and whether any was more than a STYLE-WARNING."
   (declare (ignore external-format))
   (let* ((input (merge-pathnames input-file))
          (output (compile-file-pathname input :output-file output-file))
@@ -40,9 +41,12 @@ Gensym names start from 0, so compiling the same file twice gives the same bytes
          (*dump-macros* t)
          (*package* *package*)
          (*readtable* *readtable*)
-         (eof (list nil)))
+         (eof (list nil)) (warnings? nil) (failure? nil))
     (when verbose (format t "~&; compiling ~A~%" (namestring input)))
     (let ((bytes (with-open-file (in input)
+                  (handler-bind ((warning (lambda (warning)
+                                            (setq warnings? t)
+                                            (unless (typep warning 'style-warning) (setq failure? t)))))
                    (unit-object-bytes (lambda ()
                                         (let ((form (read in nil eof)))
                                           ;; PRINT: each toplevel form's operator and name, as it is reached
@@ -51,9 +55,9 @@ Gensym names start from 0, so compiling the same file twice gives the same bytes
                                                     (and (consp (cdr form)) (atom (cadr form)) (cadr form)))
                                             (finish-output))
                                           (if (eq form eof) (values nil t) (values form nil))))
-                                      :name (string-upcase (pathname-name input))))))
+                                      :name (string-upcase (pathname-name input)))))))
       (djos-system::write-file-bytes output (djos-system::fasl-bundle-bytes (list bytes)))
       (when verbose (format t "~&; wrote ~A, ~D bytes~%" (namestring output) (+ 16 (length bytes))))
-      (values (truename output) nil nil))))
+      (values (truename output) warnings? failure?))))
 
 (setf (fdefinition 'compile-file) #'native-compile-file)

@@ -121,11 +121,11 @@ object it stands for)."
   (let ((offset (cdr (assoc iid (rest (assoc (w-com/kind com) +w-com-interfaces+)) :test #'string=))))
     (cond ((zerop out) #x80004003)                                                ; E_POINTER
           (offset (w-put-u64 out (+ (w-com/address com) offset)) (incf (w-com/refs com)) 0)
-          (t (w-put-u64 out 0) #x80004002))))
+          (t (w-put-u64 out 0) +w-e-no-interface+))))
 
 (define-win32 w-com-query-interface ("ole32.dll" "DjosComQueryInterface") (this riid out)
   "IUnknown::QueryInterface of DJOS's COM objects."
-  (let ((com (w-com-of this))) (if com (w-com-query com (w-guid riid) out) #x80004002)))
+  (let ((com (w-com-of this))) (if com (w-com-query com (w-guid riid) out) +w-e-no-interface+)))
 
 (define-win32 w-com-add-ref ("ole32.dll" "DjosComAddRef") (this)
   "IUnknown::AddRef of DJOS's COM objects: the count after."
@@ -164,7 +164,7 @@ to its file or ILockBytes, D166)."
   (let ((com (w-com-of this))) (if com (w-com-unref com) 0)))
 
 (define-win32 w-com-not-implemented ("ole32.dll" "DjosComNotImplemented") ()
-  "E_NOTIMPL, for the methods DJOS's COM objects lack." #x80004001)
+  "E_NOTIMPL, for the methods DJOS's COM objects lack." +w-e-not-implemented+)
 
 ;;; the clipboard's IDataObject
 
@@ -232,7 +232,7 @@ STGMEDIUM at MEDIUM here (D165); E_FAIL when that program is gone."
     (let ((gui (w-process-gui process)) (octets (w-read formatetc 32)) (tymeds (w-u32 (+ formatetc 24))))
       (let ((answer (and gui (w-ask gui (lambda () (w-data-object-fetch data octets))))))
         (if (not (consp answer))
-            #x80004005
+            +w-e-fail+
             (destructuring-bind (result tymed value) answer
               (declare (ignore tymed))
               (if (logbitp 31 result) result (w-fill-medium medium value tymeds))))))))
@@ -251,7 +251,7 @@ DV_E_FORMATETC."
 only)."
   (declare (ignore this))
   (if (/= direction 1)
-      #x80004001
+      +w-e-not-implemented+
       (let ((formats (call-with-w-clipboard
                        (lambda ()
                          ;; those OLE got in a stream offered in one too (D164); a storage or a bitmap as it is,
@@ -369,10 +369,6 @@ OleIsCurrentClipboard until OleFlushClipboard or the clipboard changes; the clip
 
 ;;; ---- streams on HGLOBALs (D164): CreateStreamOnHGlobal's IStream, and TYMED_ISTREAM
 
-(defun w-byte-array (count)
-  "A new (UNSIGNED-BYTE 8) array of COUNT zeros, as W-READ gives and W-WRITE takes."
-  (make-array count :element-type '(unsigned-byte 8) :initial-element 0))
-
 (defstruct (w-stream-store (:conc-name w-stream-store/) (:constructor make-w-stream-store (bytes size hglobal delete?))
                            (:copier nil))
   "What a stream on an HGLOBAL and its clones share (D164): its BYTES (an octet vector, kept in Lisp), the first SIZE
@@ -397,7 +393,7 @@ one on an HGLOBAL) and the MODE it was opened with; D166: the ROOT W-STORAGE it 
   "Make STORE's bytes hold at least SIZE."
   (let ((bytes (w-stream-store/bytes store)))
     (when (< (length bytes) size)
-      (let ((more (w-byte-array (max size (* 2 (length bytes)) 64))))
+      (let ((more (zero-octets (max size (* 2 (length bytes)) 64))))
         (replace more bytes :end2 (w-stream-store/size store))
         (setf (w-stream-store/bytes store) more)))))
 
@@ -410,7 +406,7 @@ the size, Seek to the start, Read)."
         (let ((cells (w-allocate 96 t)))
           (unwind-protect
                (if (logbitp 31 (w-com-call stream 12 cells 1))                       ; Stat(STATFLAG_NONAME)
-                   (w-byte-array 0)
+                   (zero-octets 0)
                    (let* ((size (w-u64 (+ cells 16))) (buffer (w-allocate (max size 1))))
                      (w-com-call stream 5 0 0 0)                                       ; Seek(0, STREAM_SEEK_SET)
                      (w-put-u32 cells 0)
@@ -422,8 +418,8 @@ the size, Seek to the start, Read)."
   "An IStream at OUT of the HGLOBAL's bytes (NULL: none yet), its seek position at the start; with DELETE, the
 HGLOBAL is freed with the stream's last release.  S_OK, E_INVALIDARG."
   (if (zerop out)
-      #x80070057
-      (progn (w-put-u64 out (w-com/address (w-stream-new (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))
+      +w-e-invalid-argument+
+      (progn (w-put-u64 out (w-com/address (w-stream-new (if (zerop hglobal) (zero-octets 0) (w-global-octets hglobal))
                                                          hglobal (/= delete 0))))
              0)))
 
@@ -432,7 +428,7 @@ HGLOBAL is freed with the stream's last release.  S_OK, E_INVALIDARG."
 it holds them, else a new one it keeps (DJOS keeps a stream's bytes in Lisp).  S_OK, E_INVALIDARG."
   (let ((mine (w-stream-of stream)))
     (if (or (null mine) (zerop out))
-        #x80070057
+        +w-e-invalid-argument+
         (let* ((store (w-stream/store mine)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
           (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
             (setq hglobal (w-allocate (max size 1)))

@@ -28,14 +28,19 @@ NIL if no file matches."
          (fat-universal-time (dirent/date e) (dirent/time e)))))
 
 (defun contents-octets (contents)
-  "Encode strings as UTF-8, reuse octet arrays and copy other vectors, replacing characters with
-their codes."
+  "The bytes a volume stores for CONTENTS: a string in UTF-8, an octet array itself, and any other vector (text written
+into a file of bytes) with its integers as bytes and its characters in UTF-8."
   (cond ((stringp contents) (utf-8-octets contents))
         ((%octet-data contents) contents)     ; bytes already (stored at once, so not copied)
-        (t (let ((out (zero-octets (length contents))))
-             (dotimes (i (length contents) out)
+        (t (let ((out (zero-octets (* 4 (length contents)))) (end 0))
+             (dotimes (i (length contents) (octet-subseq out 0 end))
                (let ((x (aref contents i)))
-                 (setf (aref out i) (if (characterp x) (char-code x) x))))))))
+                 (if (and (characterp x) (>= (char-code x) #x80))
+                     (let ((octets (utf-8-octets (string x))))
+                       (replace out octets :start1 end)
+                       (incf end (length octets)))
+                     (progn (setf (aref out end) (if (characterp x) (char-code x) x))
+                            (incf end)))))))))
 
 (defun write-chain-chunks (v chain size producer)
   "Stream sector-aligned chunks into a fresh chain, splitting only at fragmented runs."

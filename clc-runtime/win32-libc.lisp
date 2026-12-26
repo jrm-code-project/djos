@@ -262,9 +262,6 @@ if absent."
 (defun w-one ()
   "Report unconditional success for imports that expect a nonzero result."
   1)
-(defun w-minus-one ()
-  "Set errno to ENOENT and return -1 for the unsupported _spawnvp and _cwait calls."
-  (w-errno 2) -1)
 (defun w-first-argument ()
   "Pass the first argument through unchanged as the imported function's result."
   (%w-arg 0))

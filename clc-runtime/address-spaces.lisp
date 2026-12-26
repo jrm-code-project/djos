@@ -6,10 +6,6 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defun %page-entry (address)
-  "The page-table entry at ADDRESS, an integer (a bignum when its bit 63, XD, is set)."
-  (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
-
 (defun %page-entry-store (address low high)
   "Writes the page-table entry whose low and high 32-bit halves are LOW and HIGH at ADDRESS in one
 64-bit store.  Halves keep an entry with its bit 63 (XD) set a pair of fixnums."
@@ -60,7 +56,7 @@ lock."
   (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)) (level 0 (1+ level)))
       ((= level levels) table)
     (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
-           (value (%page-entry entry)))
+           (value (%word entry)))
       (if (logbitp 0 value)
           (setq table (logand value #.djos-constants:+pte-frame-mask+))
           (let ((frame (%frame-allocate)))
@@ -75,7 +71,7 @@ the entry area, shared with the kernel's (D85); 0 when the pool is empty."
     (let ((pml4 (%frame-allocate)))
       (unless (zerop pml4)
         (%page-entry-set (+ pml4 (* 8 #.djos-constants:+entry-pml4-slot+))
-                         (%page-entry (+ (kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+)))))
+                         (%word (+ (kernel-pml4) (* 8 #.djos-constants:+entry-pml4-slot+)))))
       pml4)))
 
 (defun %user-map (pml4 address)
@@ -98,7 +94,7 @@ empty."
           (if (null table)
               0
               (let ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address)))))
-                (cond ((logbitp 0 (%page-entry entry)) 0)
+                (cond ((logbitp 0 (%word entry)) 0)
                       (t (%frame-retain frame)
                          (%page-entry-set entry (logior frame #.(logior 5 djos-constants:+pte-copy-on-write+)))
                          frame))))))
@@ -115,7 +111,7 @@ pool cannot make the tables."
           (if (null table)
               0
               (let ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address)))))
-                (cond ((logbitp 0 (%page-entry entry)) 0)
+                (cond ((logbitp 0 (%word entry)) 0)
                       (t (%page-entry-store entry
                                             (logior (ldb (byte 32 0) physical) 7 #.djos-constants:+pte-device+)
                                             (logior (ash physical -32)

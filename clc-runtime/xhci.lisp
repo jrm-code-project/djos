@@ -18,8 +18,9 @@
 ;;; (HID), subclass 1 (boot) is put in the boot protocol with idle 0; for a keyboard (protocol 1), its
 ;;; interrupt-IN endpoint is configured and kept filled with 8-byte transfers.  A keyboard's report is
 ;;; turned into scan-code set 1 make and break codes for streams.lisp's SCANCODE-CHAR, so a USB
-;;; keyboard types like the PS/2 one (same layouts, Shift, Ctrl, Caps Lock).  Not yet: hubs, mice,
-;;; report protocol, hot plug, interrupts.
+;;; keyboard types like the PS/2 one (same layouts, Shift, Ctrl, Caps Lock).  A mouse (protocol 2) is
+;;; found but not used.  Hubs are followed to any depth the route string holds, slower devices behind
+;;; them through the hub's transaction translator.  Not yet: report protocol, hot plug, interrupts.
 
 (defvar *xhci* nil "The started xHCI controller (XHCI), or NIL.")
 
@@ -90,11 +91,6 @@ report identifies key transitions, which go to the keyboards' decoder as scan co
   (last (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
   (keys 0))             ; reports taken
 
-(defun %xhci-ref64 (address)
-  "The 64-bit word at ADDRESS, read as two 32-bit halves (system.lisp's %MEM-SET64 writes them so, the
-low half first, as xHCI's 64-bit registers take)."
-  (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
-
 ;;; ---- rings
 
 (defun xring-new ()
@@ -139,7 +135,7 @@ for their waiters, a keyboard's reports are decoded at once, port changes are dr
              (control (%mem-ref32 (+ trb 12))))
         (unless (= (logand control 1) (xhci/event-cycle x)) (return))
         (let ((type (ldb (byte 6 10) control))
-              (parameter (%xhci-ref64 trb))
+              (parameter (%word trb))
               (status (%mem-ref32 (+ trb 8))))
           (cond ((= type +trb-command-completion+)
                  (setf (xhci/completions x)

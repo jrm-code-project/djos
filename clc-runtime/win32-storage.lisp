@@ -10,7 +10,7 @@
 (defstruct (w-storage-node (:conc-name w-storage-node/) (:constructor make-w-storage-node ()) (:copier nil))
   "A storage's contents, kept in Lisp (D165): its ELEMENTS, (name . W-STREAM-STORE or W-STORAGE-NODE) each; its
 CLSID (16 bytes) and STATE-BITS; D166: its CTIME and MTIME, FILETIMEs (a stream has none)."
-  (elements '()) (clsid (w-byte-array 16)) (state-bits 0) (ctime 0) (mtime 0))
+  (elements '()) (clsid (zero-octets 16)) (state-bits 0) (ctime 0) (mtime 0))
 
 (defun w-storage-node-new ()
   "A new empty storage node made now: its creation and modification times the present (D166)."
@@ -73,7 +73,7 @@ is backed by a file or an ILockBytes (D166), else NIL."
   "Write a STATSTG at ADDRESS: NAME (a new CoTaskMemAlloc string, or none), TYPE (1 storage, 2 stream), SIZE, MODE,
 CLSID (16 bytes), STATE-BITS, and D166's MTIME and CTIME (the access time is the modification time, as a compound
 file keeps no other)."
-  (w-write address (w-byte-array 80))
+  (w-write address (zero-octets 80))
   (when name
     (let ((octets (w-wide-octets name)))
       (let ((copy (w-allocate (length octets))))
@@ -113,7 +113,7 @@ and remade with STGM_CREATE (MODE bit #x1000), and opened at OUT; STG_E_ACCESSDE
           ((and (w-storage-element node name) (not (logtest mode #x1000)))
            (w-put-u64 out 0) #x80030050)                                            ; STG_E_FILEALREADYEXISTS
           (t (let ((old (w-storage-element node name))
-                   (contents (if (eq kind :stream) (make-w-stream-store (w-byte-array 0) 0 0 nil) (w-storage-node-new))))
+                   (contents (if (eq kind :stream) (make-w-stream-store (zero-octets 0) 0 0 nil) (w-storage-node-new))))
                (if old
                    (setf (car old) name (cdr old) contents)
                    (setf (w-storage-node/elements node) (append (w-storage-node/elements node) (list (cons name contents)))))
@@ -370,8 +370,8 @@ all, else S_FALSE."
   "An ILockBytes at OUT of the HGLOBAL's bytes (NULL: none yet), its size the HGLOBAL's (D166), freed with it when
 DELETE.  S_OK."
   (if (zerop out)
-      #x80070057
-      (let ((octets (if (zerop hglobal) (w-byte-array 0) (w-global-octets hglobal))))
+      +w-e-invalid-argument+
+      (let ((octets (if (zerop hglobal) (zero-octets 0) (w-global-octets hglobal))))
         (w-put-u64 out (w-com/address (w-com-new :lock-bytes (make-w-stream-store octets (length octets) hglobal (/= delete 0)))))
         0)))
 
@@ -413,7 +413,7 @@ DELETE.  S_OK."
 GetHGlobalFromStream).  S_OK, E_INVALIDARG."
   (let ((com (w-com-of bytes)))
     (if (or (null com) (not (eq (w-com/kind com) :lock-bytes)) (zerop out))
-        #x80070057
+        +w-e-invalid-argument+
         (let* ((store (w-com/state com)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
           (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
             (setq hglobal (w-allocate (max size 1)))

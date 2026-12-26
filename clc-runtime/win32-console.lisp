@@ -250,16 +250,16 @@ console's."
   (let ((file (w-handle-file handle)))
     (when (and file (/= offset 0) (null (w-file/console file))) (w-file-seek file (w-u64 offset) 0))
     (let ((n (if file (w-file-write file (w-read buffer count)) -1)))
-      (w-put-u64 status (if (< n 0) #xC0000008 0))
+      (w-put-u64 status (if (< n 0) +w-status-invalid-handle+ 0))
       (w-put-u64 (+ status 8) (max n 0))
-      (if (< n 0) #xC0000008 0))))
+      (if (< n 0) +w-status-invalid-handle+ 0))))
 
 (define-win32 w-nt-read-file ("ntdll.dll" "NtReadFile") (handle nil nil nil status buffer (count :uint) offset)
   "NtReadFile, synchronous: STATUS_END_OF_FILE at the end."
   (let ((file (w-handle-file handle)))
     (when (and file (/= offset 0) (null (w-file/console file))) (w-file-seek file (w-u64 offset) 0))
     (let* ((v (if file (w-handle-read file count) '#()))
-           (code (cond ((null file) #xC0000008) ((and (= (length v) 0) (> count 0)) #xC0000011) (t 0))))
+           (code (cond ((null file) +w-status-invalid-handle+) ((and (= (length v) 0) (> count 0)) #xC0000011) (t 0))))
       (when (> (length v) 0) (w-write buffer v))
       (w-put-u64 status code)
       (w-put-u64 (+ status 8) (length v))
@@ -885,7 +885,7 @@ or an access violation's."
   (cond ((process/exit-code process))
         ((null (process/signal process)) 259)
         ((= (process/signal process) +sigint+) #xC000013A)
-        (t #xC0000005)))
+        (t +w-status-access-violation+)))
 
 (defun w-spawn (program command-line directory environment files)
   "Start the Windows program at the path PROGRAM as a child of the running one, with its COMMAND-LINE,

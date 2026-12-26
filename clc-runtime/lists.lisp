@@ -655,10 +655,6 @@
   "Destructively concatenate the lists returned by mapping FUNCTION over successive tails."
   (apply #'nconc (apply #'maplist function list more)))
 
-(defun some-list (predicate list)
-  "Return the first true primary value of PREDICATE on a list element, or NIL."
-  (dolist (x list nil) (let ((v (funcall predicate x))) (when v (return v)))))
-
 ;;; ---- ranges and strides (DJOS extensions, for the runtime's own code): the receiver is called with an index
 ;;; or an address that goes up by a fixed step, alone or before an element of a list
 

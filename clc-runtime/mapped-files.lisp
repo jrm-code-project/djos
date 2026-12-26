@@ -38,12 +38,6 @@ only :IO mappings track dirty pages for write-back. REGION is NIL after unmappin
 (defvar *mapped-files-mutex* (make-mutex :name "mapped files")
   "Mutex serializing additions to and removals from the list of live file mappings.")
 
-(defun file-octets (key mount)
-  "The bytes of the file KEY on MOUNT (or the volume in memory), an octet vector, or NIL when there
-is no such file."
-  (let ((entry (if mount (mount-call mount :entry key) (gethash key *files*))))
-    (and entry (contents-octets (car entry)))))
-
 (defun map-file (filespec &key (direction :input) (offset 0) length (if-does-not-exist :error))
   "Maps LENGTH bytes of the file FILESPEC from byte OFFSET (by default all of it from OFFSET) into a
 new memory region and returns a MAPPED-FILE.  DIRECTION :INPUT maps them read-only; :IO maps them
@@ -58,7 +52,7 @@ A mapping of no bytes is an error, as with mmap."
   (let* ((pathname (merge-pathnames filespec))
          (key (file-key pathname))
          (mount (mount-of key))
-         (octets (file-octets key mount)))
+         (octets (entry-octets key mount)))
     (when (null octets)
       (case if-does-not-exist
         ((:error) (error 'file-error :pathname pathname))
@@ -134,7 +128,7 @@ wrote.  Under M's mutex."
       (let ((mount (mapped-file/mount m)) (key (mapped-file/key m)) (length (mapped-file/length m)))
         (when (and mount (not (member mount *mounts*)))
           (error "~A is no longer mounted: ~S cannot be written back" (car mount) m))
-        (let* ((octets (or (file-octets key mount)
+        (let* ((octets (or (entry-octets key mount)
                            (error "~A is gone: ~S cannot be written back" key m)))
                (top (+ (mapped-file/offset m) (min length page-limit)))
                (new (make-array (max top (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))

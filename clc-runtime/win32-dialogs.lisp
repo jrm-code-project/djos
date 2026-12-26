@@ -288,10 +288,6 @@ index of the mnemonic character in the result, or NIL."
     (let ((string (get-output-stream-string out)))
       (values string (and mnemonic (< mnemonic (length string)) mnemonic)))))
 
-(defun w-dialog-text (text)
-  "TEXT as a label shows it, without its mnemonic ampersands."
-  (values (w-label-text text)))
-
 (defun w-mnemonic (control)
   "The mnemonic character of CONTROL's label, or NIL: buttons, check boxes, radio buttons, group boxes and static
 text without SS_NOPREFIX have one."
@@ -386,11 +382,6 @@ group's others not, then the dialog gets BN_CLICKED."
            (w-redraw-control c))))
     (when (member (w-control/kind control) '(:button :default-button :checkbox :radio))
       (w-dialog-command dialog (w-control/id control) 0 control))))
-
-(defun w-default-id (dialog)
-  "The ID Enter commands: the default push button's, else IDOK."
-  (let ((button (find :default-button (w-dialog/controls dialog) :key #'w-control/kind)))
-    (if button (w-control/id button) 1)))
 
 (defun w-control-at (dialog x y)
   "The enabled control of DIALOG at the client point X, Y that takes clicks, or NIL; a combo box's list that is
@@ -534,7 +525,7 @@ program's other windows get their paints and timers, not their input."
                             (let* ((window (lookup-w-window hwnd)) (control (w-control-of hwnd))
                                    (target (or control window))
                                    (mine? (and target (w-descendant? (w-target-window target) (w-dialog/window dialog)))))
-                              (cond ((and (= message #x113) (/= lparam 0)) (%w-call-back lparam hwnd message wparam (w-tick)))
+                              (cond ((and (= message #x113) (/= lparam 0)) (%w-call-back lparam hwnd message wparam (w-get-tick-count)))
                                     ;; the dialog, its controls, its child windows and theirs (D158)
                                     ((and mine? (or control (w-input-message? message)))
                                      (w-deliver dialog target message wparam lparam))
@@ -799,3 +790,10 @@ control or the item is not in sight."
       (w-window/handle window))))
 
 (import '(win32-controls win32-click-control win32-choose win32-type win32-window-enabled) "COMMON-LISP-USER")
+
+(defun w-forget-dialogs ()
+  "When an image starts: the windows of the boot that saved it are gone (*W-WINDOWS*), and their dialogs with them."
+  (clrhash *w-dialogs*)
+  (clrhash *w-controls*))
+
+(push 'w-forget-dialogs *init-hooks*)

@@ -274,16 +274,16 @@ the file count.  Load support forms on the host first for macro expansion."
           (remove nil (directory (ansi-file "sandbox" "*.*")) :key #'pathname-name)))
 
 (defun run-ansi-chapter (chapter &key (timeout 1200) (start 0) end)
-  "Compile CHAPTER's test files from START up to but excluding END with the
-runtime, then boot with TIMEOUT in seconds.  Return five values: pass and fail
+  "Compile CHAPTER's test files from START up to but excluding END as one unit, then
+boot it after the runtime's (BOOT-SPLIT) with TIMEOUT in seconds.  Return five values: pass and fail
 counts (both NIL without a summary), ANSI-FAIL messages in order, forms skipped
 by the compiler, and serial output with carriage returns removed."
-  (let* ((djos-clc::*skip-failing-forms* t)
-         (djos-clc::*skipped-forms* '())
-         (forms (append (runtime-forms) (ansi-chapter-forms chapter :start start :end end)))
-         (bytes (djos-clc::unit-object-bytes forms :name "RT" :runtime t))
+  (split-runtime)                       ; first: the runtime skips nothing, and its macros expand the chapter's forms
+  (let* ((djos-clc::*skipped-forms* '())
+         (output (remove #\Return (let ((djos-clc::*skip-failing-forms* t))
+                                   (boot-split (ansi-chapter-forms chapter :start start :end end)
+                                               :timeout timeout :memory 2048 :unit-name "ANSI"))))
          (skipped djos-clc::*skipped-forms*)
-         (output (remove #\Return (boot-bundle (member-frame bytes 0) :timeout timeout)))
          (failures (with-input-from-string (s output)
                      (let next ((failures '()))
                        (let ((line (read-line s nil)))
@@ -295,3 +295,48 @@ by the compiler, and serial output with carriage returns removed."
                     (and p (multiple-value-bind (passed end) (parse-integer output :start (+ p 13) :junk-allowed t)
                              (list passed (parse-integer output :start (+ (search "," output :start2 end) 1) :junk-allowed t)))))))
     (values (first summary) (second summary) failures skipped output)))
+
+;;; ---- the whole suite as fiveam tests (run-tests.lisp --ansi)
+
+(defparameter *ansi-chapters*
+  '("symbols" "eval-and-compile" "data-and-control-flow" "iteration" "objects" "conditions" "cons" "arrays"
+    "hash-tables" "packages" "numbers" "sequences" "structures" "types-and-classes" "strings" "characters"
+    "pathnames" "files" "streams" "printer" "reader" "system-construction" "environment" "misc")
+  "The suite's chapters, in the order its gclload2.lsp loads them.")
+
+(defconstant +ansi-slice-bytes+ 100000
+  "About how much source of tests one boot runs, so that the suite's shards take about as long.")
+
+(defun ansi-slices (chapter)
+  "CHAPTER's test files in slices, (start . end) each, of about +ANSI-SLICE-BYTES+ or of one larger file."
+  (let ((sizes (mapcar (lambda (file) (with-open-file (in (ansi-file chapter file) :element-type '(unsigned-byte 8)) (file-length in)))
+                       (second (chapter-files chapter)))))
+    (let next ((sizes sizes) (index 0) (start 0) (total 0) (slices '()))
+      (cond ((endp sizes) (nreverse (if (< start index) (cons (cons start index) slices) slices)))
+            ((and (< start index) (> (+ total (first sizes)) +ansi-slice-bytes+))
+             (next sizes index index 0 (cons (cons start index) slices)))
+            (t (next (rest sizes) (1+ index) start (+ total (first sizes)) slices))))))
+
+(defun check-ansi-slice (chapter start end)
+  "Run CHAPTER's test files START to END: none may fail, and only the suite's own loading of an auxiliary file, which
+the harness loads itself, may be left out."
+  (multiple-value-bind (passed failed failures skipped output) (run-ansi-chapter chapter :start start :end end)
+    (format t "~&; ~A ~D-~D: ~D passed, ~D failed~%" chapter start end passed failed)
+    (is (eql failed 0) "~A ~D-~D: ~:[no summary: ~A~;~:*~D failed~*:~{~%  ~A~}~]" chapter start end failed
+        (subseq output (max 0 (- (length output) 1500))) failures)
+    (is (null (remove-if (lambda (entry) (search "COMPILE-AND-LOAD*" (prin1-to-string (car entry)))) skipped))
+        "~A ~D-~D: not compiled: ~S" chapter start end skipped)))
+
+(def-suite clc-ansi :description "The ANSI Common Lisp test suite on the target, a test per slice of a chapter.")
+
+(defun define-ansi-tests ()
+  "Define CLC-ANSI's tests from the checkout at *ANSI-ROOT*."
+  (unless (and *ansi-root* (probe-file (ansi-file "gclload2.lsp")))
+    (error "The ANSI tests need the environment variable ANSI_TEST, the directory of a checkout of ~
+https://gitlab.common-lisp.net/ansi-test/ansi-test (it is ~:[not set~;~:*~A~])." *ansi-root*))
+  (ensure-ansi-host-packages)
+  (dolist (chapter *ansi-chapters*)
+    (dolist (slice (ansi-slices chapter))
+      (destructuring-bind (start . end) slice
+        (eval `(test (,(intern (format nil "ANSI-~:@(~A~)-~D" chapter start) "DJOS-CLC-TEST") :suite clc-ansi)
+                 (check-ansi-slice ,chapter ,start ,end)))))))

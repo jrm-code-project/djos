@@ -231,6 +231,13 @@ A program that is cut short is refused with an error that names it."
                     "PAGE 6 NIL NIL" "PAGE 7 5 16384" "CUT /cut cannot be loaded: its headers are cut short"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
 
+(defparameter *ubuntu-test-files*
+  '("lib64/ld-linux-x86-64.so.2" "usr/bin/ls" "usr/bin/cat" "usr/bin/readlink" "usr/bin/wc" "usr/bin/bash"
+    "usr/lib/x86_64-linux-gnu/libc.so.6" "usr/lib/x86_64-linux-gnu/libselinux.so.1"
+    "usr/lib/x86_64-linux-gnu/libpcre2-8.so.0" "usr/lib/x86_64-linux-gnu/libtinfo.so.6")
+  "The files of Ubuntu's root the test puts on its volume: glibc's loader (found through the
+/lib64 link) and C library, coreutils, bash, and the libraries ls and bash link.")
+
 (test shared-file-pages
   "Processes share the pages of the files they map and of the programs they run (D93): Ubuntu's
 bash, whose loader maps libc and libtinfo from their files, runs three times.  The first run fills the page cache; the second
@@ -472,13 +479,6 @@ loader maps from their files; the loader run as the program, loading busybox its
                     (("/sbin/apk" "--version") 0 ,(lambda (text) (eql 0 (search "apk-tools 2.14" text))))
                     (("/lib/ld-musl-x86_64.so.1" "/bin/busybox" "echo" "through the loader") 0
                      ,(format nil "through the loader~%")))))))
-
-(defparameter *ubuntu-test-files*
-  '("lib64/ld-linux-x86-64.so.2" "usr/bin/ls" "usr/bin/cat" "usr/bin/readlink" "usr/bin/wc" "usr/bin/bash"
-    "usr/lib/x86_64-linux-gnu/libc.so.6" "usr/lib/x86_64-linux-gnu/libselinux.so.1"
-    "usr/lib/x86_64-linux-gnu/libpcre2-8.so.0" "usr/lib/x86_64-linux-gnu/libtinfo.so.6")
-  "The files of Ubuntu's root the test puts on its volume: glibc's loader (found through the
-/lib64 link) and C library, coreutils, bash, and the libraries ls and bash link.")
 
 (test glibc-programs
   "glibc programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step

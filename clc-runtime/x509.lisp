@@ -90,16 +90,6 @@
              text)
     (coerce out '(simple-array (unsigned-byte 8) (*)))))
 
-(defun base64-encode (octets)
-  "The base64 text of OCTETS."
-  (let ((alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-        (out (make-string-output-stream)))
-    (do ((i 0 (+ i 3))) ((>= i (length octets)) (get-output-stream-string out))
-      (let* ((n (min 3 (- (length octets) i)))
-             (word (logior (ash (aref octets i) 16) (if (> n 1) (ash (aref octets (+ i 1)) 8) 0) (if (> n 2) (aref octets (+ i 2)) 0))))
-        (dotimes (k 4)
-          (write-char (if (<= k n) (char alphabet (ldb (byte 6 (- 18 (* 6 k))) word)) #\=) out))))))
-
 (defun pem-certificates (text)
   "The DER of each certificate in the PEM TEXT."
   (let ((out '()) (begin "-----BEGIN CERTIFICATE-----") (end "-----END CERTIFICATE-----"))
@@ -124,6 +114,7 @@
   (common-name nil :read-only t)
   (ca? nil :read-only t) (path-length nil :read-only t)
   (key-usage nil :read-only t)          ; its bits, or NIL when it does not say
+  (purposes nil :read-only t)           ; the extended key usages' OIDs, or NIL when it does not say
   (extensions '() :read-only t)         ; every extension: (oid critical? value-octets)
   (signature-oid nil :read-only t)      ; the signature algorithm's OID
   (key-oid nil :read-only t)            ; the public key's algorithm OID, its parameters' DER and its bits
@@ -176,7 +167,7 @@
   (destructuring-bind (tbs algorithm signature) (der-children (der-parse octets))
     (let* ((fields (der-children tbs))
            (fields (if (= (der/tag (first fields)) #xA0) (rest fields) fields))   ; version
-           (names '()) (ca? nil) (path-length nil) (usage nil) (extensions '()))
+           (names '()) (ca? nil) (path-length nil) (usage nil) (purposes nil) (extensions '()))
       (destructuring-bind (serial signed-by issuer validity subject key-info &rest more) fields
         (declare (ignore signed-by))
         (dolist (wrapper more)
@@ -196,6 +187,7 @@
                          (case (der/tag part)
                            (1 (setq ca? (/= 0 (aref (der/octets part) (der/content part)))))
                            (2 (setq path-length (der-integer part))))))
+                      ((string= oid "2.5.29.37") (setq purposes (mapcar #'der-oid (der-children value))))
                       ((string= oid "2.5.29.15")
                        (let ((bytes (der-bytes value)))
                          (setq usage (if (> (length bytes) 2) (logior (ash (aref bytes 1) 8) (aref bytes 2)) (ash (aref bytes 1) 8))))))))))
@@ -208,7 +200,8 @@
                              :not-before (der-time from) :not-after (der-time until)
                              :key (public-key-of key-info) :key-info (der-whole key-info)
                              :names (nreverse names) :common-name (name-common-name subject)
-                             :ca? ca? :path-length path-length :key-usage usage :extensions (nreverse extensions)
+                             :ca? ca? :path-length path-length :key-usage usage :purposes purposes
+                             :extensions (nreverse extensions)
                              :signature-oid (der-oid (first (der-children algorithm)))
                              :key-oid (der-oid (first key-algorithm))
                              :key-parameters (and (rest key-algorithm) (der-whole (second key-algorithm)))
@@ -261,29 +254,65 @@ subjectAltName, or without one its common name."
 
 ;;; ---- chains
 
-(defun certificate-chain (certificates roots &key host (time (get-universal-time)))
+(defparameter *understood-extensions* '("2.5.29.15" "2.5.29.17" "2.5.29.19" "2.5.29.32" "2.5.29.37")
+  "The extensions a certificate may mark critical: key usage, subjectAltName, basic constraints, policies (which
+restrict nothing here, no policy being asked for) and extended key usage.  Any other, name constraints among them,
+says something that would be overlooked, so its certificate is refused.")
+
+(defconstant +key-usage-cert-sign+ #x0400 "The keyCertSign bit of CERTIFICATE/KEY-USAGE.")
+
+(defun certificate-problem (certificate purpose)
+  "Why CERTIFICATE may not stand in a chain for PURPOSE, an extended key usage's OID or NIL: :CRITICAL-EXTENSION,
+:WRONG-USAGE, or NIL when it may."
+  (cond ((some (lambda (e) (and (second e) (not (member (first e) *understood-extensions* :test #'string=))))
+               (certificate/extensions certificate))
+         :critical-extension)
+        ((and purpose (certificate/purposes certificate)
+              (not (member purpose (certificate/purposes certificate) :test #'string=))
+              (not (member "2.5.29.37.0" (certificate/purposes certificate) :test #'string=))) ; any purpose
+         :wrong-usage)))
+
+(defun issuer-problem (issuer chain purpose)
+  "Why ISSUER may not issue the first of CHAIN, a chain so far with its leaf last: its CERTIFICATE-PROBLEM, or
+:INVALID-CA when its key may not sign certificates or more CAs follow it than its path length allows."
+  (let ((usage (certificate/key-usage issuer)) (limit (certificate/path-length issuer)))
+    (cond ((certificate-problem issuer purpose))
+          ((and usage (not (logtest usage +key-usage-cert-sign+))) :invalid-ca)
+          ;; a certificate issued to its own issuer does not count (RFC 5280, 4.2.1.9)
+          ((and limit (> (count-if-not (lambda (c) (equalp (certificate/issuer c) (certificate/subject c))) (butlast chain)) limit))
+           :invalid-ca))))
+
+(defun certificate-chain (certificates roots &key host (time (get-universal-time)) purpose)
   "Check that the first of CERTIFICATES (parsed, the server's then the others it sent) chains up to one of ROOTS
-by signatures of CA certificates, every one valid at TIME, and names HOST unless that is NIL.  Returns :OK and
-the chain, leaf first, or the reason it fails: :UNTRUSTED-ROOT, :EXPIRED, :NAME-MISMATCH, :BAD-SIGNATURE."
+by signatures of CA certificates, every one valid at TIME and used as its constraints allow, for PURPOSE (an
+extended key usage's OID) unless that is NIL, and names HOST unless that is NIL.  Returns :OK and the chain, leaf
+first, or the reason it fails: :UNTRUSTED-ROOT, :EXPIRED, :NAME-MISMATCH, :BAD-SIGNATURE, :INVALID-CA,
+:WRONG-USAGE, :CRITICAL-EXTENSION."
   (let ((leaf (first certificates)) (others (rest certificates)))
     (cond ((null leaf) :untrusted-root)
           ((and host (not (certificate-names-host? leaf host))) :name-mismatch)
+          ((certificate-problem leaf purpose))
           (t (let next ((chain (list leaf)) (depth 0))
                (let ((current (first chain)))
-                 (cond ((not (<= (certificate/not-before current) time (certificate/not-after current))) :expired)
-                       ((find (certificate/octets current) roots :key #'certificate/octets :test #'equalp)
-                        (values :ok (reverse chain)))
-                       ((> depth 8) :untrusted-root)
-                       (t (let ((root (find-if (lambda (r) (certificate-signed-by? current r)) roots)))
-                            (if (and root (<= (certificate/not-before root) time (certificate/not-after root)))
-                                (values :ok (reverse (cons root chain)))
-                                (let ((issuer (find-if (lambda (c) (and (certificate/ca? c) (not (member c chain))
-                                                                         (certificate-signed-by? current c)))
-                                                       others)))
-                                  (cond (issuer (next (cons issuer chain) (1+ depth)))
-                                        ((find-if (lambda (c) (equalp (certificate/issuer current) (certificate/subject c))) (append others roots))
-                                         :bad-signature)
-                                        (t :untrusted-root)))))))))))))
+                 (flet ((usable? (c) (null (issuer-problem c chain purpose)))
+                        (valid? (c) (<= (certificate/not-before c) time (certificate/not-after c)))
+                        (issuer? (c) (and (certificate/ca? c) (not (member c chain)) (certificate-signed-by? current c))))
+                   (cond ((not (valid? current)) :expired)
+                         ((find (certificate/octets current) roots :key #'certificate/octets :test #'equalp)
+                          (values :ok (reverse chain)))
+                         ((> depth 8) :untrusted-root)
+                         (t (let ((root (find-if (lambda (r) (and (valid? r) (usable? r) (certificate-signed-by? current r))) roots)))
+                              (if root
+                                  (values :ok (reverse (cons root chain)))
+                                  (let ((issuer (find-if (lambda (c) (and (usable? c) (issuer? c))) others)))
+                                    (cond (issuer (next (cons issuer chain) (1+ depth)))
+                                          ;; one that signed it, but may not have
+                                          ((let ((c (or (find-if #'issuer? others)
+                                                        (find-if (lambda (r) (and (valid? r) (certificate-signed-by? current r))) roots))))
+                                             (and c (issuer-problem c chain purpose))))
+                                          ((find-if (lambda (c) (equalp (certificate/issuer current) (certificate/subject c))) (append others roots))
+                                           :bad-signature)
+                                          (t :untrusted-root))))))))))))))
 
 ;;; ---- trusted roots
 

@@ -10,7 +10,7 @@
   "The bytes of the file PATHNAME, through mapped-files.lisp's FILE-OCTETS (a mounted volume, or
 the volume in memory, where a file may be text)."
   (let* ((key (file-key pathname))
-         (bytes (file-octets key (mount-of key))))
+         (bytes (entry-octets key (mount-of key))))
     (unless bytes (error 'file-error :pathname pathname))
     bytes))
 

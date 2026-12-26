@@ -98,10 +98,6 @@
   "Look up THREAD in the process registry, returning its ring-3 task or NIL."
   (call-with-mutex *process-lock* (lambda () (cdr (assoc thread *processes*)))))
 
-(defun process-of-thread (thread)
-  "Return the process owning THREAD's registered task, or NIL if it has none."
-  (let ((task (task-of-thread thread))) (and task (process-task/process task))))
-
 ;;; Linux's numbers
 
 (defmacro constant-case (key &body clauses)

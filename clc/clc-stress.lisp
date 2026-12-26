@@ -16,20 +16,6 @@
   (let ((text (uiop:getenvp name)))
     (if text (max 1 (parse-integer text)) default)))
 
-(defun boot-stress (forms expect)
-  "Boot the common stress definitions and FORMS on four CPUs until EXPECT is printed. Return the output."
-  (let ((seconds (stress-parameter "DJOS_STRESS_SECONDS" 10)) (seed (stress-parameter "DJOS_STRESS_SEED" 1)))
-    (boot-split (append `((in-package "DJOS-CL-USER")
-                          (defvar *seconds* ,seconds)
-                          (defvar *seed* ,seed))
-                        *stress-common-forms* forms)
-                :timeout (+ 120 (* 4 seconds)) :expect expect :qemu-arguments '("-smp" "4"))))
-
-(defun check-stress-lines (output lines)
-  "Check that OUTPUT has each of LINES, showing its end if not."
-  (dolist (line lines)
-    (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2500))))))
-
 (defparameter *stress-common-forms*
   '((defvar *stop* (list nil))
     (defvar *errors* (list nil))        ; (what . details), the first few
@@ -59,6 +45,20 @@
           (when (= 0 (pick generator 2)) (pause-for (pick generator 2000)))))))
   "What the stress programs share: the flag that stops them, the list of errors and a random number
 generator.")
+
+(defun boot-stress (forms expect)
+  "Boot the common stress definitions and FORMS on four CPUs until EXPECT is printed. Return the output."
+  (let ((seconds (stress-parameter "DJOS_STRESS_SECONDS" 10)) (seed (stress-parameter "DJOS_STRESS_SEED" 1)))
+    (boot-split (append `((in-package "DJOS-CL-USER")
+                          (defvar *seconds* ,seconds)
+                          (defvar *seed* ,seed))
+                        *stress-common-forms* forms)
+                :timeout (+ 120 (* 4 seconds)) :expect expect :qemu-arguments '("-smp" "4"))))
+
+(defun check-stress-lines (output lines)
+  "Check that OUTPUT has each of LINES, showing its end if not."
+  (dolist (line lines)
+    (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2500))))))
 
 (defparameter *hash-stress-forms*
   '((defun make-key (test n)

@@ -9,10 +9,6 @@
 (defparameter *program* (djos-system::run-program "/dialog.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&DIALOG-TIMEOUT~%")))
-
 (defun shown ()
   "The topmost dialog's title and its controls' kinds and texts."
   (list (second (first (win32-windows))) (mapcar (lambda (c) (list (third c) (fourth c))) (win32-controls))))

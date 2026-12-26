@@ -51,10 +51,6 @@
   "The 32-bit word X rotated right by N."
   (logand #xFFFFFFFF (logior (ash x (- n)) (ash x (- 32 n)))))
 
-(defun rotl-32 (x n)
-  "The 32-bit word X rotated left by N."
-  (logand #xFFFFFFFF (logior (ash x n) (ash x (- n 32)))))
-
 (defun md-pad (octets block-bytes length-bytes)
   "OCTETS padded for an MD hash: #x80, zeros, and the bit length big-endian in LENGTH-BYTES octets, to a
 multiple of BLOCK-BYTES."
@@ -74,7 +70,7 @@ multiple of BLOCK-BYTES."
     (do ((chunk 0 (+ chunk 64))) ((>= chunk (length padded)))
       (dotimes (i 16) (setf (aref w i) (be32 padded (+ chunk (* 4 i)))))
       (do ((i 16 (1+ i))) ((>= i 80))
-        (setf (aref w i) (rotl-32 (logxor (aref w (- i 3)) (aref w (- i 8)) (aref w (- i 14)) (aref w (- i 16))) 1)))
+        (setf (aref w i) (rotl32 (logxor (aref w (- i 3)) (aref w (- i 8)) (aref w (- i 14)) (aref w (- i 16))) 1)))
       (let ((a h0) (b h1) (c h2) (d h3) (e h4))
         (dotimes (i 80)
           (multiple-value-bind (f k)
@@ -82,8 +78,8 @@ multiple of BLOCK-BYTES."
                     ((< i 40) (values (logxor b c d) #x6ED9EBA1))
                     ((< i 60) (values (logior (logand b c) (logand b d) (logand c d)) #x8F1BBCDC))
                     (t (values (logxor b c d) #xCA62C1D6)))
-            (let ((temp (u32+ (rotl-32 a 5) f e k (aref w i))))
-              (setq e d d c c (rotl-32 b 30) b a a temp))))
+            (let ((temp (u32+ (rotl32 a 5) f e k (aref w i))))
+              (setq e d d c c (rotl32 b 30) b a a temp))))
         (setq h0 (u32+ h0 a) h1 (u32+ h1 b) h2 (u32+ h2 c) h3 (u32+ h3 d) h4 (u32+ h4 e))))
     (let ((out (make-array 20 :element-type '(unsigned-byte 8))))
       (mapc (lambda (h at) (put-be32 out at h)) (list h0 h1 h2 h3 h4) '(0 4 8 12 16))
@@ -265,7 +261,7 @@ low, ...), which is changed."
         (flet ((sub (x) (logior (ash (aref sbox (ldb (byte 8 24) x)) 24) (ash (aref sbox (ldb (byte 8 16) x)) 16)
                                 (ash (aref sbox (ldb (byte 8 8) x)) 8) (aref sbox (ldb (byte 8 0) x)))))
           (cond ((= (mod i nk) 0)
-                 (setq temp (logxor (sub (rotl-32 temp 8)) (ash rcon 24)) rcon (aes-xtime rcon)))
+                 (setq temp (logxor (sub (rotl32 temp 8)) (ash rcon 24)) rcon (aes-xtime rcon)))
                 ((and (> nk 6) (= (mod i nk) 4)) (setq temp (sub temp)))))
         (setf (aref w i) (logxor (aref w (- i nk)) temp))))))
 
@@ -411,10 +407,10 @@ low, ...), which is changed."
   "The 64 octets of key stream of STATE, into OUT."
   (let ((x (copy-seq state)))
     (flet ((quarter (a b c d)
-             (setf (aref x a) (u32+ (aref x a) (aref x b)) (aref x d) (rotl-32 (logxor (aref x d) (aref x a)) 16))
-             (setf (aref x c) (u32+ (aref x c) (aref x d)) (aref x b) (rotl-32 (logxor (aref x b) (aref x c)) 12))
-             (setf (aref x a) (u32+ (aref x a) (aref x b)) (aref x d) (rotl-32 (logxor (aref x d) (aref x a)) 8))
-             (setf (aref x c) (u32+ (aref x c) (aref x d)) (aref x b) (rotl-32 (logxor (aref x b) (aref x c)) 7))))
+             (setf (aref x a) (u32+ (aref x a) (aref x b)) (aref x d) (rotl32 (logxor (aref x d) (aref x a)) 16))
+             (setf (aref x c) (u32+ (aref x c) (aref x d)) (aref x b) (rotl32 (logxor (aref x b) (aref x c)) 12))
+             (setf (aref x a) (u32+ (aref x a) (aref x b)) (aref x d) (rotl32 (logxor (aref x d) (aref x a)) 8))
+             (setf (aref x c) (u32+ (aref x c) (aref x d)) (aref x b) (rotl32 (logxor (aref x b) (aref x c)) 7))))
       (dotimes (round 10)
         (quarter 0 4 8 12) (quarter 1 5 9 13) (quarter 2 6 10 14) (quarter 3 7 11 15)
         (quarter 0 5 10 15) (quarter 1 6 11 12) (quarter 2 7 8 13) (quarter 3 4 9 14)))

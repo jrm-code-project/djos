@@ -36,10 +36,6 @@ queue pairs and shared DMA buffer; MAX-BYTES limits each transfer to what both c
   "The NVMe functions: PCI class 01 (mass storage), subclass 08 (NVM), interface 02 (NVMe)."
   (pci-functions-of-class #x010802))
 
-(defun %nvme-ref64 (a)
-  "Read a little-endian 64-bit register at A as two 32-bit words, low word first."
-  (+ (%mem-ref32 a) (ash (%mem-ref32 (+ a 4)) 32)))
-
 (defun %nvme-doorbell (c queue completion-p value)
   "Notify controller C of QUEUE's new submission tail or, when COMPLETION-P is true, completion
 head by writing VALUE to its doorbell."
@@ -108,7 +104,7 @@ DW0, or signals an error with the status."
   ;; memory decoding, bus mastering, INTx off
   (pci-enable-bus-master bus device function)
   (let* ((registers (%map-mmio (pci-bar bus device function 0) #x2000))
-         (cap (%nvme-ref64 registers))
+         (cap (%word registers))
          (vector (allocate-vector))
          (c (make-nvme (format nil "NVMe at ~D:~D.~D" bus device function) registers
                         (ash 4 (logand (ash cap -32) 15)) 0))
@@ -161,7 +157,7 @@ DW0, or signals an error with the status."
         (let ((d (progn
                    (nvme-command c t 6 :nsid nsid :prp1 (nvme/identify c) :cdw10 0)
                    (let* ((id (nvme/identify c))
-                          (blocks (%nvme-ref64 id))
+                          (blocks (%word id))
                           (lba-format (logand (%mem-ref8 (+ id 26)) 15))
                           (lbads (%mem-ref8 (+ id 128 (* 4 lba-format) 2))))
                      (if (/= lbads 9)

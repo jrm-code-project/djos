@@ -39,8 +39,6 @@
   "CONS_END in the thread block; CONS_FREE is at offset 0, (@ :R13).")
 (defconstant +tls-next-address+ (djos-constants:static-address :tls-next)
   "The next unassigned TLS index (THREADS.md 4), shared by every thread.")
-(defconstant +runtime-root-slot+ (djos-constants:static-root :runtime-registry)
-  "Static root slot of the runtime's package registry.")
 
 (defconstant +tls-lock-address+ (djos-constants:static-address :tls-lock)
   "The spinlock over the TLS counter (D45 step 5); the kernel zeroes it at boot.")
@@ -55,8 +53,6 @@
   "TLS marker directing special-variable access to the global cell, distinct from +UNBOUND+.")
 (defparameter +closure-widetag+ (djos-constants:widetag :closure)
   "Header tag installed in a newly allocated vector before returning it as a function pointer.")
-(defparameter +symbol-widetag+ (djos-constants:widetag :symbol)
-  "Low header byte identifying heap symbols independently of their TLS index.")
 
 (defun fixnum-value (n)
   "Encode N as a target fixnum with a zero tag bit. The caller checks the signed 63-bit range."

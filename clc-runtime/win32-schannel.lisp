@@ -23,7 +23,8 @@
 
 (defparameter +w-tls-statuses+
   '((:name-mismatch . #x80090322) (:untrusted-root . #x80090325) (:bad-signature . #x80090325) (:expired . #x80090328)
-    (:bad-certificate . #x80090327) (:certificate-required . #x80090327)
+    (:bad-certificate . #x80090327) (:critical-extension . #x80090327) (:invalid-ca . #x80090325) (:wrong-usage . #x80090349)
+    (:certificate-required . #x80090327)
     (:bad-record-mac . #x80090330) (:decrypt-error . #x80090330) (:protocol-version . #x80090331)
     (:alert . #x80090326) (:unexpected-message . #x80090326) (:decode-error . #x80090326))
   "The SECURITY_STATUS of a TLS-ERROR's reason; any other is SEC_E_INTERNAL_ERROR.")
@@ -358,7 +359,7 @@ server's certificate (a CERT_CONTEXT the program frees) and the cipher's informa
                    +sec-e-ok+)
              (35 (let ((protocol (tls/protocol tls)))
                    (w-put-u32 buffer (if protocol 1 0)) (w-put-u32 (+ buffer 4) 2)
-                   (w-write (+ buffer 8) (concat-octets (vector (length (or protocol ""))) (map '(vector (unsigned-byte 8)) #'char-code (or protocol ""))))
+                   (w-write (+ buffer 8) (concat-octets (vector (length (or protocol ""))) (ascii-octets (or protocol ""))))
                    +sec-e-ok+))
              ((#x53 #x55)                ; SECPKG_ATTR_REMOTE_CERT_CONTEXT, _REMOTE_CERT_CHAIN
               (let ((certificates (tls/certificates tls)))
@@ -575,6 +576,9 @@ them, NUL-separated, with CERT_NAME_SEARCH_ALL_NAMES_FLAG), or the attribute who
 (defconstant +w-trust-not-time-valid+ #x1 "CERT_TRUST_IS_NOT_TIME_VALID.")
 (defconstant +w-trust-not-signature-valid+ #x8 "CERT_TRUST_IS_NOT_SIGNATURE_VALID.")
 (defconstant +w-trust-untrusted-root+ #x20 "CERT_TRUST_IS_UNTRUSTED_ROOT.")
+(defconstant +w-trust-not-valid-for-usage+ #x10 "CERT_TRUST_IS_NOT_VALID_FOR_USAGE.")
+(defconstant +w-trust-invalid-basic-constraints+ #x400 "CERT_TRUST_INVALID_BASIC_CONSTRAINTS.")
+(defconstant +w-trust-not-supported-critical-extension+ #x8000000 "CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT.")
 (defconstant +w-trust-partial-chain+ #x10000 "CERT_TRUST_IS_PARTIAL_CHAIN.")
 
 (defun w-chain-status (leaf others time)
@@ -586,6 +590,9 @@ them, NUL-separated, with CERT_NAME_SEARCH_ALL_NAMES_FLAG), or the attribute who
                                                                         :time (certificate/not-before leaf))
                   (values (logior +w-trust-not-time-valid+ (if (eq verdict :ok) 0 +w-trust-untrusted-root+)) (or chain (list leaf)))))
       (:bad-signature (values +w-trust-not-signature-valid+ (list leaf)))
+      (:invalid-ca (values (logior +w-trust-invalid-basic-constraints+ +w-trust-partial-chain+) (list leaf)))
+      (:wrong-usage (values (logior +w-trust-not-valid-for-usage+ +w-trust-partial-chain+) (list leaf)))
+      (:critical-extension (values (logior +w-trust-not-supported-critical-extension+ +w-trust-partial-chain+) (list leaf)))
       (t (values (logior +w-trust-untrusted-root+ +w-trust-partial-chain+) (list leaf))))))
 
 (defun w-universal-of-filetime (filetime)

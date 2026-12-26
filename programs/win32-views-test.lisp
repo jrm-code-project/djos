@@ -11,45 +11,6 @@
 (defparameter *program* (djos-system::run-program "/views.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&VIEWS-TIMEOUT~%")))
-
-(defparameter *colors*
-  '((:red 255 0 0) (:green 0 255 0) (:blue 0 0 255) (:yellow 255 255 0) (:cyan 0 255 255) (:white 255 255 255)
-    (:gray 128 128 128))
-  "The colors the program and the controls paint with.")
-
-(defun color-at (x y)
-  "The name of the color at the screen point X, Y, or the pixel."
-  (let ((pixel (djos-system::canvas-pixel djos-system::*w-screen* x y)))
-    (or (car (find-if (lambda (c) (= pixel (djos-system::w-color (second c) (third c) (fourth c)))) *colors*)) pixel)))
-
-(defun count-color (name x y width height)
-  "How many pixels of the screen rectangle X, Y, WIDTH, HEIGHT are the color NAME."
-  (let ((n 0))
-    (dotimes (dy height n)
-      (dotimes (dx width)
-        (when (eq (color-at (+ x dx) (+ y dy)) name) (incf n))))))
-
-(defparameter *main* nil)
-
-(defun control (id)
-  "The WIN32-CONTROLS entry of the main window's control ID."
-  (find id (win32-controls (first *main*)) :key #'second))
-
-(defun corner (id)
-  "The screen point of control ID's top left corner."
-  (subseq (fifth (control id)) 0 2))
-
-(defun middle (entry)
-  "The screen point in the middle of a WIN32-CONTROLS entry."
-  (destructuring-bind (x y width height) (fifth entry) (list (+ x (floor width 2)) (+ y (floor height 2)))))
-
-(defun click (point) (win32-click (first point) (second point)) (settle))
-(defun key (vk) (win32-key vk) (settle))
-(defun type-text (text) (win32-type text) (settle))
-
 (defun row-y (id k)
   "The screen y of the middle of row K of the list or tree view ID."
   (second (win32-common-row (first (control id)) k)))

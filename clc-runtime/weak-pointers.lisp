@@ -83,7 +83,7 @@ prevents a collection during the scan or a callback from being missed."
       (let ((seen (%mem-ref32 word)))
         (dolist (entry (take-finalizers))
           (handler-case (funcall (cdr entry))
-            (serious-condition () nil)))
+            (serious-condition (condition) (report-failure "a finalizer" condition))))
         (%wait-word word seen 0))
       (next))))
 

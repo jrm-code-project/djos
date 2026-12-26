@@ -25,10 +25,6 @@
 
 ;;; ---- octets (little-endian fields: bytes.lisp)
 
-(defun ntfs-octets (n)
-  "Allocate a fresh vector of N zero octets for NTFS data."
-  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
-
 (defun ntfs-signed (v i n)
   "The N-byte two's complement integer at I of V."
   (let ((x 0))
@@ -216,7 +212,7 @@ left as they are: zeros), at most 256 clusters a device read."
 
 (defun ntfs-read-range (fs a start count)
   "COUNT bytes of the uncompressed attribute A from byte START, zeros past its initialized size."
-  (let ((out (ntfs-octets count)))
+  (let ((out (zero-octets count)))
     (if (ntfs-attr-resident? a)
         (let ((v (ntfs-attr/value a)))
           (replace out v :start2 (min start (length v))))
@@ -226,7 +222,7 @@ left as they are: zeros), at most 256 clusters a device read."
           (when (plusp count)
             (if (zerop offset)
                 (ntfs-read-clusters fs a (floor start cb) clusters out 0)   ; straight into OUT
-                (let ((buffer (ntfs-octets (* clusters cb))))
+                (let ((buffer (zero-octets (* clusters cb))))
                   (ntfs-read-clusters fs a (floor start cb) clusters buffer 0)
                   (replace out buffer :start2 offset))))
           (let ((valid (- (ntfs-attr/initialized-size a) start)))
@@ -273,7 +269,7 @@ left as they are: zeros), at most 256 clusters a device read."
         ((and (logtest (ntfs-attr/flags a) #x0001) (plusp (ntfs-attr/compression-unit a)))
          (let* ((cb (ntfs-volume/cluster-bytes fs)) (size (ntfs-attr/data-size a))
                 (unit (ash 1 (ntfs-attr/compression-unit a))) (unit-bytes (* unit cb))
-                (out (ntfs-octets (* unit-bytes (ceiling size unit-bytes)))))
+                (out (zero-octets (* unit-bytes (ceiling size unit-bytes)))))
            (let ((clusters (floor (length out) cb)))
              (do ((vcn 0 (+ vcn unit))) ((>= vcn clusters))
                (let ((start (* vcn cb))
@@ -281,7 +277,7 @@ left as they are: zeros), at most 256 clusters a device read."
                  (dotimes (k unit) (when (ntfs-lcn-at a (+ vcn k)) (incf allocated)))
                  (cond ((= allocated unit) (ntfs-read-clusters fs a vcn unit out start))
                        ((plusp allocated)
-                        (let ((in (ntfs-octets (* allocated cb))))
+                        (let ((in (zero-octets (* allocated cb))))
                           (ntfs-read-clusters fs a vcn allocated in 0)
                           (ntfs-lznt1 in (length in) out start (+ start unit-bytes))))))))
            (let ((valid (ntfs-attr/initialized-size a)))

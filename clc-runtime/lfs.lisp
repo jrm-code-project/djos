@@ -24,10 +24,6 @@
 
 ;;; ---- octets, CRC-32, UTF-8 (little-endian fields: bytes.lisp)
 
-(defun lfs-octets (n)
-  "Allocate N zeroed octets for an LFS object or on-disk structure."
-  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
-
 (defvar *lfs-crc-table*
   (let ((table (make-array 256)))
     (dotimes (n 256 table)
@@ -67,7 +63,7 @@ kernel's routine, natively); on the host, where these forms load into DJOS-LFS, 
                           (push (logior #x80 (logand c 63)) bytes)))))
          string)
     ;; BYTES is in reverse: fill V from its end
-    (let* ((i (length bytes)) (v (lfs-octets i)))
+    (let* ((i (length bytes)) (v (zero-octets i)))
       (dolist (b bytes) (setq i (- i 1)) (setf (aref v i) b))
       v)))
 
@@ -166,7 +162,7 @@ tree; the in-memory bitmap and next-fit head guide allocation for copy-on-write 
 
 (defun lfs-read-object (fs ref)
   "The octets of the object REF, every extent's CRC checked."
-  (let* ((bytes (car ref)) (out (lfs-octets bytes)) (pos 0))
+  (let* ((bytes (car ref)) (out (zero-octets bytes)) (pos 0))
     (dolist (e (cdr ref) out)
       (let ((data (lfs-read-blocks fs (first e) (second e))))
         (unless (= (lfs-crc32 data) (third e))
@@ -184,7 +180,7 @@ tree; the in-memory bitmap and next-fit head guide allocation for copy-on-write 
           (mapcar (lambda (run)
                     (destructuring-bind (start count &rest more) run
                       (declare (ignore more))
-                      (let ((data (lfs-octets (* count +lfs-block+))))
+                      (let ((data (zero-octets (* count +lfs-block+))))
                         (replace data octets :start2 pos :end2 (min bytes (+ pos (length data))))
                         (setq pos (+ pos (length data)))
                         (lfs-write-blocks fs start data)
@@ -256,7 +252,7 @@ kind."
   "Serialize ENTRIES as an LFSD directory with UTF-8 names, modification times and object
 references."
   (let* ((names (mapcar (lambda (e) (lfs-utf8 (lfs-entry/name e))) entries))
-         (v (lfs-octets (+ 8 (fold-left (lambda (sum e name)
+         (v (zero-octets (+ 8 (fold-left (lambda (sum e name)
                                            (+ sum 11 (length name) (lfs-ref-size (lfs-entry/ref e))))
                                          0 entries names))))
          (i 8))
@@ -335,7 +331,7 @@ references."
 (defun lfs-superblock-octets (fs sequence root live)
   "Build a checksummed superblock for SEQUENCE, root reference ROOT and LIVE blocks, rejecting a
 root with too many extents."
-  (let ((v (lfs-octets +lfs-block+)) (label (lfs-utf8 (lfs-volume/label fs))))
+  (let ((v (zero-octets +lfs-block+)) (label (lfs-utf8 (lfs-volume/label fs))))
     (when (> (length (cdr root)) +lfs-root-extents+)
       (signal-lfs-error "the root directory has ~D extents" (length (cdr root))))
     (replace v (lfs-utf8 "DJOSLFS1"))
@@ -400,7 +396,7 @@ written, the blocks this change allocated are free again and the volume is as it
 
 (defun lfs-volume-id ()
   "Derive a 16-byte volume identifier from universal and internal real time."
-  (let ((v (lfs-octets 16)) (n (+ (* (get-universal-time) 1000003) (get-internal-real-time))))
+  (let ((v (zero-octets 16)) (n (+ (* (get-universal-time) 1000003) (get-internal-real-time))))
     (dotimes (i 16 v) (setf (aref v i) (logand (ash n (* -5 i)) 255)))))
 
 (defun lfs-format (read write flush blocks &key (label "lfs"))
@@ -409,9 +405,9 @@ written, the blocks this change allocated are free again and the volume is as it
   (when (< blocks 16) (signal-lfs-error "~D blocks are too few for an LFS volume" blocks))
   (let ((fs (make-lfs-volume :read-fn read :write-fn write :flush-fn flush :blocks blocks
                               :label label :id (lfs-volume-id)
-                              :bitmap (lfs-octets (ceiling blocks 8)))))
+                              :bitmap (zero-octets (ceiling blocks 8)))))
     (lfs-mark fs 0 t) (lfs-mark fs 1 t)
-    (lfs-write-blocks fs 0 (lfs-octets (* 2 +lfs-block+)))
+    (lfs-write-blocks fs 0 (zero-octets (* 2 +lfs-block+)))
     (lfs-flush fs)
     (let ((root (make-lfs-node nil '())))
       (setf (lfs-node/dirty root) t)
@@ -466,7 +462,7 @@ LFS-ERROR when neither superblock is valid."
     (let ((fs (make-lfs-volume :read-fn read :write-fn write :flush-fn flush :blocks blocks
                                 :sequence (getf super :sequence) :head (getf super :head)
                                 :label (getf super :label) :id (getf super :id)
-                                :root (getf super :root) :bitmap (lfs-octets (ceiling blocks 8)))))
+                                :root (getf super :root) :bitmap (zero-octets (ceiling blocks 8)))))
       (lfs-mark fs 0 t) (lfs-mark fs 1 t)
       (handler-case
           (progn (lfs-mark-tree fs (lfs-volume/root fs) nil)
@@ -481,7 +477,7 @@ LFS-ERROR when neither superblock is valid."
   "Reads every object of FS and checks every CRC and the free map: the files, the directories and the
 live blocks; signals LFS-ERROR on damage."
   (let ((copy (make-lfs-volume :read-fn (lfs-volume/read-fn fs) :write-fn (lfs-volume/write-fn fs) :flush-fn (lfs-volume/flush-fn fs)
-                                :blocks (lfs-volume/blocks fs) :bitmap (lfs-octets (ceiling (lfs-volume/blocks fs) 8)))))
+                                :blocks (lfs-volume/blocks fs) :bitmap (zero-octets (ceiling (lfs-volume/blocks fs) 8)))))
     (lfs-mark copy 0 t) (lfs-mark copy 1 t)
     (multiple-value-bind (files directories) (lfs-mark-tree copy (lfs-volume/root fs) t)
       (unless (= (lfs-volume/live copy) (lfs-volume/live fs))

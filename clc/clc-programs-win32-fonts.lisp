@@ -297,15 +297,14 @@ pixels back; every line it prints is the one Windows 11 printed."
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/drawing.lisp")
                      (error (e) (format t "~&DRAWING-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/drawing.lisp" (uiop:read-file-string
-                                                                   (asdf:system-relative-pathname "djos-clc" "programs/win32-drawing-test.lisp"))))
+                 :extra-files (append (list (win32-script "/drawing.lisp" "win32-drawing-test"))
                                       (win32-fixture-files '("drawing"))
                                       (inconsolata-extra-files "/w/"))
                  :memory 1024 :timeout 300)))
     (dolist (line '("ADDED 2" "DASH 1" "CAPS 1 1 1 1" "JOINS 1 1 1" "PIE 1 1 1" "ARC 1 0" "CHORD 1 1"
                     "FONT Inconsolata 60 13 35 60" "TEXT 1 1 1" "DRAWING-EXIT" "DRAWING-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("DRAWING-ERROR" "DRAWING-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("DRAWING-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
 (test win32-fonts
@@ -320,8 +319,7 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/fonts.lisp")
                      (error (e) (format t "~&FONTS-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/fonts.lisp" (uiop:read-file-string
-                                                                 (asdf:system-relative-pathname "djos-clc" "programs/win32-fonts-test.lisp"))))
+                 :extra-files (append (list (win32-script "/fonts.lisp" "win32-fonts-test"))
                                       (win32-fixture-files '("fonts"))
                                       (font-test-files "/w/"))
                  :memory 1024 :timeout 300)))
@@ -355,5 +353,5 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                         "MVAR SegUIVar.ttf 1049 1049 1049 1049 1049 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024")
                       '("WIN-FONTS-ABSENT"))))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("FONTS-ERROR" "FONTS-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("FONTS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

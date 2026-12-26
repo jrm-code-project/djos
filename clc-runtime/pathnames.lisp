@@ -31,14 +31,18 @@
       (write-string (namestring pathname) stream)))
 
 (defun pathname-equal (a b)
-  "Compare all six pathname components and whether the pathnames are logical."
+  "Compare all six pathname components and whether the pathnames are logical.  A physical file has only its newest
+version, so for one no version and :NEWEST are the same: its namestring cannot tell them apart."
   (and (equal (pathname-host a) (pathname-host b))
        (equal (pathname-device a) (pathname-device b))
        (equal (pathname-directory a) (pathname-directory b))
        (equal (pathname-name a) (pathname-name b))
        (equal (pathname-type a) (pathname-type b))
-       (equal (pathname-version a) (pathname-version b))
-       (eq (logical-pathname? a) (logical-pathname? b))))
+       (eq (logical-pathname? a) (logical-pathname? b))
+       (or (equal (pathname-version a) (pathname-version b))
+           (and (not (logical-pathname? a))
+                (member (pathname-version a) '(nil :newest)) (member (pathname-version b) '(nil :newest))
+                t))))
 
 (defvar *default-pathname-defaults* (build-pathname nil nil '(:absolute) nil nil nil)
   "Default pathname for merging incomplete file specifications, initially the root directory.")
@@ -815,6 +819,25 @@ an unexpected short read (e.g. concurrent truncation) is a file error."
                       at))))))
     s))
 
+(defun octets-extend? (octets prefix)
+  "Whether the octet vector OCTETS begins with the octet vector PREFIX."
+  (let ((left (%octet-data octets)) (right (%octet-data prefix)) (end (length prefix)))
+    (and (<= end (length octets))
+         (let next ((i 0))
+           (cond ((>= i end) t)
+                 ((= (%octet-ref left i) (%octet-ref right i)) (next (+ i 1)))
+                 (t nil))))))
+
+(defun store-changed-file (key mount original octets)
+  "Store OCTETS as the contents of the file KEY on MOUNT, whose entry is ORIGINAL (NIL when it is new).  When OCTETS only
+add to the end of what is there and the volume writes ranges, write just the addition: the volume records the new size
+last, so a crash leaves the old file or the new one, as replacing it does.  A change to the old bytes replaces the file,
+since written in place it could be left half done."
+  (let ((old (and original (native-operation? mount :write-range) (contents-octets (car original)))))
+    (if (and old (< (length old) (length octets)) (octets-extend? octets old))
+        (mount-call mount :write-range key (length old) (octet-subseq octets (length old) (length octets)))
+        (store-file key octets))))
+
 (defun file-snapshot-current? (key mount original revision)
   "Compare under the commit lock. Memory entries are replaced, never edited.
 Mounted timestamps can collide, even for different writes to the same name."
@@ -823,7 +846,9 @@ Mounted timestamps can collide, even for different writes to the same name."
            (or (= revision *file-revision*)
                (let ((current (mount-call mount :entry key)))
                  (or (eq original current)
-                     (and original current (not (mismatch (car original) (car current)))))))
+                     (and original current
+                          (let ((left (contents-octets (car original))) (right (contents-octets (car current))))
+                            (and (= (length left) (length right)) (octets-extend? right left)))))))
            (eq original (gethash key *files*)))))
 
 (defun file-committer (key mount original revision data)
@@ -834,7 +859,7 @@ Mounted timestamps can collide, even for different writes to the same name."
       (unless (call-with-file-commit
                (lambda ()
                  (when (file-snapshot-current? key mount original revision)
-                   (store-file key stored)
+                   (if mount (store-changed-file key mount original stored) (store-file key stored))
                    (setq original (if mount (cons stored nil) (gethash key *files*))
                          revision *file-revision*)
                    t)))
@@ -940,7 +965,7 @@ Mounted timestamps can collide, even for different writes to the same name."
       ;; :IF-DOES-NOT-EXIST :CREATE makes an empty file for a probe as well
       (when (and (eq direction :probe) (null entry))
         (store-file key ""))
-      (when (eq direction :probe) (setf (stream/open s) nil))
+      (when (eq direction :probe) (seal-stream s))
       (when writing
         (setf (stream/close-fn s) (file-committer key mount original revision data)))
       s)))
@@ -968,7 +993,9 @@ Mounted timestamps can collide, even for different writes to the same name."
   "Evaluate forms from a stream or file, or link and run a named native FASL."
   (declare (ignore external-format))
   (if (streamp filespec)
-      (load-stream filespec print)
+      (progn
+        (when verbose (format t "~&; loading ~A~%" filespec))
+        (load-stream filespec print))
       (let* ((pathname (merge-pathnames filespec))
              (true (probe-file pathname)))
         (when (and (not true) (null (pathname-type pathname)))
@@ -1024,7 +1051,7 @@ Mounted timestamps can collide, even for different writes to the same name."
          (*compile-file-pathname* input)
          (*compile-file-truename* (truename input))
          (*package* *package*) (*readtable* *readtable*)
-         (eof (list nil)) (failure nil)
+         (eof (list nil)) (warnings? nil) (failure? nil)
          ;; each literal object is created once per file
          (*load-refs* (make-hash-table :test 'eq)))
     (when verbose (format t "~&; compiling ~A~%" (namestring *compile-file-truename*)))
@@ -1034,10 +1061,13 @@ Mounted timestamps can collide, even for different writes to the same name."
         (do () (nil)
           (let ((form (read in nil eof)))
             (when (eq form eof) (return))
-            (handler-case (compile-time-effects form)
-              (error (e) (setq failure t) (warn "~A" e)))
+            (handler-bind ((warning (lambda (w)
+                                      (setq warnings? t)
+                                      (unless (typep w 'style-warning) (setq failure? t)))))
+              (handler-case (compile-time-effects form)
+                (error (e) (warn "~A" e))))
             (write-compiled-form (load-time-form form) out)))))
-    (values (truename output) failure failure)))
+    (values (truename output) warnings? failure?)))
 
 ;;; ---- literal objects in compiled files (CLHS 3.2.4.4, MAKE-LOAD-FORM)
 ;;; An object MAKE-LOAD-FORM describes is written as its creation form, then its initialization

@@ -144,7 +144,7 @@ address, or 0 for a type DJOS does not make arrays of."
     (8 (w-free-variant-element at 8))
     (12 (w-clear-propvariant at))
     ((9 13) (w-interface-release (w-u64 at))))
-  (w-write at (w-byte-array (or (w-safe-array-element-bytes vt) 0))))
+  (w-write at (zero-octets (or (w-safe-array-element-bytes vt) 0))))
 
 (defun w-safe-array-clear-data (array)
   "Free what ARRAY's elements hold."
@@ -185,11 +185,11 @@ SafeArrayCreate took, which varies fastest), or NIL when one is out of its bound
 
 (define-win32 w-safe-array-alloc-descriptor ("oleaut32.dll" "SafeArrayAllocDescriptor") ((dimensions :uint) out)
   "A new SAFEARRAY descriptor of DIMENSIONS, no data, at OUT: S_OK, E_INVALIDARG for none."
-  (if (zerop dimensions) #x80070057 (progn (w-put-u64 out (w-safe-array-descriptor dimensions)) 0)))
+  (if (zerop dimensions) +w-e-invalid-argument+ (progn (w-put-u64 out (w-safe-array-descriptor dimensions)) 0)))
 
 (define-win32 w-safe-array-allocate-data ("oleaut32.dll" "SafeArrayAllocData") (array)
   "Room for the elements of the descriptor ARRAY (its element size and bounds set): S_OK."
-  (if (zerop array) #x80070057 (progn (w-safe-array-alloc-data array) 0)))
+  (if (zerop array) +w-e-invalid-argument+ (progn (w-safe-array-alloc-data array) 0)))
 
 (define-win32 w-safe-array-destroy ("oleaut32.dll" "SafeArrayDestroy") (array)
   "Free ARRAY and what it holds: S_OK, DISP_E_ARRAYISLOCKED while it is locked."
@@ -238,24 +238,24 @@ UPPER? bound at OUT: S_OK, or DISP_E_BADINDEX."
 
 (define-win32 w-safe-array-lock ("oleaut32.dll" "SafeArrayLock") (array)
   "Count a lock of ARRAY: S_OK."
-  (if (zerop array) #x80070057 (progn (w-put-u32 (+ array 8) (1+ (w-u32 (+ array 8)))) 0)))
+  (if (zerop array) +w-e-invalid-argument+ (progn (w-put-u32 (+ array 8) (1+ (w-u32 (+ array 8)))) 0)))
 
 (define-win32 w-safe-array-unlock ("oleaut32.dll" "SafeArrayUnlock") (array)
   "Let go of a lock of ARRAY: S_OK, E_UNEXPECTED when it has none."
-  (cond ((zerop array) #x80070057)
-        ((zerop (w-u32 (+ array 8))) #x8000FFFF)
+  (cond ((zerop array) +w-e-invalid-argument+)
+        ((zerop (w-u32 (+ array 8))) +w-e-unexpected+)
         (t (w-put-u32 (+ array 8) (1- (w-u32 (+ array 8)))) 0)))
 
 (define-win32 w-safe-array-access-data ("oleaut32.dll" "SafeArrayAccessData") (array out)
   "Lock ARRAY and put its data's address at OUT: S_OK."
   (if (zerop array)
-      #x80070057
+      +w-e-invalid-argument+
       (progn (w-put-u32 (+ array 8) (1+ (w-u32 (+ array 8)))) (w-put-u64 out (w-u64 (+ array 16))) 0)))
 
 (define-win32 w-safe-array-unaccess-data ("oleaut32.dll" "SafeArrayUnaccessData") (array)
   "Let go of SafeArrayAccessData's lock of ARRAY: S_OK, E_UNEXPECTED when it has none."
-  (cond ((zerop array) #x80070057)
-        ((zerop (w-u32 (+ array 8))) #x8000FFFF)
+  (cond ((zerop array) +w-e-invalid-argument+)
+        ((zerop (w-u32 (+ array 8))) +w-e-unexpected+)
         (t (w-put-u32 (+ array 8) (1- (w-u32 (+ array 8)))) 0)))
 
 (define-win32 w-safe-array-ptr-of-index ("oleaut32.dll" "SafeArrayPtrOfIndex") (array indices out)
@@ -299,12 +299,12 @@ the interface (counted), for VARIANTs the VARIANT's address (copied), else the d
                   ((9 13) (w-interface-add-ref (w-u64 source)) (w-put-u64 target (w-u64 source)))
                   (t (w-write target (w-read source size))))))))
         (w-put-u64 out copy)
-        (if (zerop copy) #x8007000E 0))))
+        (if (zerop copy) +w-e-out-of-memory+ 0))))
 
 (define-win32 w-safe-array-get-vartype ("oleaut32.dll" "SafeArrayGetVartype") (array out)
   "ARRAY's element type at OUT: S_OK, or E_INVALIDARG when it does not say."
   (let ((vt (and (/= array 0) (w-safe-array-vt array))))
-    (if vt (progn (w-put-u16 out vt) 0) #x80070057)))
+    (if vt (progn (w-put-u16 out vt) 0) +w-e-invalid-argument+)))
 
 ;;; ---- VARIANTs
 
@@ -329,12 +329,12 @@ counted, a reference as it is): S_OK, or DISP_E_BADVARTYPE for a type DJOS does 
 (define-win32 w-variant-clear ("oleaut32.dll" "VariantClear") (variant)
   "Free what the VARIANT at VARIANT holds (a reference's target is not its) and make it VT_EMPTY: S_OK."
   (cond ((zerop variant) 0)
-        ((logtest (w-u16 variant) #x4000) (w-write variant (w-byte-array 24)) 0)
-        ((member (w-u16 variant) '(9 13)) (w-interface-release (w-u64 (+ variant 8))) (w-write variant (w-byte-array 24)) 0)
+        ((logtest (w-u16 variant) #x4000) (w-write variant (zero-octets 24)) 0)
+        ((member (w-u16 variant) '(9 13)) (w-interface-release (w-u64 (+ variant 8))) (w-write variant (zero-octets 24)) 0)
         (t (w-clear-propvariant variant))))
 
 (define-win32 w-variant-copy ("oleaut32.dll" "VariantCopy") (target source)
   "TARGET freed (VariantClear), then a copy of the VARIANT at SOURCE (W-VARIANT-COPY-INTO): S_OK."
   (unless (= target source)
-    (if (logtest (w-u16 target) #x4000) (w-write target (w-byte-array 24)) (w-clear-propvariant target))
+    (if (logtest (w-u16 target) #x4000) (w-write target (zero-octets 24)) (w-clear-propvariant target))
     (w-variant-copy-into target source)))

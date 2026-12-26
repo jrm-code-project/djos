@@ -41,7 +41,7 @@
 
 (defun store-record (index address size name)
   "Encode a directory sector. Sector zero describes the disk instead of a segment."
-  (let ((bytes (lfs-octets 512)) (text (lfs-utf8 name)))
+  (let ((bytes (zero-octets 512)) (text (lfs-utf8 name)))
     (unless (<= 1 (length text) 478) (error "Invalid store name length"))
     (replace bytes (lfs-utf8 "DJOSSLS1"))
     (put-u32 bytes 8 index)
@@ -247,7 +247,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
 
 (defun sls-anchor (disk generation count)
   "Build a clean or redo anchor. Generation zero is the formatter's original first sector."
-  (let ((bytes (lfs-octets 512)))
+  (let ((bytes (zero-octets 512)))
     (replace bytes (lfs-utf8 "DJOS-ORTHOGONAL-"))
     (put-u16 bytes #.(+ djos-constants:+sls-sb-hash+ 32) #.djos-constants:+sls-version-tag+)
     (put-u64 bytes #.djos-constants:+sls-sb-pages+ (ash (- (block-device/sectors disk) +sls-log-sector+) -3))
@@ -272,7 +272,7 @@ already be there: a crash keeps the old root and generation, not the old bytes. 
   "Under the pager lock, stage a page without changing the last committed home copy."
   (when (page-store/committing store) (error "SLS commit interrupted; reboot for recovery"))
   (let* ((index (gethash page (page-store/staged store)))
-         (record (lfs-octets 4608)))
+         (record (zero-octets 4608)))
     (put-u64 record 0 (store-sector page))
     (put-u64 record 8 (1+ (page-store/generation store)))
     (put-u32 record 16 index)
@@ -416,7 +416,7 @@ intervals retain the original slot-zero addresses and overlap checks."
   "With the store locked, freeze PAGE across CPUs before copying. Failed writes stay dirty."
   (when (eq :dirty (gethash page (page-store/pages store)))
     (%region-protect page 1 1)
-    (let* ((bytes (lfs-octets +region-page+)) (data (%octet-data bytes)))
+    (let* ((bytes (zero-octets +region-page+)) (data (%octet-data bytes)))
       (let next ((i 0))
         (when (< i +region-page+)
           (%octet-set data i (%mem-ref8 (+ page i)))
@@ -705,7 +705,7 @@ even stale candidates must match four bytes inside the current chunk."
 (defun write-listener-checkpoint! (disk length producer)
   "Stream an LZ image to the inactive bank, flush, and switch the UEFI resume descriptor."
   (let* ((sector #.djos-constants:+sls-resume-sector+)
-         (old (block-read disk sector 1)) (record (lfs-octets 512))
+         (old (block-read disk sector 1)) (record (zero-octets 512))
          (bank (if (and (= (u64 old 0) #.djos-constants:+sls-resume-magic+)
                         (zerop (little-endian-u32 old 8))) 1 0))
          (lba (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+)))
@@ -795,7 +795,7 @@ checkpoint's :ACTIVE bank (0 or 1), :EXPANDED and :STORED byte counts, or :ACTIV
 (defun discard-checkpoint! ()
   "Disable cold listener resumption on this disk, without deleting committed arena pages."
   (let ((disk (page-store/device (or *sls* (error "No arena disk")))))
-    (block-write disk #.djos-constants:+sls-resume-sector+ (lfs-octets 512))
+    (block-write disk #.djos-constants:+sls-resume-sector+ (zero-octets 512))
     (block-flush disk)))
 
 (defvar *checkpoint-lock* (make-mutex :name "system checkpoint")

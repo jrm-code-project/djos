@@ -118,7 +118,7 @@ at zero, alias DJOS-LAP to LAP and emit macro definitions for target loading."
   "The DMA pool of the kernel SELFHOST-BOOT boots on the genesis path.")
 
 (defun selfhost-boot (script &key (timeout 3600) extra-files (expect "DJOS: compiled code returned"))
-  "Boot a 2 GiB guest with the compiler source, stage-0 FASL, EXTRA-FILES
+  "Boot a 4 GiB guest with the compiler source, stage-0 FASL, EXTRA-FILES
 and SCRIPT text as /src/script.lisp.  Use warm modules when *GENESIS-BOOT*
 is true and a single runtime unit otherwise.  Return serial output from the
 boot harness, passing EXPECT as its marker and TIMEOUT in seconds."
@@ -128,7 +128,7 @@ boot harness, passing EXPECT as its marker and TIMEOUT in seconds."
     (let ((compiler (host-compiler-unit)))
       (return-from selfhost-boot
         (boot-split (list (run-initrd-script-form "/src/script.lisp"))
-                    :unit-name "SCRIPT" :timeout timeout :expect expect :memory 16384
+                    :unit-name "SCRIPT" :timeout timeout :expect expect :memory 4096
                     :dma-pool-bytes *selfhost-dma-pool-bytes*
                     :extra-files (append (list (cons "/src/script.lisp" script)
                                                (cons "/src/compiler.lisp" (compiler-source-text))
@@ -176,6 +176,13 @@ SB-.  Visit each cons once so shared or circular source need not be copied."
                       (pushnew y found)))))
       (walk x))
     found))
+
+(test constants-are-not-assigned
+  "SETQ of NIL, T, a keyword or no symbol is a compile-time error (it stopped the machine, its card mark being outside the
+card table), and a constant's name can still be a lexical variable's."
+  (dolist (name '(nil t :key 5))
+    (signals error (djos-clc:compile-unit-to-lap `((defun assigns-a-constant (y) (setq ,name y))) :name "T")))
+  (is (consp (djos-clc:compile-unit-to-lap '((defvar *assigned* 0) (defun assigns (y) (setq *assigned* y y 1))) :name "T"))))
 
 (test compiler-source-is-portable
   "Read as the target reads it, the compiler's source names nothing of SBCL's (but the host reader's
@@ -357,6 +364,95 @@ file's stand-ins, made to be replaced, and two older cases."
   "No runtime file replaces another's function by using its name again (RUNTIME-FUNCTIONS-DEFINED-TWICE)."
   (is (null (runtime-functions-defined-twice)) "defined twice: ~S" (runtime-functions-defined-twice)))
 
+;;; What an image restores but the machine does not (D65, *BOOT-STATE*).  A variable that describes one boot and is
+;;; left out has no symptom until an image is restored (the clocks' were, until 2026-12-26), so every variable the
+;;; runtime changes as it runs must be in *BOOT-STATE* or declared here to outlive its boot.
+
+(defun runtime-changed-variables ()
+  "The variables of *RUNTIME-FILES* that running code changes, (name . file) each: a DEFVAR or DEFPARAMETER set by
+SETQ, SETF, PUSH and their like inside a function, or whose first value is a table, an array or a structure; locks
+are left out, a dead owner's being taken over (BEGIN-BOOT-THREADS)."
+  (let ((defined '()) (changed (make-hash-table :test #'eq)))
+    (labels ((note (place)
+               (when (symbolp place) (setf (gethash place changed) t)))
+             (walk (form)
+               (when (consp form)
+                 (let ((arguments (rest form)))
+                   (when (and (symbolp (first form)) (consp arguments))
+                     (case (intern (symbol-name (first form)) "KEYWORD")
+                       ((:setq :setf) (do ((rest arguments (and (consp (cdr rest)) (cddr rest)))) ((not (consp rest))) (note (first rest))))
+                       ((:push :pushnew) (when (consp (rest arguments)) (note (second arguments))))
+                       ((:pop :incf :decf) (note (first arguments)))
+                       (:multiple-value-setq (when (listp (first arguments)) (mapc #'note (first arguments)))))))
+                 (do ((rest form (cdr rest))) ((atom rest)) (walk (car rest)))))
+             (operator? (form names)
+               (and (consp form) (symbolp (first form)) (member (symbol-name (first form)) names :test #'string=)))
+             (container? (value)
+               (and (consp value) (symbolp (first value))
+                    (let ((name (symbol-name (first value))))
+                      (and (> (length name) 5) (string= "MAKE-" name :end2 5) (string/= name "MAKE-MUTEX")
+                           (string/= name "MAKE-SYMBOL")))))
+             (toplevel (form file)
+               (cond ((operator? form '("PROGN" "EVAL-WHEN")) (dolist (f (rest form)) (toplevel f file)))
+                     ((operator? form '("DEFVAR" "DEFPARAMETER"))
+                      (push (cons (second form) file) defined)
+                      (when (container? (third form)) (note (second form))))
+                     ;; done once as the file loads, not by running code
+                     ((operator? form '("SETQ" "SETF" "PUSH" "PUSHNEW")) nil)
+                     (t (walk form)))))
+      (dolist (file *runtime-files*)
+        (dolist (form (runtime-file-forms file)) (toplevel form file))))
+    (remove-if-not (lambda (entry) (gethash (car entry) changed)) (nreverse defined))))
+
+(defun runtime-boot-state-variables ()
+  "The names *BOOT-STATE*'s definition (system.lisp) lists."
+  (let ((definition (find-if (lambda (form) (and (consp form) (consp (cdr form)) (symbolp (second form))
+                                                 (string= (symbol-name (second form)) "*BOOT-STATE*")))
+                             (runtime-file-forms "system"))))
+    (mapcar #'car (second (third definition)))))
+
+(defparameter *variables-that-outlive-a-boot*
+  '(;; what is defined: macros, types, classes, methods, constants' values, advice, foreign functions
+    "*setf-expanders*" "*setf-expansion-functions*" "*structures*" "*deftypes*" "*condition-slots*" "*compiler-macros*"
+    "*static-plists*" "*dispatch-epoch*" "*classes*" "*raw-objects*" "*eql-specializers*" "*method-combinations*"
+    "*documentation*" "*modules*" "*advised-functions*" "*foreign-definitions*" "*foreign-callbacks*" "*p256*" "*p384*"
+    "*crc-table*" "*system-calls*" "*hypervisor-backends*" "*nt-added-exports*" "*standard-readtable*"
+    "*file-generic-mapping*" "*everyone-sid*" "*creator-owner-sid*" "*authenticated-users-sid*" "*local-system-sid*"
+    "*administrators-sid*" "*users-sid*"
+    ;; the user's: the listener's history, files in memory, trust, the registry, atoms, fonts read
+    "*" "**" "***" "+" "++" "+++" "-" "*logical-hosts*" "*files*" "*directories*" "*tls-trusted-roots*" "*w-registry*"
+    "*w-atoms*" "*w-font-faces*" "*w-font-files*" "*w-system-font*" "*w-dialog-class*" "*console-font*" "*netvsc-trace*"
+    ;; numbers that only have to differ from those before
+    "*gensym-counter*" "*gentemp-counter*" "*random-state*" "*identity-counter*" "*file-clock*" "*file-revision*"
+    "*load-ref-counter*" "*next-pid*" "*page-cache-generation*" "*w-next-handle*" "*w-fronts*" "*w-next-port*"
+    "*code-names-units*"
+    ;; bound anew by whoever uses them, so the global value stays as it was
+    "*loop-tokens*" "*loop-name*" "*loop-vars*" "*loop-prologue*" "*loop-initially*" "*loop-body*" "*loop-steps*"
+    "*loop-epilogue*" "*loop-result*" "*loop-accumulators*" "*loop-terminating*" "*loop-user-vars*" "*labels*"
+    "*circle-counter*" "*circle-scratch*" "*format-arguments*" "*format-pprint-count*" "*loaded-objects*" "*inspected*"
+    "*amb-failure*" "*lfs-allocated*" "*w-args*" "*w-return-xmm0*" "*w-alertable*" "*listener-reading*"
+    ;; the console's stream object, whose functions reach the devices through *BOOT-STATE*'s variables
+    "*console*"
+    ;; made right by %IMAGE-START itself or by a function in *INIT-HOOKS*
+    "*boot-token*" "*current-thread*" "*main-thread*" "*finalizers*" "*finalizer-lock*" "*finalizer-thread*"
+    "*identities*" "*listener-continuation*" "*w-clipboard*" "*w-drag-images*" "*w-dialogs*" "*w-controls*")
+  "The runtime's changing variables that an image rightly restores as they were saved, by the reason why.")
+
+(test image-state-is-declared
+  "Every variable the runtime changes as it runs is reset when an image starts (*BOOT-STATE*) or is known to outlive
+its boot (*VARIABLES-THAT-OUTLIVE-A-BOOT*), and neither list names one that is gone."
+  (let* ((changed (mapcar (lambda (entry) (string-downcase (symbol-name (car entry)))) (runtime-changed-variables)))
+         (reset (mapcar (lambda (name) (string-downcase (symbol-name name))) (runtime-boot-state-variables)))
+         (undeclared (set-difference changed (append reset *variables-that-outlive-a-boot*) :test #'string=))
+         (text (apply #'concatenate 'string (mapcar #'runtime-source-text *runtime-files*))))
+    (is (null undeclared) "in neither *BOOT-STATE* nor *VARIABLES-THAT-OUTLIVE-A-BOOT*: ~S" undeclared)
+    (is (null (intersection reset *variables-that-outlive-a-boot* :test #'string=)))
+    (is (= (length reset) (length (remove-duplicates reset :test #'string=))) "*BOOT-STATE* names a variable twice")
+    (dolist (name *variables-that-outlive-a-boot*)
+      (is (member name changed :test #'string=) "~A is no longer a variable the runtime changes" name))
+    (dolist (name reset)
+      (is (search name text) "~A" name))))
+
 (test source-records
   "D196: under (DEBUG 3) the DBG1 table has the source of the expressions the user wrote, a macro's
 expansion counting as the macro call, and the code is the same as without them."
@@ -453,6 +549,7 @@ by exiting the producer thread, avoiding conservative roots on its stack."
     (setf (cdr object) object)
     (tg:finalize object #'finish-weak)
     (tg:finalize object (lambda () (error \"ignored\")))
+    (tg:finalize object (lambda () (error \"ignored again\")))
     (tg:finalize object #'finish-weak)
     (tg:finalize cancelled (lambda () (incf *hits* 10)))
     (tg:cancel-finalization cancelled)
@@ -472,6 +569,10 @@ by exiting the producer thread, avoiding conservative roots on its stack."
   (format t \"~&WEAK-DEAD ~S ~S ~S~%\"
           (mapcar (lambda (p) (multiple-value-list (tg:weak-pointer-value p))) cells)
           *hits* (djos-system::gc-verify)))")))))
+    ;; one of the two errors is reported, being of the same kind (REPORT-FAILURE)
+    (let ((first (search ";; a finalizer failed: ignored" output)))
+      (is (and first (null (search ";; a finalizer failed:" output :start2 (1+ first))))
+          "~A" (subseq output (max 0 (- (length output) 1800)))))
     (dolist (marker '("WEAK-YOUNG (NIL NIL) T 17" "WEAK-LIVE T T 0 (NIL T)"
                       "WEAK-OLD T" "WEAK-DEAD ((NIL NIL) (NIL NIL)) 2 0"))
       (is (search marker output) "~A" (subseq output (max 0 (- (length output) 1800)))))))
@@ -697,6 +798,7 @@ byte, and its initrd writer reproduces the staged initrd."
                               (subseq output (max 0 (- (length output) 2000)))))))))
 
 (defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp"
-                                       "kernel-tables.lisp" "kernel-cpu.lisp" "kernel-interrupts.lisp"
-                                       "kernel-exports.lisp" "kernel-image.lisp" "kernel-program.lisp")
+                                       "kernel-tables.lisp" "kernel-cpu.lisp" "kernel-smp.lisp" "kernel-interrupts.lisp"
+                                       "kernel-exports.lisp" "kernel-image.lisp" "kernel-boot.lisp"
+                                       "kernel-collector.lisp" "kernel-allocation.lisp" "kernel-program.lisp")
   "The kernel's source after constants.lisp (which the compiler holds), in load order.")

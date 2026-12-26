@@ -503,6 +503,133 @@ connect signals it; so the handler can use the connection, close it and open ano
     (is (search "TIMER-RETRY T" output) "~A" output)
     (is (search "TIMER-IDLE T" output) "~A" output)))
 
+(defparameter *lossy-link-forms*
+  '((defvar *link* '() "What is on its way: (due segment source destination) each.")
+    (defvar *link-lock* (djos-system::make-mutex :name "link"))
+    (defvar *delay* 0 "Milliseconds each way.")
+    (defvar *loss* 0 "Of a hundred segments, how many are lost.")
+    (defvar *late* 0 "Of a hundred segments, how many take 15 ms more, and are overtaken.")
+    (defvar *drop-opening* nil "Whether to lose the next acknowledgment that opens a closed window.")
+    (defvar *closed* nil "Whether a closed window was announced.")
+    (defvar *lost* 0)
+    (defvar *seed* 12345)
+    (defvar *net* (djos-system::make-interface (djos-system::make-nic "link" 1 nil nil 0) 1 #x0A090909 #xffffff00 0 0))
+    (defun percent? (n)
+      (setq *seed* (mod (+ (* *seed* 1103515245) 12345) 2147483648))
+      (< (mod (ash *seed* -12) 100) n))
+    (defun lost? (segment)
+      (let ((window (djos-system::be16 segment 14)))
+        (cond ((and *drop-opening* *closed* (plusp window) (= (length segment) 20)) (setq *drop-opening* nil) t)
+              (t (when (and *drop-opening* (zerop window)) (setq *closed* t))
+                 (percent? *loss*)))))
+    (defun link-send (interface destination protocol segment)
+      "In place of %IP-SEND: the segment comes back to this machine later, or never."
+      (declare (ignore protocol))
+      (djos-system::call-with-mutex *link-lock*
+        (lambda ()
+          (if (lost? segment)
+              (incf *lost*)
+              (push (list (+ (get-internal-real-time) *delay* (if (percent? *late*) 15 0)) segment
+                          (djos-system::network-interface/address interface) destination)
+                    *link*))))
+      t)
+    (defun link-deliver ()
+      "Deliver what is due, oldest first, for ever."
+      (let ((due (djos-system::call-with-mutex *link-lock*
+                   (lambda ()
+                     (let* ((now (get-internal-real-time)) (due (remove-if (lambda (e) (> (first e) now)) *link*)))
+                       (setq *link* (remove-if (lambda (e) (<= (first e) now)) *link*))
+                       (stable-sort (reverse due) #'< :key #'first))))))
+        (dolist (entry due)
+          (destructuring-bind (time segment source destination) entry
+            (declare (ignore time))
+            (djos-system::call-with-net *net*
+              (lambda () (djos-system::%tcp-receive *net* source destination segment)))))
+        (if due (djos-system::thread-yield) (sleep 1/1000))
+        (link-deliver)))
+    (defun transfer (bytes &optional (pause 0))
+      "Connect to ourselves and send BYTES, which the other end begins to read after PAUSE seconds: the errors in what
+arrived, the milliseconds, and the largest window the sender saw."
+      (let* ((listener (djos-system::tcp-listen 7)) (data (make-array bytes :element-type '(unsigned-byte 8)))
+             (start (get-internal-real-time))
+             (reader (djos-system::make-thread
+                      (lambda ()
+                        (let ((c (djos-system::tcp-accept listener :timeout 60)) (buffer (make-array 8192 :element-type '(unsigned-byte 8))))
+                          (sleep pause)
+                          (let next ((at 0) (bad 0))
+                            (let ((n (djos-system::tcp-read c buffer :timeout 60)))
+                              (cond ((plusp n)
+                                     (dotimes (i n) (unless (= (aref buffer i) (mod (floor (+ at i) 7) 251)) (incf bad)))
+                                     (next (+ at n) bad))
+                                    (t (djos-system::tcp-close c :timeout 20)
+                                       (+ bad (abs (- bytes at)))))))))))
+             (window 0))
+        (dotimes (i bytes) (setf (aref data i) (mod (floor i 7) 251)))
+        (let ((c (djos-system::tcp-connect "10.9.9.9" 7 :timeout 60)))
+          (do ((at 0 (+ at 20000))) ((>= at bytes))
+            (djos-system::tcp-write c data :start at :end (min bytes (+ at 20000)) :timeout 60)
+            (setq window (max window (djos-system::tcb/snd-wnd c))))
+          (djos-system::tcp-finish c)
+          (let ((bad (djos-system::join-thread reader)))
+            (djos-system::tcp-close c :timeout 20)
+            (djos-system::tcp-unlisten listener)
+            (list bad (- (get-internal-real-time) start) window)))))
+    (defun link-report (tag bytes &rest options)
+      (setq *lost* 0)
+      (format t "~&LINK ~A ~S LOST ~D~%" tag
+              (handler-case (apply #'transfer bytes options) (error (e) (princ-to-string e))) *lost*))
+    (setf (djos-system::nic/receive-fn (djos-system::network-interface/nic *net*)) (lambda (n) (declare (ignore n)) nil))
+    (setf (fdefinition 'djos-system::%ip-send) #'link-send)
+    (setq djos-system::*interface* *net*)
+    (djos-system::make-thread #'link-deliver :name "link"))
+  "Guest forms that replace the network by a link of a delay and a loss of our choosing, back to the machine itself,
+whose both ends are DJOS's TCP.")
+
+(test tcp-over-a-lossy-link
+  "D219: DJOS's TCP with itself over a simulated link of 20 ms each way.  All arrives whole when a segment in fifty is
+lost, when a tenth are overtaken, when one in ten is lost from many short connections, and when the acknowledgment
+that opens a closed window is lost; and losses cost round trips, not seconds."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   ,@*lossy-link-forms*
+                   (setq *delay* 20)
+                   (link-report "CLEAN" 600000)
+                   (setq *loss* 2)
+                   (link-report "LOSS" 600000)
+                   (setq *loss* 0 *late* 10)
+                   (link-report "LATE" 600000)
+                   (setq *late* 0 *delay* 2 *drop-opening* t)
+                   (link-report "OPENING" 600000 1)
+                   (setq *loss* 10)
+                   (dotimes (i 6) (link-report "SHORT" 3000)))
+                 :memory 1024 :timeout 240 :qemu-arguments '("-smp" "2")))
+        (at 0))
+    (flet ((next-report (tag)
+             "The next report's list (errors milliseconds window), which must be for TAG, and the segments lost."
+             (let* ((marker (format nil "LINK ~A " tag)) (p (search marker output :start2 at)))
+               (is (not (null p)) "no ~A in ~A" tag (subseq output (max 0 (- (length output) 2000))))
+               (if (null p)
+                   (values '(nil 0 0) 0)
+                   (let ((line (subseq output p (position #\Newline output :start p))))
+                     (setq at (+ p 5))
+                     (format t "~&; ~A~%" line)
+                     (multiple-value-bind (report end) (read-from-string line t nil :start (length marker))
+                       (values (if (consp report) report (list report 0 0))
+                               (parse-integer line :start (+ (search "LOST" line :start2 (1- end)) 5) :junk-allowed t))))))))
+      (destructuring-bind (bad clean window) (next-report "CLEAN")
+        (is (eql 0 bad))
+        (is (> window 65535) "the window was not scaled: ~D" window)
+        (multiple-value-bind (report lost) (next-report "LOSS")
+          (is (eql 0 (first report)) "~S" report)
+          (is (plusp lost))
+          ;; far less than the second a segment cost when only a timeout repaired a loss
+          (is (< (second report) (+ clean (* 250 lost))) "~D ms, ~D ms without loss, ~D lost" (second report) clean lost)))
+      (is (eql 0 (first (next-report "LATE"))))
+      (multiple-value-bind (report lost) (next-report "OPENING")
+        (is (eql 0 (first report)) "~S" report)
+        (is (eql 1 lost)))
+      (dotimes (i 6) (is (eql 0 (first (next-report "SHORT"))))))))
+
 (test network-threads
   "D104: four guest threads (on two CPUs) accept from one listener and serve twelve host connections
 made at once, each uploading 50000 bytes to its FIN and getting the count back, while a fifth

@@ -56,10 +56,6 @@
 
 ;;; ---- intervals
 
-(defun bound-value (b)
-  "Extract the numeric endpoint of a finite bound."
-  (car b))
-
 (defun lo<= (a b)
   "Test whether lower bound A starts no later than B, accounting for openness."
   ;; lower bound A starts no later than lower bound B

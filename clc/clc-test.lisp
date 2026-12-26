@@ -175,26 +175,44 @@ host in load order (each unit sees the compile-time definitions of the ones befo
   "The DMA pool of ordinary runtime boots: the warm modules' code (2 MiB pages from its top, D108) and the drivers'
 buffers.  32 MiB stopped leaving room for an LFS boot's AHCI ports once D167's modules took another code page.")
 
+(defun unit-forms-objects (forms name)
+  "FORMS, to run after the runtime, compiled as one unit called NAME: a list of its COFF bytes, or of the bytes of
+several units, each of a part of FORMS in order, when it has more relocations than a COFF section can count."
+  (handler-case
+      ;; as in the single unit, their macros are dumped
+      (list (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) forms) :name name))
+    (error (e)
+      (if (and (search "too many relocations" (princ-to-string e)) (rest forms))
+          (let* ((middle (ceiling (length forms) 2)) (first (subseq forms 0 middle))
+                 ;; the second part begins in the package the first one ends in
+                 (package (find-if (lambda (form) (and (consp form) (eq (first form) 'in-package))) first :from-end t)))
+            (append (unit-forms-objects first name)
+                    (unit-forms-objects (append (and package (list package)) (subseq forms middle)) name)))
+          (error e)))))
+
 (defun boot-split (unit-forms &key extra-files (timeout 120) (expect "DJOS: compiled code returned")
                                    (memory +test-memory-mib+) (dma-pool-bytes +test-dma-pool-bytes+) (unit-name "TEST")
                                    qemu-arguments poll)
   "Boots the split runtime: the genesis unit in the kernel, an initrd holding the warm modules
 (/boot/NAME.fasl, in load order), EXTRA-FILES (a list of (name . contents)) and last, when
-UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl).  QEMU-ARGUMENTS are added
+UNIT-FORMS is not empty, the unit of UNIT-FORMS (/boot/zz-UNIT-NAME.fasl, or several, numbered, when one cannot
+hold them all: UNIT-FORMS-OBJECTS).  QEMU-ARGUMENTS are added
 to QEMU's command line; POLL, a function, is called a few times a second while the guest runs.
 Returns the serial output."
   (multiple-value-bind (genesis modules) (split-runtime)
-    (let* ((unit (and unit-forms
-                      ;; the forms run after the runtime, as in the single unit: their macros are dumped
-                      (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) unit-forms)
-                                                   :name unit-name)))
+    (let* ((units (and unit-forms (unit-forms-objects unit-forms unit-name)))
            (initrd (initrd-bytes
                     (append (mapcar (lambda (module)
                                       (destructuring-bind (name . bytes) module
                                         (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
                                     modules)
                             extra-files
-                            (and unit (list (cons (format nil "/boot/zz-~(~A~).fasl" unit-name) (fasl-bundle (list unit)))))))))
+                            (let ((index -1))
+                              (mapcar (lambda (unit)
+                                        (incf index)
+                                        (cons (format nil "/boot/zz-~(~A~)~:[-~2,'0D~;~].fasl" unit-name (endp (rest units)) index)
+                                              (fasl-bundle (list unit))))
+                                      units))))))
       (boot-bundle (member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
@@ -203,6 +221,10 @@ Returns the serial output."
   "The contents of the file PATHNAME, a fresh vector of (UNSIGNED-BYTE 8)."
   (with-open-file (in pathname :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
+
+(defun text-octets (string)
+  "STRING's character codes, all below 256, as octets."
+  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun member-frame (bytes index)
   "BYTES preceded by its 16-byte bundle frame (FASL.md 11): \"LFB1\", length, index, CRC-32."

@@ -337,7 +337,7 @@ version 3 file's size being its low 32 bits)."
         (let ((cells (w-allocate 96 t)))
           (unwind-protect
                (if (logbitp 31 (w-com-call bytes 9 cells 1))                          ; Stat, STATFLAG_NONAME
-                   (w-byte-array 0)
+                   (zero-octets 0)
                    (let* ((size (w-u64 (+ cells 16))) (buffer (w-allocate (max size 1))))
                      (w-put-u32 (+ cells 88) 0)
                      (w-com-call bytes 3 0 buffer size (+ cells 88))                  ; ReadAt
@@ -473,7 +473,7 @@ none): a stream left with no bytes, a storage with no elements, as StgOpenStorag
             (when element
               (if (w-storage-node-p (cdr element))
                   (setf (w-storage-node/elements (cdr element)) '())
-                  (setf (cdr element) (make-w-stream-store (w-byte-array 0) 0 0 nil)))))
+                  (setf (cdr element) (make-w-stream-store (zero-octets 0) 0 0 nil)))))
           (next (+ at 8)))))))
 
 (defun w-docfile-open (name mode out &optional (snb 0))
@@ -485,7 +485,7 @@ Windows records it."
         (mode (if (and (logtest mode #x40000) (zerop (logand mode #x70))) (logior mode #x40) mode)))
     (cond ((zerop out) #x80030009)
           ((null key) (w-put-u64 out 0) #x80030002)
-          (t (let* ((octets (or (w-file-octets key) (w-byte-array 0))) (node (cfb-node octets)))
+          (t (let* ((octets (or (w-file-octets key) (zero-octets 0))) (node (cfb-node octets)))
                (if (null node)
                    (progn (w-put-u64 out 0) #x80030050)
                    (let ((com (progn (w-storage-exclude node snb)
@@ -580,7 +580,7 @@ excluded; STG_E_FILEALREADYEXISTS when it holds none."
   "S_OK when the file NAME is a compound file, S_FALSE when not, STG_E_FILENOTFOUND."
   (let ((key (and name (w-find-file name))))
     (cond ((null key) #x80030002)
-          ((cfb-octets? (or (w-file-octets key) (w-byte-array 0))) 0)
+          ((cfb-octets? (or (w-file-octets key) (zero-octets 0))) 0)
           (t 1))))
 
 (define-win32 w-stg-is-storage-ilockbytes ("ole32.dll" :callback "StgIsStorageILockBytes") (bytes)

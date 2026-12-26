@@ -10,6 +10,8 @@ keystate.lisp, ps2-keyboard.lisp), kept apart from the target's API."))
 
 (in-package "DJOS-CLC-TEST")
 
+(defvar djos-keyboard::*scancode-prefix*)   ; ps2-keyboard.lisp's, for the code below to be compiled before it is loaded
+
 (defun load-keyboard-core ()
   "Evaluates the forms of the three keyboard files in DJOS-KEYBOARD (their IN-PACKAGE and IMPORT
 forms skipped)."
@@ -33,10 +35,6 @@ forms skipped)."
 (defun kb-call (name &rest arguments)
   "Call the keyboard function NAME, a string, with ARGUMENTS."
   (apply (kb name) arguments))
-
-(defun kb-state (ks accessor)
-  "The value of the keyboard state KS that the function ACCESSOR, a string, reads."
-  (funcall (kb accessor) ks))
 
 (defun kb-make-state (&key (layout 0) remap-caps)
   "A new keyboard state with the layout number LAYOUT, Caps Lock acting as Ctrl if REMAP-CAPS."

@@ -9,7 +9,7 @@
 (defparameter *frames-before* (djos-system::pool-frames-used))
 (defparameter *program* (djos-system::run-program "/fonts.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
-(unless (win32-wait-idle *program* :timeout 120) (format t "~&FONTS-TIMEOUT~%"))
+(unless (win32-wait-idle *program* :timeout 120) (format t "~&SCRIPT-TIMEOUT~%"))
 (djos-system::process-wait *program*)
 ;; D164: each instance's x-height after MVAR, for the fonts that vary it
 (dolist (name '("SourceCodeVF-Upright.otf" "SegUIVar.ttf"))

@@ -1186,11 +1186,6 @@ NTSTATUS."
       (nt-pool-free object))
     0))
 
-(defun nt-interrupt-calls (object)
-  "How often the service routine of the KINTERRUPT at OBJECT was called."
-  (let ((interrupt (cdr (assoc object (call-with-mutex *nt-lock* (lambda () (copy-list *nt-interrupts*)))))))
-    (and interrupt (nt-interrupt-state/calls interrupt))))
-
 (defun nt-mm-map-io-space (frame)
   "Map the requested physical device range uncached at its own address, ignoring the cache type."
   ;; (PhysicalAddress, NumberOfBytes, CacheType): device memory is mapped uncached at its own address

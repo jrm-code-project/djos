@@ -610,7 +610,7 @@ QL:QUICKLOAD of Alexandria, SERIES, CL-UNICODE and STR onto the FAT32 volume."
                            "(list :decoded (map 'list #'char-code (flex:octets-to-string #(255 65 226 130 172 240 159 152 128 255) :start 1 :end 9 :external-format :utf-8)))"
                            "(list :invalid-utf8 (mapcar (lambda (v) (handler-case (read-char (flex:make-flexi-stream (flex:make-in-memory-input-stream v))) (error () :bad))) '(#(195) #(195 65) #(224 128 128) #(237 160 128) #(244 144 128 128))))"
                            "(quit)"))
-                        :timeout 1200
+                        :timeout 1200 :memory 8192    ; to compile SERIES: the heap runs out with 4,096
                         :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
                                                       "-device" "virtio-blk-pci,drive=data,disable-legacy=on")
                                                 *qemu-network-arguments*))))

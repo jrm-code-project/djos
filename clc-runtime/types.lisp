@@ -171,10 +171,6 @@
         ((complexp x) 'complex)
         (t t)))
 
-(defun function-generic-function? (f)
-  "Test whether F resolves to a generic function once CLOS support is available."
-  (and (fboundp 'function-generic-function) (function-generic-function f) t))
-
 (defun type-of-instance (x)
   "Return X's layout or class name, using the class itself when not properly named."
   ;; (a funcallable instance's element 0 is its entry)

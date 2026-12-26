@@ -305,12 +305,6 @@
 (defun built-in-class? (x)
   "Recognize class objects whose metaclass is or inherits from BUILT-IN-CLASS."
   (and (class? x) (metaclass-is? x 'built-in-class)))
-(defun structure-class? (x)
-  "Test whether X is a class governed by STRUCTURE-CLASS or a subclass."
-  (and (class? x) (metaclass-is? x 'structure-class)))
-(defun condition-class? (x)
-  "Test whether X is a class governed by CONDITION-CLASS or a subclass."
-  (and (class? x) (metaclass-is? x 'condition-class)))
 (defun forward-referenced-class? (x)
   "Recognize a placeholder whose exact metaclass is FORWARD-REFERENCED-CLASS."
   (and (std-instance? x) (eq (%object-ref x 0) (gethash 'forward-referenced-class *classes*))))

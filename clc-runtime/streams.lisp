@@ -92,10 +92,6 @@
   "The stream STREAM writes to and echoes its input on."
   (echo-stream/output-stream stream))
 
-(defun synonym-stream-symbol* (s)
-  "Return the symbol whose current value supplies the target of synonym stream S."
-  (synonym-stream/symbol s))
-
 ;;; ---- the console: raw serial until text-console.lisp installs the text renderer
 
 ;;; The renderer's state (D187), changed only under the kernel lock.  It is here because the renderer can
@@ -598,9 +594,20 @@ framebuffer's scrollback."
     (or (input-stream-source stream)
         (error 'type-error :datum designator :expected-type 'stream-designator))))
 
-(defun check-open (s)
-  "Return S if open or signal a stream error."
-  (unless (stream/open s) (error 'stream-error :stream s))
+(defun seal-stream (s)
+  "Mark S closed: what it had for input and output now signals, so that the operations need no check of their own.
+The console's stays usable, or closing *STANDARD-OUTPUT* would leave the debugger mute."
+  (setf (stream/open s) nil)
+  (unless (typep s 'console-stream)
+    (flet ((closed (&rest arguments)
+             "Signal that S is closed, whatever was asked of it."
+             (declare (ignore arguments))
+             (error 'simple-stream-error :stream s :format-control "~S is closed." :format-arguments (list s))))
+      ;; a direction S never had stays NIL: INPUT-STREAM-P and OUTPUT-STREAM-P still answer
+      (when (stream/in s) (setf (stream/in s) #'closed))
+      (when (stream/out s) (setf (stream/out s) #'closed))
+      (when (stream/string-out s) (setf (stream/string-out s) #'closed))
+      (setf (stream/pending s) nil (stream/unread-fn s) #'closed (stream/listen-fn s) #'closed (stream/flush-fn s) #'closed)))
   s)
 
 ;;; ---- the primitive operations
@@ -799,7 +806,7 @@ framebuffer's scrollback."
     (cond ((file-stream? stream) (unless abort (file-write-back stream)))
           ((and abort (stream/abort-fn stream)) (funcall (stream/abort-fn stream)))
           ((stream/close-fn stream) (funcall (stream/close-fn stream))))
-    (setf (stream/open stream) nil))
+    (seal-stream stream))
   t)
 
 ;;; ---- character input (CLHS 21.2)
@@ -1058,12 +1065,8 @@ DIRECTION (:INPUT or :OUTPUT)."
           (if (and (vectorp sequence) (file-stream-bulk? s :output))
               (file-stream-write s sequence start end)
               (do ((i start (+ i 1))) ((>= i end)) (write-byte (elt sequence i) s)))
-          (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (check-character (elt sequence i)))))))
+          (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (check-char (elt sequence i)))))))
   sequence)
-
-(defun check-character (c)
-  "Return C if it is a character, otherwise signal a type error."
-  (if (characterp c) c (error 'type-error :datum c :expected-type 'character)))
 
 (defun read-byte (stream &optional (eof-error-p t) eof-value)
   "Read an integer or the code of a character, applying the requested EOF policy."

@@ -552,8 +552,7 @@ that deletes it, D165, which DJOS keeps in the source until the target releases 
                    (djos-system::load-warm-modules :verbose nil)
                    (handler-case (djos-system::run-initrd-script "/clip.lisp")
                      (error (e) (format t "~&CLIP-ERROR ~A~%" e))))
-                 :extra-files (append (list (cons "/clip.lisp" (uiop:read-file-string
-                                                               (asdf:system-relative-pathname "djos-clc" "programs/win32-clipboard-test.lisp"))))
+                 :extra-files (append (list (win32-script "/clip.lisp" "win32-clipboard-test"))
                                       (win32-fixture-files '("clip"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
@@ -571,5 +570,5 @@ that deletes it, D165, which DJOS keeps in the source until the target releases 
                     "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
                     "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
       (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
-    (dolist (bad '("CLIP-ERROR" "CLIP-TIMEOUT" "DJOS lacks" " failed: "))
+    (dolist (bad '("CLIP-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

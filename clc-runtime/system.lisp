@@ -23,10 +23,6 @@
   (let ((v (make-array count :element-type '(unsigned-byte 8))))
     (dotimes (i count v) (setf (aref v i) (%mem-ref8 (+ address i))))))
 
-(defun %memory-word (address)
-  "Combine two consecutive 32-bit reads at ADDRESS into an unsigned little-endian 64-bit word."
-  (+ (%mem-ref32 address) (ash (%mem-ref32 (+ address 4)) 32)))
-
 ;;; ---- CRC-32 (reflected, polynomial #xEDB88320: the frames' check, FASL.md 11)
 
 (defvar *crc-table* nil
@@ -79,9 +75,9 @@ signature."
   "The address and length of the bundle the UEFI stage read from the boot volume, or NIL."
   (let ((info (boot-info-address)))
     (and (boot-info-valid?)
-         (logtest (%memory-word (+ info 40)) 1)
-         (plusp (%memory-word (+ info 24)))
-         (values (%memory-word (+ info 16)) (%memory-word (+ info 24))))))
+         (logtest (%word (+ info 40)) 1)
+         (plusp (%word (+ info 24)))
+         (values (%word (+ info 16)) (%word (+ info 24))))))
 
 (defun cold-boot ()
   "Reports the state the cold boot left (the boot information block and what it staged); T when the
@@ -158,7 +154,7 @@ time any Lisp code does."
   (let ((table *genesis-modules*))
     (and (plusp table)
          (dotimes (i (%mem-ref32 table) nil)
-           (when (= (%memory-word (+ table (* 8 (+ i 1)))) address) (return t))))))
+           (when (= (%word (+ table (* 8 (+ i 1)))) address) (return t))))))
 
 (defun load-warm-modules (&key (verbose t))
   "The warm load (COLD.md 6.8): installs the initrd's files on the volume in memory (a .fasl file as
@@ -718,8 +714,8 @@ Nothing is written back first: unmount volumes before."
   "The time from EFI entry, the kernel's first instructions, to STAMP, a value of READ-TSC: in microseconds, and T, or in
 cycles, and NIL, when the time-stamp counter's rate is unknown.  The entry's stamp is at BOOT-STAMP-ADDRESS :ENTRY,
 outside the heap, so an image or a checkpoint does not bring back an old one."
-  (let ((rate (%memory-word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :tsc-per-ms))))
-        (cycles (* 4 (- stamp (%memory-word #.(djos-constants:boot-stamp-address :entry))))))
+  (let ((rate (%word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :tsc-per-ms))))
+        (cycles (* 4 (- stamp (%word #.(djos-constants:boot-stamp-address :entry))))))
     (if (zerop rate) (values cycles nil) (values (truncate (* cycles 1000) rate) t))))
 
 (defun report-first-prompt ()
@@ -741,7 +737,7 @@ prompt after the saved evaluation."
     (format t "~&DJOS: boot timings (stage / elapsed ~A from EFI entry)~%"
             (if (nth-value 1 (boot-elapsed (read-tsc))) "us" "cycles"))
     (dolist (phase '#.djos-constants:*boot-phases*)
-      (let ((stamp (%memory-word address)))
+      (let ((stamp (%word address)))
         (unless (zerop stamp)
           (let ((elapsed (boot-elapsed stamp)))
             (format t "~A ~D / ~D~%" phase (- elapsed previous) elapsed)
@@ -902,7 +898,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
 (defparameter *boot-state*
-  '((*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*) (*first-prompt-shown*)
+  '((*tsc-origin*) (*tsc-per-second*) (*realtime-offset*) (*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*) (*first-prompt-shown*)
     (*future-workers*) (*future-incoming*) (*future-pending*) (*park-page*)
     (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
@@ -922,12 +918,15 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
     (*nt-completed-irps*) (*nt-messages*) (*nt-data*) (*nt-dpc-thread*) (*nt-timers*) (*nt-interrupts*)
     (*random-key*) (*random-pool*) (*random-pool-position* . 0) (*random-since-reseed* . 0) (*random-entropy-source* . :none)
+    (*reported-failures*) (*console-next-pen*) (*console-parameter* . 0) (*hv-gpadl-problem*) (*identity-stamp* . -1)
+    (*w-dragging*) (*w-image-drag*) (*w-last-press*) (*w-drop-targets*)
     (*w-screen*) (*w-windows*) (*w-attachments*) (*w-popups*) (*w-ports*) (*w-shared-frame* . 0) (*w-shared-programs*) (*w-realtime-base*) (*w-services*) (*w-pump*) (*w-net-sockets*) (*w-names*) (*w-waiters*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*mouse-vector* . 0) (*w-mouse-buttons* . 0)
     (*keyboard-hook*) (*w-keyboard*) (*w-chosen*) (*w-keys-down*))
   "The variables that describe the machine of one boot (its devices and their DMA memory, the VMBus,
 the console's interrupts, the mounted volumes), each with the value a boot starts with.  An image
 sets them back when it boots (%IMAGE-START).  A runtime file that keeps such state adds its
-variables here.")
+variables here, or empties what one holds by a function in *INIT-HOOKS*; the host test
+IMAGE-STATE-IS-DECLARED finds a variable forgotten.")
 
 (defun %image-start (toplevel)
   "The startup of an image (static root slot 13, called by genesis): forgets the machine of the boot
@@ -954,11 +953,11 @@ that saved it, runs *INIT-HOOKS*, then calls TOPLEVEL and returns its value."
   "(code size object length) of each unit in the unit table, in link order."
   (let ((table (%static-ref #.(djos-constants:static-root :unit-table))))
     (when (plusp table)
-      (map-range 0 (%memory-word table)
+      (map-range 0 (%word table)
                  (lambda (i)
                    (let ((entry (+ table #.djos-constants:+unit-record-bytes+ (* #.djos-constants:+unit-record-bytes+ i))))
-                     (list (%memory-word entry) (%memory-word (+ entry 8))
-                           (%memory-word (+ entry 16)) (%memory-word (+ entry 24)))))))))
+                     (list (%word entry) (%word (+ entry 8))
+                           (%word (+ entry 16)) (%word (+ entry 24)))))))))
 
 (defun call-with-image-chunks (buffer capacity consume producer)
   "Pack into the device's leased DMA buffer, or the whole-file backend's raw octets.
@@ -1037,7 +1036,7 @@ the in-memory filesystem require a single exact-size vector."
   "Signal an error unless a heap whose fuller half holds USED bytes can be restored on this machine: at
 most 3U, where the heap is reported exhausted.  The kernel installs up to 3.5U, which leaves room for
 what the restoring system has allocated by then (D207)."
-  (let ((limit (* 3 (%memory-word (+ (static-space-base)
+  (let ((limit (* 3 (%word (+ (static-space-base)
                                      #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-unit+))))))
     (when (> used limit)
       (error "The heap is too full for a checkpoint: ~D MiB live in one half, and at most ~D MiB can be restored with this much memory.  The previous checkpoint is unchanged.  Free some data, or start the machine with more memory."
@@ -1054,13 +1053,13 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
   (let* ((heap (%memory-bytes snapshot #.djos-constants:+snapshot-header-bytes+))
          (units (image-units))
          (static (static-space-base))
-         (boot (%memory-word (+ static #.(djos-constants:static-offset :boot-member-count))))
+         (boot (%word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
          (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
          (info (boot-info-address))
-         (kernel (if (>= (%memory-word (+ info 8)) 3) (%memory-word (+ info 80)) 0))
-         (kernel-length (if (zerop kernel) 0 (%memory-word (+ info 88)))))
+         (kernel (if (>= (%word (+ info 8)) 3) (%word (+ info 80)) 0))
+         (kernel-length (if (zerop kernel) 0 (%word (+ info 88)))))
     (when (functionp pathname) (check-checkpoint-heap (max (u64 heap 8) (u64 heap 24))))
     (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
     (put-u64 header 8 (if (zerop kernel-length) 2 3))
@@ -1069,9 +1068,9 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
     ;; the heap's extents and the static root slots, as the snapshot recorded them
     (replace header heap :start1 32)
     (dotimes (i boot)
-      (let ((object (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) djos-constants:+word-bytes+)
+      (let ((object (%word (+ static #.(+ (djos-constants:static-offset :member-table) djos-constants:+word-bytes+)
                                       (* #.djos-constants:+boot-member-bytes+ i))))
-            (text (%memory-word (+ static #.(+ (djos-constants:static-offset :member-table) (* 2 djos-constants:+word-bytes+))
+            (text (%word (+ static #.(+ (djos-constants:static-offset :member-table) (* 2 djos-constants:+word-bytes+))
                                     (* #.djos-constants:+boot-member-bytes+ i))))
             (entry (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ i))))
         (put-u64 header entry text)
@@ -1087,9 +1086,9 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
             (put-u64 header (+ entry 16) (%kernel-crc32 object length))
             (put-u64 header (+ entry 24) code)))
         (setq i (+ i 1))))
-    (put-u64 header extra (%memory-word (+ static #.(djos-constants:static-offset :tls-next))))
+    (put-u64 header extra (%word (+ static #.(djos-constants:static-offset :tls-next))))
     (put-u64 header (+ extra 8)
-              (%memory-word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
+              (%word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
     (let* ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (u64 heap 8) (u64 heap 24)
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
                        (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
@@ -1136,7 +1135,7 @@ installs its heap and calls TOPLEVEL, a function of no arguments, after *INIT-HO
 values.  With EXECUTABLE the file is one PE file, the kernel with the image as a section of its own
 (D100): as \\EFI\\BOOT\\BOOTX64.EFI it boots by itself, with no initrd and no other file."
   (when (and executable
-             (let ((info (boot-info-address))) (or (< (%memory-word (+ info 8)) 3) (zerop (%memory-word (+ info 88))))))
+             (let ((info (boot-info-address))) (or (< (%word (+ info 8)) 3) (zerop (%word (+ info 88))))))
     (error "This kernel did not read its own EFI file at boot (a listener kernel does): no executable image."))
   (dolist (hook *save-hooks*) (funcall hook))
   (let ((toplevel (if (functionp toplevel) toplevel (fdefinition toplevel))))

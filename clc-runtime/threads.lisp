@@ -332,7 +332,7 @@ untried alternative, or signal AMB-EXHAUSTED. Use WITH-AMB to bound a search."
 (defun %run-interrupts ()
   "Called only by the interrupt stub with delivery masked. Re-arm before calling out so that
 a non-local exit cannot strand the rest of the queue."
-  (let ((block (current-thread-block)) (*interrupted-frame* (%stack-word (%frame-pointer))))
+  (let ((block (current-thread-block)) (*interrupted-frame* (%word (%frame-pointer))))
     (let dispatch ()
       (let ((function
               (%with-kernel-lock
@@ -646,6 +646,23 @@ NIL.  It is called at least once.  For a device's state that nothing announces."
 
 (setq *link-lock* (make-mutex :name "FASL linker"))
 (setq *file-commit-lock* (make-mutex :name "File commits"))
+
+(defvar *reported-failures* '()
+  "What REPORT-FAILURE has told of since the machine booted: (site . type of condition) each.")
+(defvar *report-lock* (make-mutex :name "failure reports") "Guards *REPORTED-FAILURES*.")
+
+(defun report-failure (site condition)
+  "Say on *ERROR-OUTPUT* that SITE, a string, went on after CONDITION, which nobody else will hear of: once in a boot
+for each site and type of condition, since what fails once often fails at every call.  Never signals; returns NIL."
+  (handler-case
+      (let ((key (cons site (type-of condition))))
+        (when (call-with-masked-mutex *report-lock*
+                (lambda ()
+                  (unless (member key *reported-failures* :test #'equal) (push key *reported-failures*) t)))
+          (format *error-output* "~&;; ~A failed: ~A~%" site condition)
+          (force-output *error-output*)))
+    (serious-condition () nil))
+  nil)
 
 (defun await-notification (queue deadline ready?)
   "Sample before checking READY? so a concurrent notification prevents sleeping."

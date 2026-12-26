@@ -444,9 +444,6 @@ Reject splicing outside a list."
 (defvar *toplevel-nodes* nil
   "Initialization nodes collected for the current compilation unit, in reverse order until the
 unit assembles its executable body.")
-(defvar *toplevel-fn* nil
-  "Reserved binding for the unit's top-level function. Conversion currently binds
-*CURRENT-FN* directly to the initialization function.")
 
 (defun host-eval (form)
   "Evaluate a compile-time form after adapting its constants and environment-sensitive calls to

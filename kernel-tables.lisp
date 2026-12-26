@@ -4,6 +4,71 @@
 
 (in-package "DJOS-KERNEL")
 
+;;; The collector's state, whose layout the page-fault handler (kernel-cpu.lisp) and the collector share.
+
+(defparameter *gc-state* (static-address :gc-state)
+  "Address of the GC state block; the generation table follows at +128.")
+
+;;; Offsets from *GC-STATE* (RBX during collection).
+(defconstant +gc-first-object-table+ 16
+  "GC state offset of the biased table base. Index by absolute card number to find the
+vector-area object covering the start of that card.")
+(defconstant +gc-stack-top+ 24
+  "GC state offset of the saved upper stack boundary for the bootstrap root scan.")
+(defconstant +gc-weak-head+ 32
+  "GC state offset of the raw chain of copied weak pointers awaiting forwarding decisions.")
+(defconstant +gc-vector-scan+ 40
+  "GC state offset of the next copied vector-area object whose references need scanning.")
+(defconstant +gc-vector-free+ 48
+  "GC state offset of the next free byte in the destination vector half during evacuation.
+The scanner catches up to this moving boundary as it traces copied objects.")
+(defconstant +gc-generation+ 80
+  "GC state offset of the untagged generation number currently being evacuated in a cascade.")
+(defconstant +gc-source+ 88
+  "GC state offset of the address of the generation table entry being emptied.")
+(defconstant +gc-destination+ 96
+  "GC state offset of the entry address receiving survivors: the next generation or the
+spare space when collecting the oldest generation.")
+(defconstant +gc-force-until+ 104
+  "GC state offset of the highest generation a collection request requires the cascade to
+visit, even if earlier promotions do not exceed their triggers.")
+(defconstant +gc-scan-generation+ 120
+  "GC state scratch offset holding the older generation whose dirty cards are being scanned.")
+(defconstant +gc-table+ 128
+  "Byte offset from GC state to the first generation entry, followed by older entries and the spare.")
+
+;;; Offsets within one entry, used both by GC-ENTRY and by dynamic walks.
+(defconstant +gen-shift+ 6
+  "Left shift converting an untagged generation number to a byte displacement within the table.")
+(defconstant +gen-bytes+ (ash 1 +gen-shift+)
+  "Stride in bytes between successive generation entries, including reserved space.")
+(defconstant +gen-base+ 0
+  "Entry offset of the generation's first byte, also the start of its cons half.")
+(defconstant +gen-size+ 8
+  "Entry offset of the generation's total byte capacity, split equally between conses and vectors.")
+(defconstant +gen-cons-free+ 16
+  "Entry offset of the first unreserved byte in the cons half, including all thread reservations below it.")
+(defconstant +gen-vector-free+ 24
+  "Entry offset of the upper bound of allocated or reserved vector space, including region fillers.")
+(defconstant +gen-trigger+ 32
+  "Entry offset of the byte threshold applied independently to each half when deciding whether to collect.")
+(defconstant +gen-collections+ 40
+  "Entry offset of the tagged fixnum counting completed evacuations of this generation.")
+(defconstant +nursery+ 0
+  "Generation supplying new thread allocation regions and the first source of every collection cascade.")
+(defconstant +old-generation+ 3
+  "Last live generation. A major collection copies its survivors to the spare instead of promoting them.")
+(defconstant +spare-generation+ (1+ +old-generation+)
+  "Table index of the inactive major-collection space, which exchanges storage with the old generation.")
+(defconstant +card-pending-clean+ 2
+  "Temporary card state after scanning finds no younger reference so far. Finalize as clean after evacuation.")
+(defconstant +card-pending-dirty+ 3
+  "Temporary card state recording a surviving younger reference. Keep the card dirty for the next collection.")
+
+(defun gc-entry (generation field)
+  "Offset from the GC state block of FIELD in the table entry of GENERATION (0-4)."
+  (+ +gc-table+ (* +gen-bytes+ generation) field))
+
 (defparameter *exception-vectors* 32
   "How many interrupt vectors, from 0, are the CPU's exceptions.")
 

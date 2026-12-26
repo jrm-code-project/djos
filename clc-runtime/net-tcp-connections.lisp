@@ -36,7 +36,7 @@ the NIC, whose memory is no longer its own, is left alone.  No other thread runs
       (setf (tcb/snd-una tcb) iss (tcb/snd-nxt tcb) iss (tcb/state tcb) :syn-sent
             (tcb/local tcb) (ip-source-address interface remote))
       (%tcp-register tcb)
-      (call-with-tcp tcb (lambda () (%tcp-transmit tcb +tcp-syn+ #() (tcp-mss-octets remote))))
+      (call-with-tcp tcb (lambda () (%tcp-transmit tcb +tcp-syn+ #() (tcp-syn-options remote t))))
       tcb))))
 
 (defun tcp-connect (host port &key (timeout 10))
@@ -56,8 +56,8 @@ the connection, or an error if it is refused or not answered within TIMEOUT seco
   (tcp-check tcb)
   (unless (member (tcb/state tcb) '(:established :close-wait))
     (error "TCP connection is closing: no more data can be sent."))
-  (if (< (length (tcb/unacked tcb)) 32)
-      (- (tcb/snd-wnd tcb) (logand (- (tcb/snd-nxt tcb) (tcb/snd-una tcb)) #xFFFFFFFF))
+  (if (< (length (tcb/unacked tcb)) 256)
+      (- (min (tcb/snd-wnd tcb) (tcb/cwnd tcb)) (seq- (tcb/snd-nxt tcb) (tcb/snd-una tcb)))
       0))
 
 (defun tcp-write (tcb data &key (start 0) (end (length data)) (timeout 30))

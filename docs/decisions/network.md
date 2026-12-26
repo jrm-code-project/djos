@@ -58,6 +58,8 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
     out-of-order segment is dropped and acknowledged again. When reading reopens a nearly closed
     window, a window update is sent.
   - `tcp-write` keeps at most 32 segments in flight within the peer's window.
+  - Since D219 segments that arrive early are kept, the timeout is measured, a lost segment is sent again after three
+    duplicate acknowledgments, windows are scaled and a closed window is probed.
   - There is no window scaling, SACK, timestamps, TIME-WAIT, zero-window probe or listening. A
     segment for no connection is answered with RST.
   - Connection failures signal errors (refused, reset, timed out).
@@ -407,6 +409,8 @@ and on real machines.
 
 **Result.** See validation-os-and-devices.md, 2026-12-13.
 
+**Revision (D218).** Every connection has a thread of its own, a request has one deadline, and a body may be 16 MiB.
+
 ## D104. Interface and connection locks: the network from several threads (STRATEGY.md M9; D102, D103)
 **Problem.** The stack's state (the NIC's queues, ARP, UDP ports, connections, listeners) was
 changed by whichever thread called in, with nothing between them. Two threads at once could lose
@@ -586,3 +590,54 @@ Elgato 4K X capture card. Under SBCL a PowerShell script has PotPlayer save the 
 **Not yet.** More than 256 small segments that a program on the Windows host leaves unread can still stop a Hyper-V guest's
 network for 5 s. PotPlayer must be closed by hand. With two guests that lend the card, the first to end switches "Listen to
 this device" on again for both.
+
+## D218. `http-serve` does not wait for one client (STRATEGY.md M9; D103, D104)
+
+**Problem.** `http-serve` served one connection at a time, and its timeout started again with every byte. A client that sent a
+byte now and then held the server for ever. A body could be 64 MiB, all in memory, and `Content-Length: +5` or `5 5` passed.
+
+**Decision.**
+- **A thread per connection** reads the request and sends the answer, at most `:connections` (16) of them. The caller's
+  thread accepts, runs the handler and writes the log, one request after another, so a handler needs no locks of its own and
+  its special bindings are the caller's.
+- **One deadline per request**, `:timeout` seconds from the connection to the end of the body. A late one is answered 408.
+- **`:body-limit`**, 16 MiB, is the caller's to choose. A longer body is refused with 413 before it is read.
+- **`Content-Length` is digits only**, and two that differ are refused with 400.
+
+**Alternatives.**
+- *The handler in the connection's thread.* Faster for slow handlers, but every handler written so far would have to be made
+  safe for several threads.
+- *A pool of accepting threads* (D104 allows it). A slow client still holds one of them, so the deadline is needed anyway.
+
+**Not yet.** A handler that never returns still stops the server. No connection is kept for a second request.
+
+## D219. TCP recovers from loss as other systems do (DRIVERS.md 11; D44, D102)
+
+**Problem.** DJOS dropped every segment that did not come in order, and sent a lost one again only when a fixed second had
+passed. The window was 64 KiB, and nothing asked again once a peer had closed its own: if the segment that reopened it was
+lost, the connection stood still.
+
+**Measured** in a guest that talks to itself over a link made in Lisp, which delays every segment by 20 ms and loses or delays
+some (CLC-QEMU `tcp-over-a-lossy-link`), with 600 KB sent:
+
+| Path | Before | Now |
+|---|---|---|
+| Clean | 1.13 s | 1.00 s |
+| 2% lost | 34.7 s | 1.7 s |
+| 10% overtaken by later ones | 23.4 s | 2.8 s |
+| The segment that opens a closed window lost | fails | 1.5 s |
+
+**Decision.**
+- **Early segments are kept**, up to 512 (`+tcp-early-limit+`) and within the window, and taken when the gap closes. Each is
+  acknowledged at once, so that the peer sees the duplicates.
+- **The timeout is measured** (RFC 6298): the smoothed round trip and its variation, from 200 ms to 16 s, never from a segment
+  sent twice.
+- **Fast retransmit and NewReno** (RFC 5681, 6582): three duplicates send the missing segment again, and the congestion window
+  halves. It starts at 10 segments and replaces the fixed limit of 32.
+- **Window scaling** (RFC 7323) by 4, so DJOS offers 262,140 bytes to a peer that scales too.
+- **A closed window is probed** with one byte, at the timeout's pace.
+
+**Alternatives.** *SACK* would save a round trip for each further loss in one window. The measurements above do not call for it,
+and it needs a scoreboard on both sides.
+
+**Not yet.** SACK, timestamps, TIME-WAIT, delayed acknowledgments.

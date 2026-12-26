@@ -9,10 +9,6 @@
 (defparameter *program* (djos-system::run-program "/controls.exe" :root "/w" :wait nil :terminal nil
                                                   :output *standard-output* :error-output *standard-output*))
 
-(defun settle ()
-  "Wait until the program waits for input again."
-  (unless (win32-wait-idle *program* :timeout 60) (format t "~&CONTROLS-TIMEOUT~%")))
-
 (defun shown ()
   "The topmost window's title and its visible controls' IDs, kinds, texts and values."
   (list (second (first (win32-windows)))
