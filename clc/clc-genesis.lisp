@@ -777,6 +777,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                                               (> expanded (* 512 1024 1024)))))
                         (is (and stored expanded (< 0 stored expanded) (<= stored limit)))))
                     (is (search "DJOS: boot timings" log))
+                    (is (< 0 (or (first-prompt-seconds log) 0) 600) "once a boot, also after a restore")
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
                     (is (not (search (if restored "VOLUME-MODULES " "RESTORE-STACK ") log)))
                     (is (not (search "Unhandled " log)) "~A" (subseq log (max 0 (- (length log) 1000))))
@@ -1171,6 +1172,17 @@ works at the debugger's prompt; and afterwards nothing is stepped or masked."
         (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
         (when at (setq start (+ at (length s))))))))
 
+(defun first-prompt-seconds (log)
+  "The seconds that LOG, a boot's transcript, says it took from boot to the first prompt; NIL unless LOG says so once,
+on a line of its own with a prompt on the next."
+  (let* ((text " s from boot to the first prompt") (at (search text log)) (after (and at (+ at (length text))))
+         (line (and at (1+ (or (position #\Newline log :end at :from-end t) -1)))) (prompt (format nil "~%CL-USER> ")))
+    (when (and at (not (search text log :start2 after)) (eql (search "DJOS: " log :start2 line) line)
+               (eql (search prompt log :start2 after) after))
+      (let ((number (subseq log (+ line 6) at)))
+        (and (every (lambda (c) (or (digit-char-p c) (char= c #\.))) number)
+             (let ((*read-default-float-format* 'double-float)) (read-from-string number)))))))
+
 (defparameter *debugger-command-source*
   "(defun dc-car (x) (car x))
 (defun dc-outer (x) (declare (optimize (debug 3))) (let ((y (* x 2))) (list :sum (+ y (dc-car x)))))
@@ -1555,6 +1567,9 @@ volume is clean again after QUIT."
       (has "(:ZLIB \"1.3.1\" T T)")
       (has "DJOS: fasloaded /boot-volume/warm/compiler.fasl")
       (has "DJOS listener:")
+      (let ((seconds (first-prompt-seconds output)))
+        (is (and seconds (< 0 seconds 600)) "~S s to the first prompt" seconds)
+        (is (< (search "DJOS listener:" output) (or (search "from boot to the first prompt" output) 0))))
       (has "(:AMB 41)")
       (has "(:AMB 42)")
       (has ":NO-MORE-CHOICES")
@@ -1915,6 +1930,7 @@ not an image is reported and the initrd boots as usual."
              (has output "DJOS: image staged, ")
              (has output "DJOS: genesis: image of ")
              (has output "DJOS: image started")
+             (is (< 0 (or (first-prompt-seconds output) 0) 600) "an image's boot reports its own time")
              (has output "INSTALL-HEAP ")
              (has output "LISTENER-READY ")
              (lacks output "RESTORE-STACK ")

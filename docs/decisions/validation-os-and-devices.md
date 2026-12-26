@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The listener prints the time since EFI entry before the first prompt of each boot (D138, 2026-12-26).
+  - The entry's stamp is D138's, which the kernel takes in its first instructions; `*first-prompt-shown*` is boot state, so an
+    image or a restored checkpoint reports once, for its own boot. `boot-timings` converts with the same `boot-elapsed`.
+  - Under QEMU with six test processes side by side: 6.7-8.4 s for the listener disk's cold boot, 3.2-4.3 s for an image,
+    10.9-14.2 s for cold boots of the checkpoint and Quicklisp tests, and 6.7 s to 23.5 s for a restored checkpoint, by its size.
+  - CLC-QEMU `genesis-disk-listener`, `genesis-disk-image` and `sls-listener-checkpoint` check the line; these,
+    `genesis-disk-console`, `image-save-and-boot`, `image-disk-on-target`, `quicklisp-genesis-disk`, `debugger-commands` and
+    `clc-smoke`, CLC `ir-verifies-runtime`, `runtime-functions-defined-once`, `runtime-constants-before-use` and
+    `every-test-has-a-suite`, and CLC-SELFHOST `runtime-build-fixed-point` pass. The rest and Hyper-V were not run.
 - The debugger's table of code names is made in a tenth of the time (D115, 2026-12-26).
   - Old and new `code-names`, both compiled, in one boot of the listener under QEMU, three runs each with 11,052 entries:
     1,796-1,806 ms, of which `remove-duplicates` took 1,592-1,636 ms, against 159-166 ms. The tables are `equalp`. The first

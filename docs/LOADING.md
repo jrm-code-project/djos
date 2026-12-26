@@ -253,6 +253,7 @@ differently.
 | `DJOS: mounted DEVICE (LABEL, N MiB) at PATH` | The listener mounted a volume; `, read-only: REASON` says why it can't write |
 | `DJOS: mounting the disks: <message>` | Mounting failed; the listener starts without the volume |
 | `DJOS listener: ...; (quit) leaves.` | The listener is ready |
+| `DJOS: N s from boot to the first prompt` | Time since the firmware entered this kernel, `.djosrc` included; printed once a boot. `(boot-timings)` has the stages |
 | `DJOS: unmounted PATH` | A volume was unmounted cleanly |
 | `DJOS: listener done` | `(quit)` ended the listener |
 | `DJOS: saved image PATH, N bytes` | `save-lisp-and-die` wrote the image; the machine halts |

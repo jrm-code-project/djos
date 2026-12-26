@@ -96,6 +96,11 @@ startup, not building or copying the disk. Older checkpoints carry their
 own runtime without that message. For those, `Boot to restored REPL`
 measures through the first prompt, including any intervening Lisp work.
 
+Just before the first prompt of a boot the listener prints the time since
+entry to the running EFI kernel, for example `DJOS: 8.034 s from boot to the
+first prompt`. This includes your `.djosrc` and, after a checkpoint restore,
+the rest of the saved evaluation.
+
 At the REPL, run **`(boot-timings)`** after a fresh boot, a saved-image
 boot, or a checkpoint restore. Each row gives the time spent since the
 previous row and the cumulative time since entry to the running EFI

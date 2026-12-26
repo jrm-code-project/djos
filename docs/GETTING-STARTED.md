@@ -132,6 +132,7 @@ DJOS: fasloaded /boot-volume/boot/lfs.fasl, ...
 DJOS: fasloaded /boot-volume/warm/compiler.fasl, ...
 DJOS: mounted virtio-blk at ... ("DJOSDATA", ... MiB) at /data/
 DJOS listener: ...; (quit) leaves.
+DJOS: ... s from boot to the first prompt
 CL-USER> (+ 1 2)
 3
 CL-USER> (quit)

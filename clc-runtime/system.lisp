@@ -712,19 +712,38 @@ Nothing is written back first: unmount volumes before."
 (defvar *listener-frame* nil "The current listener's frame boundary and thread block.")
 (defvar *listener-continuation* nil "A saved listener stack to reinstall after device startup.")
 
+(defvar *first-prompt-shown* nil "Whether the listener has shown a prompt in this boot (*BOOT-STATE*).")
+
+(defun boot-elapsed (stamp)
+  "The time from EFI entry, the kernel's first instructions, to STAMP, a value of READ-TSC: in microseconds, and T, or in
+cycles, and NIL, when the time-stamp counter's rate is unknown.  The entry's stamp is at BOOT-STAMP-ADDRESS :ENTRY,
+outside the heap, so an image or a checkpoint does not bring back an old one."
+  (let ((rate (%memory-word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :tsc-per-ms))))
+        (cycles (* 4 (- stamp (%memory-word #.(djos-constants:boot-stamp-address :entry))))))
+    (if (zerop rate) (values cycles nil) (values (truncate (* cycles 1000) rate) t))))
+
+(defun report-first-prompt ()
+  "Before the first prompt of a boot, print the time since EFI entry.  After a checkpoint is restored that is the first
+prompt after the saved evaluation."
+  (unless *first-prompt-shown*
+    (setq *first-prompt-shown* t)
+    (multiple-value-bind (elapsed microseconds?) (boot-elapsed (read-tsc))
+      (if microseconds?
+          (multiple-value-bind (seconds milliseconds) (floor (round elapsed 1000) 1000)
+            (format t "~&DJOS: ~D.~3,'0D s from boot to the first prompt~%" seconds milliseconds))
+          (format t "~&DJOS: ~D cycles from boot to the first prompt~%" elapsed)))))
+
 (defun boot-timings ()
   "Print stage and cumulative times from EFI entry, skipping phases not reached this boot."
-  (let* ((rate (%memory-word (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :tsc-per-ms))))
-         (start (%memory-word #.(djos-constants:boot-stamp-address :entry)))
-         (address #.(djos-constants:boot-stamp-address :entry))
+  (let* ((address #.(djos-constants:boot-stamp-address :entry))
          (previous 0)
          (*print-base* 10) (*print-radix* nil))
-    (format t "~&DJOS: boot timings (stage / elapsed ~A from EFI entry)~%" (if (zerop rate) "cycles" "us"))
+    (format t "~&DJOS: boot timings (stage / elapsed ~A from EFI entry)~%"
+            (if (nth-value 1 (boot-elapsed (read-tsc))) "us" "cycles"))
     (dolist (phase '#.djos-constants:*boot-phases*)
       (let ((stamp (%memory-word address)))
         (unless (zerop stamp)
-          (let* ((cycles (* 4 (- stamp start)))
-                 (elapsed (if (zerop rate) cycles (truncate (* cycles 1000) rate))))
+          (let ((elapsed (boot-elapsed stamp)))
             (format t "~A ~D / ~D~%" phase (- elapsed previous) elapsed)
             (setq previous elapsed))))
       (incf address 8))
@@ -829,6 +848,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
       (load-init-file)
       (block nil                        ; end of file returns
         (let next ()
+          (report-first-prompt)
           (fresh-line)
           (write-string
            (fold-left (lambda (best nickname)
@@ -882,7 +902,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   "Functions an image calls, in order, when it boots, before its toplevel function.")
 
 (defparameter *boot-state*
-  '((*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*)
+  '((*madt* . :unknown) (*genesis-modules* . 0) (*listener-frame*) (*first-prompt-shown*)
     (*future-workers*) (*future-incoming*) (*future-pending*) (*park-page*)
     (*foreign-cages*) (*foreign-library*)
     (*hv-ready*) (*hypervisor-type* . :bare-metal) (*hypervisor-signature*) (*hv-hypercall* . 0) (*hv-input* . 0) (*hv-simp* . 0) (*hv-message* . 0) (*hv-monitor* . 0)
