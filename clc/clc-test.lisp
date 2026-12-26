@@ -199,8 +199,8 @@ Returns the serial output."
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
 
-(defun file-octets (pathname)
-  "The contents of the file PATHNAME, an octet vector."
+(defun read-octets-file (pathname)
+  "The contents of the file PATHNAME, a fresh vector of (UNSIGNED-BYTE 8)."
   (with-open-file (in pathname :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
 

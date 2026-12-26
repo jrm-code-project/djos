@@ -87,7 +87,7 @@ not an image is reported and the initrd boots as usual."
                                               "EFI/BOOT/BOOTX64.EFI"))
                  "the image saved under the started kernel carries disk A's kernel")
              (is (equalp core (executable-image-core (djos-disk-image:read-disk-file
-                                                      (file-octets only) "EFI/BOOT/BOOTX64.EFI")))
+                                                      (read-octets-file only) "EFI/BOOT/BOOTX64.EFI")))
                  "the disk's only file carries the image")
              (has output "DJOS: the image is a section of this kernel's own file")
              (has output "DJOS: image staged, ")
@@ -149,7 +149,7 @@ That boot saves an executable image over its own file, and the next boot starts 
              "Boot the guest-written disk alone and run LINES through the listener."
              (listener-session blank lines :port (djos-kernel::qemu-port port) :timeout 900)))
       (unwind-protect
-           (let ((kernel (djos-disk-image:read-disk-file (file-octets listener-disk) "EFI/BOOT/BOOTX64.EFI")))
+           (let ((kernel (djos-disk-image:read-disk-file (read-octets-file listener-disk) "EFI/BOOT/BOOTX64.EFI")))
              ;; 1. the listener disk writes the boot disk onto the blank one
              (let ((output (listener-session listener-disk
                                              (list "(defvar *made-on* (list :target (* 6 7)))"
@@ -161,7 +161,7 @@ That boot saves an executable image over its own file, and the next boot starts 
                (has output "DJOS: genesis: initrd of")
                (has output "at /image-disk/")
                (has output "DJOS: saved image /image-disk/EFI/BOOT/BOOTX64.EFI, "))
-             (let* ((disk (file-octets blank))
+             (let* ((disk (read-octets-file blank))
                     (executable (djos-disk-image:read-disk-file disk "EFI/BOOT/BOOTX64.EFI"))
                     (core (and executable (executable-image-core executable))))
                (is (= (length disk) (* 512 sectors)))
@@ -185,7 +185,7 @@ That boot saves an executable image over its own file, and the next boot starts 
                (has output "\"hello from (:TARGET 42)\"")
                (has output (format nil "41)~%42"))
                (has output "DJOS: saved image /djos/EFI/BOOT/BOOTX64.EFI, "))
-             (let* ((executable (djos-disk-image:read-disk-file (file-octets blank) "EFI/BOOT/BOOTX64.EFI"))
+             (let* ((executable (djos-disk-image:read-disk-file (read-octets-file blank) "EFI/BOOT/BOOTX64.EFI"))
                     (core (and executable (executable-image-core executable))))
                (is-true core)
                (when core (is (equalp executable (executable-image kernel core)) "saved again under the same kernel")))
@@ -292,7 +292,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
           :files (cons (cons "m8-driver.lisp" (map '(vector (unsigned-byte 8)) #'char-code *m8-driver*))
                        (mapcar (lambda (name)
                                  (cons (format nil "m8-~A.lisp" name)
-                                       (file-octets (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))))
+                                       (read-octets-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))))
                                *corpora*)))
     (flet ((has (output s)
              "Require marker S in the saved-image session transcript."
@@ -310,7 +310,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                (has output "DJOS: genesis: initrd of")
                (has output "DJOS: saved image /data/djos.efi, "))
              ;; 2. a disk holding only that file
-             (let ((executable (djos-disk-image:read-disk-file (file-octets data) "djos.efi")))
+             (let ((executable (djos-disk-image:read-disk-file (read-octets-file data) "djos.efi")))
                (is-true (and executable (executable-image-core executable)) "djos.efi is an executable image")
                (djos-disk-image:write-disk-image image-disk (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
                                                  :size-mib (max 64 (+ 16 (ceiling (* 11/10 (length executable)) (* 1024 1024))))))

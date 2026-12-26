@@ -229,12 +229,6 @@ contents.  Return PATH after closing the file so QEMU can open the image."
     (write-sequence octets out))
   path)
 
-(defun read-octets-file (path)
-  "Read the complete binary file at PATH into a fresh unsigned-byte-8 vector.
-The returned data remains available after the image file is removed."
-  (with-open-file (in path :element-type '(unsigned-byte 8))
-    (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v)))
-
 (defun memory-disk-from (octets)
   "Copy the complete 4 KiB blocks of OCTETS into a memory disk for inspection.
 Ignore any trailing partial block and disable write logging on the new disk."

@@ -327,7 +327,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                                 "--dynamic-linker" interpreter
                                 "-o" (uiop:native-namestring helper) (uiop:native-namestring obj)
                                 (uiop:native-namestring libc)) :error-output t)
-        (cons "bin/djos-cffi" (file-octets helper))))))
+        (cons "bin/djos-cffi" (read-octets-file helper))))))
 
 (defun zlib-worker-files ()
   "The complete, read-only Linux root needed by libz, independent of SQLite and OpenSSL."
@@ -350,9 +350,9 @@ fills it again.  The frame pool's use comes back after each run but for the cach
       (error "Unexpected Alpine SQLite package checksum"))
     (uiop:run-program (list "tar" "-xf" (uiop:native-namestring apk) "-C" (uiop:native-namestring dir)
                             "usr/lib/libsqlite3.so.0.8.6") :error-output t)
-    (list* (cons "zlib.lisp" (file-octets (djos-build-file "clc-runtime/zlib.lisp")))
+    (list* (cons "zlib.lisp" (read-octets-file (djos-build-file "clc-runtime/zlib.lisp")))
            (cons "data/seed" #(0))
-           (cons "usr/lib/libsqlite3.so.0" (file-octets sql)) (append (zlib-worker-files) files))))
+           (cons "usr/lib/libsqlite3.so.0" (read-octets-file sql)) (append (zlib-worker-files) files))))
 
 (defun library-script-output (files script)
   "Read the script in the guest where CFFI is defined, not in the host's packages."

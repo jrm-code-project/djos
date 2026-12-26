@@ -55,7 +55,7 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
              "-o" (uiop:native-namestring obj)) :error-output t)
       (uiop:run-program (list #+win32 "ld.lld.exe" #-win32 "ld.lld" "-shared" (concatenate 'string "--hash-style=" hash-style)
                               (uiop:native-namestring obj) "-o" (uiop:native-namestring lib)) :error-output t)
-      (file-octets lib))))
+      (read-octets-file lib))))
 
 (test cffi-cages
   "Run real ELF functions in a private address space and recover from hardware faults."

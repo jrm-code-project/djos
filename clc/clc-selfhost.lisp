@@ -208,7 +208,7 @@ the target has one, and stage 1 would differ from the host's compiler."
                                              :name "RT" :runtime t)))
     (uiop:with-temporary-file (:pathname pathname :prefix "clc-asm-" :type "obj")
       (lap::assemble-sections-to-object items pathname)
-      (is (equalp (file-octets pathname) (djos-clc::asm-object-bytes items))))))
+      (is (equalp (read-octets-file pathname) (djos-clc::asm-object-bytes items))))))
 
 (defun rsp-raised-then-lowered (items)
   "Pairs of consecutive instructions in ITEMS (any tree of instruction lists) where the first sets RSP
@@ -254,7 +254,7 @@ disk's kernel, which also looks for an image (D67)."
                                  '((:global :probe) (:label :probe) (call :generic-gc) (ret))) 0)))
       (uiop:with-temporary-file (:pathname pathname :prefix "clc-asm-kernel-" :type "efi")
         (apply #'djos-kernel::build-kernel! pathname :bundle bundle :warm :esp options)
-        (is (equalp (file-octets pathname)
+        (is (equalp (read-octets-file pathname)
                     (djos-clc::asm-pe-bytes (apply #'djos-kernel::kernel-program :bundle bundle :warm :esp options)
                                             :entry :efi-main :subsystem :efi-application))
             "~S" options)))))
