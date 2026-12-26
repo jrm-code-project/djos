@@ -4,7 +4,7 @@
 // program subclasses to print them.  A tree view beside it, two tooltips (one for the Inner button, one for the
 // tree view whose text is asked for by TTN_GETDISPINFO) and, below, an ellipse, a triangle, a thick line, large
 // text, a fill through a clip rectangle and two overlapping panels.  IsDialogMessageW gives Tab, Shift+Tab and
-// Escape their meanings.  DJOS's CLC-QEMU test win32-common-controls (clc/clc-programs-win32.lisp) runs it, looks at
+// Escape their meanings.  DJOS's CLC-QEMU test win32-common-controls (clc/clc-programs-win32-controls.lisp) runs it, looks at
 // the screen, clicks and types, and checks what it prints.  build.bat makes common.exe.
 #include <windows.h>
 #include <commctrl.h>

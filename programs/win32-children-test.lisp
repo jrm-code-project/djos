@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; Child windows of a registered class (clc-tests/win32/children.cpp, D157): panels inside a window and inside a
 ;;; panel, clicked and typed at; a button in one moves the other.  The program's lines and these are checked by the
-;;; CLC-QEMU test win32-child-windows (clc-programs-win32.lisp).
+;;; CLC-QEMU test win32-child-windows (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

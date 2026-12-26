@@ -572,7 +572,7 @@ drawn; without, it draws on the framebuffer again."
   nil)
 
 (defun draw-console-cell (canvas column row cell ink paper)
-  "Draw CELL, one of the console's (environment.lisp), at COLUMN and ROW of CANVAS.  Marks nothing dirty."
+  "Draw CELL, one of the console's (text-console.lisp), at COLUMN and ROW of CANVAS.  Marks nothing dirty."
   (let* ((data (canvas/data canvas)) (pitch (* 4 (canvas/width canvas)))
          (at (+ (* row 16 pitch) (* column 32))) (code (logand cell +cell-code+)))
     (dotimes (y 16) (%octets-fill32 data (+ at (* y pitch)) 8 paper))

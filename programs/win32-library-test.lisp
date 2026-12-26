@@ -1,6 +1,6 @@
 ;;; -*- mode: lisp; -*-
 ;;; A Windows DLL (clc-tests/win32/library.cpp) called through CFFI: it runs in ring 3 in a Win32 process of its
-;;; own (D153).  Each line printed is checked by the CLC-QEMU test win32-library (clc-programs-win32.lisp).
+;;; own (D153).  Each line printed is checked by the CLC-QEMU test win32-library (clc-programs-win32-libraries.lisp).
 
 (in-package "COMMON-LISP-USER")
 

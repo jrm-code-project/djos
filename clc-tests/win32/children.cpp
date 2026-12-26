@@ -1,7 +1,7 @@
 // Child windows of a registered class (DJOS D157): a main window with two panels of the class DjosPanel, the
 // first holding a smaller panel and the second a BUTTON.  Clicks and keys reach the panel under the pointer and the
 // one with the focus; the button moves the first panel, whose child moves with it; Escape destroys everything,
-// children after their parent.  DJOS's CLC-QEMU test win32-child-windows (clc/clc-programs-win32.lisp) runs it,
+// children after their parent.  DJOS's CLC-QEMU test win32-child-windows (clc/clc-programs-win32-controls.lisp) runs it,
 // clicks and types at it, and checks what it prints.  build.bat makes children.exe.
 #include <windows.h>
 #include <stdio.h>

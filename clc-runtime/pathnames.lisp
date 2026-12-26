@@ -455,7 +455,7 @@
     (when (wild-pathname-p p) (error 'file-error :pathname pathname))
     (namestring (resolve-parent-directories p))))
 
-;;; Mounted volumes (fat.lisp, D50): a key under a mount point, such as "/djos/src/a.lisp" under
+;;; Mounted volumes (mounts.lisp, D50): a key under a mount point, such as "/djos/src/a.lisp" under
 ;;; "/djos/", belongs to the volume, whose handler is called with an operation and the rest of the
 ;;; key ("src/a.lisp"; a directory ends in "/", the root is ""):
 ;;;   :ENTRY rest            -> (contents . write-date) of a file, or NIL

@@ -364,7 +364,7 @@ process ends."
         (let ((m (w-take (w-thread/to-lisp thread))))
           (w-post (w-thread/to-program thread) (%w-run-invoke m)))
         (next)))
-    ;; the program has ended: its windows go (win32-gui.lisp)
+    ;; the program has ended: its windows go (win32-focus.lisp)
     (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
       (funcall 'w-gui-process-ended w))))
 

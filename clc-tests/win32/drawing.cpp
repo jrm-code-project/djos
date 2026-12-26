@@ -2,7 +2,7 @@
 // Inconsolata, regular, bold and italic (DJOS D160).  The program adds the font files beside it for itself
 // (AddFontResourceExW, FR_PRIVATE), draws in its window, then reads its own pixels back with GetPixel and prints what
 // it finds, so its lines are the same on Windows (which printed the expected ones) and on DJOS.  DJOS's CLC-QEMU
-// test win32-drawing (clc/clc-programs-win32.lisp) runs it.  build.bat makes drawing.exe.
+// test win32-drawing (clc/clc-programs-win32-fonts.lisp) runs it.  build.bat makes drawing.exe.
 #include <windows.h>
 #include <stdio.h>
 

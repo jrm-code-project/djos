@@ -1,0 +1,532 @@
+;;; -*- mode: lisp; -*-
+;;; Ring 3 on the target (D85; split from clc-test.lisp): the first threads there, CFFI's cages, system calls, a static
+;;; ELF, the framebuffer device, saved state, and what a system call costs.
+
+(in-package "DJOS-CLC-TEST")
+
+(in-suite clc-qemu)
+
+;;; ---- ring 3 (D85, STRATEGY.md M11 step 2)
+
+(defparameter *ring3-registers*
+  (mapcar (lambda (register k) (list register (+ #x1000000 (* k #x10101))))
+          '(:rax :rbx :rcx :rdx :rsi :rdi :rbp :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15)
+          '(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))
+  "Pairs of general-purpose registers and distinct sentinel values that RING3-PAGE loads
+and checks while the guest scheduler switches between ring-3 and Lisp threads.")
+
+(defun ring3-page ()
+  "The code page of the ring-3 test, at #x400000: from #x400000 a loop that keeps known values in its
+registers (after loading a ring-3 selector into GS) and counts in the data page at #x401000 until
+the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register found changed sets
+#x401010 and does the same.  At #x400800 a load from an unmapped page (#PF), at #x400900 HLT (#GP)."
+  (let ((page (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xCC)))
+    (flet ((put (offset forms)
+             "Assemble FORMS at the guest address of OFFSET and insert their bytes into PAGE."
+             (replace page (lap:assemble forms :origin (+ #x400000 offset) :enforce-pic nil) :start1 offset)))
+      (put 0 `((mov :eax #x33)
+               (mov :gs :ax)
+               ,@(mapcar (lambda (entry) `(mov ,(first entry) ,(second entry))) *ring3-registers*)
+               (:label :ring3-loop)
+               (add :qword (@ #x401000) 1)
+               ,@(mapcan (lambda (entry) (list `(cmp ,(first entry) ,(second entry)) '(jne :ring3-bad)))
+                         *ring3-registers*)
+               (cmp :rsp #x800000)
+               (jne :ring3-bad)
+               (cmp :qword (@ #x401008) 0)
+               (je :ring3-loop)
+               (hlt)
+               (:label :ring3-bad)
+               (mov :qword (@ #x401010) 1)
+               (hlt)))
+      (put #x800 '((mov :rax (@ #x10))))
+      (put #x900 '((hlt))))
+    (coerce page 'list)))
+
+(defun cffi-test-library (hash-style)
+  "Build the freestanding test DSO with Clang and LLD, without a target sysroot."
+  (uiop:with-temporary-file (:pathname obj :type "o" :stream stream)
+    (close stream)
+    (uiop:with-temporary-file (:pathname lib :type "so" :stream out)
+      (close out)
+      (uiop:run-program
+       (list "clang" "--target=x86_64-linux-gnu" "-O1" "-ffreestanding" "-fPIC" "-c"
+             (uiop:native-namestring (asdf:system-relative-pathname "djos-clc" "programs/cffi-test.c"))
+             "-o" (uiop:native-namestring obj)) :error-output t)
+      (uiop:run-program (list #+win32 "ld.lld.exe" #-win32 "ld.lld" "-shared" (concatenate 'string "--hash-style=" hash-style)
+                              (uiop:native-namestring obj) "-o" (uiop:native-namestring lib)) :error-output t)
+      (file-octets lib))))
+
+(test cffi-cages
+  "Run real ELF functions in a private address space and recover from hardware faults."
+  (let ((output
+          (boot-split
+           '((in-package "DJOS-CL-USER")
+             (djos-system::load-warm-modules :verbose nil)
+             (dolist (path '("/fixture.so" "/sysv.so"))
+               (djos-system::write-file-bytes
+                path (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes path))))
+             (handler-case (djos-system::run-initrd-script "/cffi.lisp")
+               (error (e) (format t "~&CAGE-ERROR ~A~%" e))))
+           :extra-files (list (cons "/fixture.so" (cffi-test-library "gnu"))
+                              (cons "/sysv.so" (cffi-test-library "sysv"))
+                              (cons "/cffi.lisp" (uiop:read-file-string
+                                                 (asdf:system-relative-pathname "djos-clc" "programs/cffi-test.lisp"))))
+           :memory 1024 :qemu-arguments '("-smp" "2"))))
+    (dolist (line '("CAGE-INVALID T" "CAGE-STATE 41 42" "CAGE-SEPARATE 41 43" "CAGE-SUM 36"
+                    "CAGE-SSE T T" "CAGE-MEM -45 5 hello" "CAGE-IN 77" "CAGE-OUT 99 T"
+                    "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41"
+                    "CAGE-CALLBACK 81 201 13.0d0 7654321 (\"one\" \"two\")" "CAGE-CALLBACK-ERROR refused 5"
+                    "CAGE-CALLBACK-RECOVERED 16" "CAGE-UD 6" "CAGE-END 0 0"))
+      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
+
+(test ring3-thread
+  "Threads in ring 3 (D85, STRATEGY.md M11 step 2), on two CPUs beside Lisp threads that collect: a
+ring-3 loop in an address space of its own runs, is preempted and parked by every collection, and
+finds its registers (GS's selector changed by itself) as it left them; a #PF and a #GP in other
+ring-3 threads end those threads only, and so does the loop's own HLT when told to stop."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (let* ((space (djos-system::address-space-create))
+                          (code (djos-system::%user-map space #x400000))
+                          (data (djos-system::%user-map space #x401000))
+                          (stack (djos-system::%user-map space #x7FF000)))
+                     (format t "~&RING3-PAGES ~S~%" (every #'plusp (list space code data stack)))
+                     (let ((i 0))
+                       (dolist (b ',(ring3-page)) (djos-system::%mem-set8 (+ code i) b) (setq i (+ i 1))))
+                     ;; the faults one after the other: the kernel's reports from two CPUs at
+                     ;; once would interleave on the serial line
+                     (let* ((loop-thread (djos-system::%user-thread-create space #x400000 #x800000 0))
+                            (pf (djos-system::%user-thread-create space #x400800 #x800000 0))
+                            (gp (progn (sleep 1/10) (djos-system::%user-thread-create space #x400900 #x800000 0))))
+                       (sleep 1/5)
+                       (format t "~&RING3-FAULTS ~D ~D~%"
+                               (djos-system::%mem-ref32 (+ pf #xEC)) (djos-system::%mem-ref32 (+ gp #xEC)))
+                       (let ((start (djos-system::%mem-ref32 data))
+                             (gc0 (djos-system::gc-count)))
+                         (mapc #'djos-system::join-thread
+                               (mapcar (lambda (k)
+                                         (declare (ignore k))
+                                         (djos-system::make-thread
+                                          (lambda ()
+                                            (dotimes (round 30)
+                                              (let ((l '()))
+                                                (dotimes (j 20000) (push (vector j j) l))
+                                                (length l))))))
+                                       '(1 2)))
+                         (sleep 1/5)
+                         (format t "~&RING3-COUNTED ~S~%RING3-GCS ~D~%"
+                                 (> (djos-system::%mem-ref32 data) start)
+                                 (- (djos-system::gc-count) gc0))
+                         (format t "~&RING3-STARTED ~S~%" (plusp start)))
+                       (djos-system::%mem-set32 (+ data 8) 1)
+                       (sleep 1/5)
+                       (format t "~&RING3-BAD ~D~%RING3-LOOP-STATE ~D~%"
+                               (djos-system::%mem-ref32 (+ data 16))
+                               (djos-system::%mem-ref32 (+ loop-thread #xEC))))))
+                 :timeout 600 :qemu-arguments '("-smp" "2"))))
+    (is (search "DJOS: 2 CPUs online" output) "the AP did not come up:~%~A" output)
+    (is (search "RING3-PAGES T" output) "no address space or pages:~%~A" output)
+    (is (search "RING3-FAULTS 5 5" output) "the faulting threads did not end:~%~A" output)
+    (is (search "DJOS: a thread took exception 14" output) "no #PF reported:~%~A" output)
+    (is (<= 2 (let next ((p (search "DJOS: a thread took exception 13" output)) (n 0))
+                (if p (next (search "DJOS: a thread took exception 13" output :start2 (1+ p)) (1+ n)) n)))
+        "#GPs not reported:~%~A" output)
+    (is (search "RING3-STARTED T" output) "the ring-3 loop did not run:~%~A" output)
+    (is (search "RING3-COUNTED T" output) "the ring-3 loop stopped running:~%~A" output)
+    (is (plusp (or (output-number "RING3-GCS" output) 0)) "no collection ran:~%~A" output)
+    (is (eql 0 (output-number "RING3-BAD" output)) "ring 3's registers changed:~%~A" output)
+    (is (eql 5 (output-number "RING3-LOOP-STATE" output)) "the loop did not end at its HLT:~%~A" output)
+    (is (search "DJOS: compiled code returned" output) "the machine did not go on:~%~A" output)))
+
+;;; ---- system calls and a static ELF (D85, STRATEGY.md M11 step 3)
+
+(defun hello-elf ()
+  "A static Linux x86-64 executable: writes argv[1] and a newline, then \"hello from ring 3\" on
+standard output, checks its .bss page reads 0 and that write returned the count, writes to an
+unopened descriptor (expecting -EBADF), makes an unknown call (expecting -ENOSYS), and seeks
+past the fixnum range on its own executable without extending it, then exits
+with status 42, or 1 if a check failed."
+  (let* ((message (map '(vector (unsigned-byte 8)) #'char-code (format nil "hello from ring 3~%")))
+         (code (lap:assemble
+                `((mov :rax (@ :rsp))            ; argc
+                  (cmp :rax 2)
+                  (jne :bad)
+                  (mov :rsi (@ (+ :rsp 16)))     ; argv[1]
+                  (xor :edx :edx)
+                  (:label :length)
+                  (cmp :byte (@ (+ :rsi :rdx)) 0)
+                  (je :length-done)
+                  (add :rdx 1)
+                  (jmp :length)
+                  (:label :length-done)
+                  (mov :edi 1)
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)        ; syscall
+                  (mov :edi 1)
+                  (mov :esi #x601000)
+                  (mov :edx 1)
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :qword (@ #x600000) 0)    ; .bss
+                  (jne :bad)
+                  (cmp :qword (@ #x600FF8) 0)
+                  (jne :bad)
+                  (mov :edi 1)
+                  (mov :esi #x500000)
+                  (mov :edx ,(length message))
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax ,(length message))
+                  (jne :bad)
+                  (mov :edi 7)                   ; not open
+                  (mov :eax 1)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -9)
+                  (jne :bad)
+                  (mov :eax 999)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -38)
+                  (jne :bad)
+                  (mov :rdi (@ (+ :rsp 8)))      ; open(argv[0], O_RDONLY)
+                  (xor :esi :esi)
+                  (mov :eax 2)
+                  (:data :byte #x0F #x05)
+                  (mov :rdi :rax)
+                  (mov :rsi #x7FFFFFFFFFFFFFFF)  ; lseek(fd, INT64_MAX, SEEK_SET)
+                  (xor :edx :edx)
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax :rsi)
+                  (jne :bad)
+                  (mov :esi 1)                  ; overflow must not move the file position
+                  (mov :edx 1)                  ; SEEK_CUR
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (cmp :rax -75)                ; -EOVERFLOW
+                  (jne :bad)
+                  (mov :rsi -4611686018427387905)
+                  (mov :eax 8)
+                  (:data :byte #x0F #x05)
+                  (mov :rsi #x3FFFFFFFFFFFFFFE)
+                  (cmp :rax :rsi)
+                  (jne :bad)
+                  (mov :edi 42)
+                  (mov :eax 231)                 ; exit_group
+                  (:data :byte #x0F #x05)
+                  (:label :bad)
+                  (mov :edi 1)
+                  (mov :eax 60)                  ; exit
+                  (:data :byte #x0F #x05)
+                  (hlt))
+                :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x500000 message :flags 4)
+           ;; .bss: a page of zeros below one holding the newline the program writes
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6)
+           (djos-elf-image:elf-segment #x601000 (vector 10) :flags 6))
+     #x401000)))
+
+(test elf-program
+  "A static ELF written on the host runs in ring 3 (D85, STRATEGY.md M11 step 3): it prints its
+argument and a line through write on SYSCALL, finds its .bss zeroed and errors returned for a bad
+descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice at once on two CPUs."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   ;; the initrd's files onto the volume in memory, the program as a binary file
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::write-file-bytes
+                    "/bin/hello" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/hello")))
+                   (format t "~&ELF-STATUS ~S~%" (djos-system::run-program "/bin/hello" :arguments '("ARG-FIRST")))
+                   (let ((threads (mapcar (lambda (name)
+                                            (djos-system::make-thread
+                                             (lambda () (djos-system::run-program "/bin/hello" :arguments (list name)))))
+                                          '("ARG-SECOND" "ARG-THIRD"))))
+                     (format t "~&ELF-STATUSES ~S~%" (mapcar #'djos-system::join-thread threads)))
+                   (format t "~&ELF-ARGC-STATUS ~S~%" (djos-system::run-program "/bin/hello")))
+                 :extra-files (list (cons "/extra/hello" (hello-elf)))
+                 :qemu-arguments '("-smp" "2") :timeout 300)))
+    (dolist (line '("ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
+                    "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1"))
+      (is (search line output) "missing ~S in~%~A" line output))
+    (is (= 3 (let next ((start 0) (n 0))
+               (let ((p (search "hello from ring 3" output :start2 start)))
+                 (if p (next (1+ p) (1+ n)) n)))))))
+
+(defun fb0-elf ()
+  "A static executable that opens /dev/fb0, reads both screen-information structures, maps the
+framebuffer shared and writable, stores a pixel and reads it back, checks that an unknown ioctl gives
+-ENOTTY and that an unaligned map offset is refused, then unmaps; exits 42, or the number of the first
+failed step."
+  (let ((code (lap:assemble
+               `((mov :edi #x500000) (mov :esi 2) (mov :eax 2)               ; open("/dev/fb0", O_RDWR)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (js :bad1)
+                 (mov :r12 :rax)
+                 (mov :rdi :r12) (mov :esi #x4600) (mov :edx #x600000) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad2)
+                 (mov :ecx (@ #x600000)) (test :ecx :ecx) (je :bad3)           ; xres
+                 (cmp :dword (@ #x600018) 32) (jne :bad4)                      ; bits_per_pixel
+                 (mov :rdi :r12) (mov :esi #x4602) (mov :edx #x600100) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad5)
+                 (cmp :byte (@ #x600100) 100) (jne :bad6)                      ; "d"
+                 (mov :rdi :r12) (mov :esi #x1234) (mov :edx #x600200) (mov :eax 16)
+                 (:data :byte #x0F #x05)
+                 (cmp :rax -25) (jne :bad7)                                    ; -ENOTTY
+                 (xor :edi :edi) (mov :esi (@ #x600118)) (mov :edx 3) (mov :r10d 1) (mov :r8 :r12) (xor :r9d :r9d)
+                 (mov :eax 9)                                                  ; mmap the whole screen
+                 (:data :byte #x0F #x05)
+                 (cmp :rax -4096) (ja :bad8)
+                 (mov :r13 :rax)
+                 (mov :dword (@ :r13) #x00BBCCDD)
+                 (cmp :dword (@ :r13) #x00BBCCDD) (jne :bad9)
+                 (mov :ecx (@ #x600118)) (sub :ecx 4)
+                 (mov :dword (@ :r13 :rcx) #x00112233)                         ; the last pixel
+                 (cmp :dword (@ :r13 :rcx) #x00112233) (jne :bad9)
+                 (mov :rdi :r13) (mov :esi (@ #x600118)) (mov :eax 11)         ; munmap
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax) (jne :bad10)
+                 (mov :edi 42)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05)
+                 ,@(mapcan (lambda (n)
+                             (list `(:label ,(intern (format nil "BAD~D" n) :keyword))
+                                   `(mov :edi ,n) '(mov :eax 231) '(:data :byte #x0F #x05)))
+                           (integer-range 1 11))
+                 (hlt))
+               :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x500000 (map 'vector #'char-code (format nil "/dev/fb0~C" (code-char 0))) :flags 4)
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6))
+     #x401000)))
+
+(test fb0-device
+  "A ring-3 program uses /dev/fb0 (D133): open, both screen-information ioctls, a shared writable mmap
+of the framebuffer's physical pages, -ENOTTY for another request."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::write-file-bytes
+                    "/bin/fb0" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/fb0")))
+                   (format t "~&FB0-STATUS ~S~%" (djos-system::run-program "/bin/fb0")))
+                 :extra-files (list (cons "/extra/fb0" (fb0-elf)))
+                 :timeout 300)))
+    (is (search "FB0-STATUS 42" output) "~A" output)))
+
+;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
+
+(defun xmm-value (n)
+  "Return the distinct five-byte repeated pattern STATE-ELF uses to detect changes to XMM register N."
+  (* (+ n 1) #x0101010101))
+
+(defun movq-xmm (direction n)
+  "The bytes of MOVQ between RAX and XMMn: :to-xmm (66 REX.W 0F 6E) or :from-xmm (66 REX.W 0F 7E)."
+  `(:data :byte #x66 ,(if (< n 8) #x48 #x4C) #x0F ,(if (eq direction :to-xmm) #x6E #x7E)
+          ,(logior #xC0 (ash (logand n 7) 3))))
+
+(defun state-elf ()
+  "A static executable that sets its FS base (arch_prctl) to a page whose first word is #x1234, all
+sixteen XMM registers and MXCSR = #x7F80 (round toward zero), then makes 20,000 getpid calls,
+checking all of them after each; exits 42, or 1 at the first difference."
+  (let ((code (lap:assemble
+               `((mov :edi #x1002)
+                 (mov :esi #x600000)
+                 (mov :eax 158)
+                 (:data :byte #x0F #x05)
+                 (test :rax :rax)
+                 (jne :bad)
+                 ,@(do ((n 0 (1+ n))
+                        (forms '() (revappend `((mov :rax ,(xmm-value n)) ,(movq-xmm :to-xmm n)) forms)))
+                       ((= n 16) (nreverse forms)))
+                 (push #x7F80)
+                 (:data :byte #x0F #xAE #x14 #x24)      ; ldmxcsr [rsp]
+                 (mov :r12d 20000)
+                 (:label :round)
+                 (mov :eax 39)
+                 (:data :byte #x0F #x05)
+                 ,@(do ((n 0 (1+ n))
+                        (forms '() (revappend `(,(movq-xmm :from-xmm n) (mov :rcx ,(xmm-value n))
+                                                (cmp :rax :rcx) (jne :bad))
+                                              forms)))
+                       ((= n 16) (nreverse forms)))
+                 (:data :byte #x0F #xAE #x1C #x24)      ; stmxcsr [rsp]
+                 (cmp :dword (@ :rsp) #x7F80)
+                 (jne :bad)
+                 (:data :byte #x64 #x48 #x8B #x04 #x25 0 0 0 0)   ; mov rax, fs:[0]
+                 (cmp :rax #x1234)
+                 (jne :bad)
+                 (sub :r12 1)
+                 (jne :round)
+                 (mov :edi 42)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05)
+                 (:label :bad)
+                 (mov :edi 1)
+                 (mov :eax 231)
+                 (:data :byte #x0F #x05))
+               :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x600000 (vector #x34 #x12 0 0 0 0 0 0) :flags 6))
+     #x401000)))
+
+(test ring3-state-preserved
+  "A ring-3 program's XMM registers, MXCSR and FS base survive 20,000 system calls and every
+preemption while Lisp threads compute with floats and collect on two CPUs (STRATEGY.md M11 step 4)."
+  (let ((output (boot-split
+                 `((in-package "DJOS-CL-USER")
+                   (djos-system::load-warm-modules :verbose nil)
+                   (djos-system::write-file-bytes
+                    "/bin/state" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/state")))
+                   (let* ((floats (mapcar (lambda (k)
+                                            (declare (ignore k))
+                                            (djos-system::make-thread
+                                             (lambda ()
+                                               (let ((x 0d0) (l '()))
+                                                 (dotimes (i 300000 x)
+                                                   (setq x (+ x (sqrt (float i 1d0))))
+                                                   (when (zerop (mod i 10)) (push (* x 1.5d0) l)))))))
+                                          '(1 2)))
+                          (programs (mapcar (lambda (k)
+                                              (declare (ignore k))
+                                              (djos-system::make-thread
+                                               (lambda () (djos-system::run-program "/bin/state"))))
+                                            '(1 2))))
+                     (format t "~&STATE-STATUSES ~S~%" (mapcar #'djos-system::join-thread programs))
+                     ;; CR4.SMEP and CR4.SMAP are on wherever CPUID offers them
+                     (let ((features (djos-system::%cpuid 7 0 1)) (cr4 (djos-system::%cr4)))
+                       (format t "~&SMEP-SMAP ~S ~S~%"
+                               (list (logbitp 7 features) (logbitp 20 features))
+                               (list (logbitp 20 cr4) (logbitp 21 cr4))))
+                     (format t "~&FLOATS ~S~%" (mapcar (lambda (th) (floatp (djos-system::join-thread th))) floats))))
+                 :extra-files (list (cons "/extra/state" (state-elf)))
+                 ;; a CPU model that offers SMEP and SMAP, where the accelerator has them
+                 :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 300)))
+    (is (search "STATE-STATUSES (42 42)" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+    (is (search "FLOATS (T T)" output))
+    (let* ((p (search "SMEP-SMAP " output))
+           (line (and p (subseq output (+ p 10) (position #\Newline output :start p)))))
+      (is (stringp line) "no SMEP-SMAP line")
+      (when line
+        (format t "~&; SMEP-SMAP (offered) (on): ~A~%" line)
+        (with-input-from-string (in line)
+          (is (equal (read in) (read in))))))))
+
+;;; process lifetime (D86, STRATEGY.md M11 step 5)
+
+;;; ---- the cost of a system call (D90, STRATEGY.md M11 step 9)
+
+(defparameter *system-call-cycles* 30000
+  "The most cycles a getpid round trip may cost on average (D90): entry, the Lisp dispatcher and
+exit.  Under WHPX it costs about 6,700 alone and about 13,700 while the whole suite runs beside
+it, with or without global pages; neither WHPX nor TCG offers the guest PCID.")
+
+(defun cost-elf ()
+  "A static executable that times, with RDTSC, 100,000 getpid calls, and then 20,000 rounds of a
+getpid call and a write to each of 128 pages, and writes the cycles of each on standard output as
+\"CALL-CYCLES n\" and \"ROUND-CYCLES n\".  When every crossing flushes the TLB, each round misses on
+all 128 pages again."
+  (flet ((timed (label count body)
+           "Emit a counted loop over BODY that prints average TSC cycles under LABEL."
+           `((mov :r12d ,count)
+             (:data :byte #x0F #x31)                ; rdtsc
+             (shl :rdx 32)
+             (or :rax :rdx)
+             (mov :r13 :rax)
+             (:label ,(intern (format nil "~A-LOOP" label) "KEYWORD"))
+             ,@body
+             (sub :r12 1)
+             (jne ,(intern (format nil "~A-LOOP" label) "KEYWORD"))
+             (:data :byte #x0F #x31)
+             (shl :rdx 32)
+             (or :rax :rdx)
+             (sub :rax :r13)
+             (xor :edx :edx)
+             (mov :ecx ,count)
+             (div :rcx)
+             (mov :r14 ,(if (string= label "CALL") #x500000 #x500010))
+             (call :print))))
+    (let ((code (lap:assemble
+                 `(,@(timed "CALL" 100000 '((mov :eax 39) (:data :byte #x0F #x05)))
+                   ,@(timed "ROUND" 20000
+                            `((mov :eax 39)
+                              (:data :byte #x0F #x05)
+                              (mov :ecx #x600000)
+                              (:label :touch)
+                              (mov (@ :rcx) :eax)
+                              (add :rcx 4096)
+                              (cmp :rcx ,(+ #x600000 (* 128 4096)))
+                              (jb :touch)))
+                   (xor :edi :edi)
+                   (mov :eax 231)
+                   (:data :byte #x0F #x05)
+                   ;; PRINT: R14 = a 16-byte label, RAX = the number: writes "label number\n"
+                   (:label :print)
+                   (mov :rsi #x780040)
+                   (mov :byte (@ :rsi) 10)
+                   (mov :ecx 10)
+                   (:label :digit)
+                   (xor :edx :edx)
+                   (div :rcx)
+                   (add :edx 48)
+                   (sub :rsi 1)
+                   (mov (@ :rsi) :dl)
+                   (test :rax :rax)
+                   (jne :digit)
+                   (mov :rcx 16)
+                   (:label :label-copy)
+                   (sub :rsi 1)
+                   (sub :rcx 1)
+                   (mov :dl (@ (+ :r14 :rcx)))
+                   (mov (@ :rsi) :dl)
+                   (test :rcx :rcx)
+                   (jne :label-copy)
+                   (mov :edx #x780041)
+                   (sub :rdx :rsi)
+                   (mov :edi 1)
+                   (mov :eax 1)
+                   (:data :byte #x0F #x05)
+                   (ret))
+                 :origin #x401000 :enforce-pic nil))
+          (labels (map '(vector (unsigned-byte 8)) #'char-code
+                       (format nil "~16A~16A" (format nil "~%CALL-CYCLES ") (format nil "~%ROUND-CYCLES ")))))
+      (djos-elf-image:elf-executable
+       (list (djos-elf-image:elf-segment #x401000 code)
+             (djos-elf-image:elf-segment #x500000 labels :flags 4)
+             (djos-elf-image:elf-segment #x600000 #() :memory-size (* 128 4096) :flags 6)
+             (djos-elf-image:elf-segment #x780000 #() :memory-size 4096 :flags 6))
+       #x401000))))
+
+(test system-call-cost
+  "A getpid round trip costs under *SYSTEM-CALL-CYCLES* cycles (D90, STRATEGY.md M11 step 9), under
+-cpu max and under QEMU's default CPU model; both are reported, with whether CPUID offers PCID and
+CR4.PCIDE is on.  Where it is, the kernel's CR3 keeps the TLB on entry and a process's PCID keeps
+it on exit, so the rounds of a call and 128 page writes no longer miss on every page."
+  (flet ((measure (cpu)
+           "Boot the cost probe on CPU or the default model and return PCID and cycle readings."
+           (let ((output (boot-split
+                          `((in-package "DJOS-CL-USER")
+                            (djos-system::load-warm-modules :verbose nil)
+                            (djos-system::write-file-bytes
+                             "/bin/cost" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/cost")))
+                            (format t "~&PCID ~S ~S~%" (logbitp 17 (djos-system::%cpuid 1 0 2)) (logbitp 17 (djos-system::%cr4)))
+                            (format t "~&COST-STATUS ~S~%" (djos-system::run-program "/bin/cost")))
+                          :extra-files (list (cons "/extra/cost" (cost-elf)))
+                          :qemu-arguments (and cpu (list "-cpu" cpu)) :timeout 300)))
+             (is (search "COST-STATUS 0" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+             (let ((pcid (search "PCID " output)))
+               (list :pcid (and pcid (subseq output (+ pcid 5) (position #\Newline output :start pcid)))
+                     :call (output-number "CALL-CYCLES" output)
+                     :round (output-number "ROUND-CYCLES" output))))))
+    (let ((max (measure "max")) (default (measure nil)))
+      (format t "~&; system calls, -cpu max: ~S~%; system calls, default model: ~S~%" max default)
+      (dolist (measured (list max default))
+        (is (and (numberp (getf measured :call)) (< (getf measured :call) *system-call-cycles*))
+            "a getpid round trip took ~S cycles, not under ~D" (getf measured :call) *system-call-cycles*)
+        ;; where CPUID offers PCID the kernel turns it on
+        (is (member (getf measured :pcid) '("NIL NIL" "T T") :test #'equal)
+            "PCID offered, but CR4.PCIDE ~S" (getf measured :pcid))))))

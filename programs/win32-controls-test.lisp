@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; Controls that are windows (clc-tests/win32/controls.cpp, D156): an ordinary window whose child controls the
 ;;; program made with CreateWindowExW, its edit field subclassed, driven by clicks, keys and a mnemonic.  The
-;;; program's lines and these are checked by the CLC-QEMU test win32-controls (clc-programs-win32.lisp).
+;;; program's lines and these are checked by the CLC-QEMU test win32-controls (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

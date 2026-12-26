@@ -1,5 +1,5 @@
 // A DLL linked for the GUI subsystem (/SUBSYSTEM:WINDOWS) that Lisp on DJOS calls through CFFI (D153;
-// clc/clc-programs-win32.lisp test win32-gui-library, programs/win32-gui-library-test.lisp).  It runs in ring 3 in
+// clc/clc-programs-win32-libraries.lisp test win32-gui-library, programs/win32-gui-library-test.lisp).  It runs in ring 3 in
 // a Win32 process of its own, registers a window class with a procedure of its own, opens a window and pumps its
 // messages with GetMessage and PeekMessage, sets a timer, draws in a memory DC, enumerates and finds windows with
 // a Lisp callback, asks a question with MessageBox, and takes its window and class down again.  Built by build.bat

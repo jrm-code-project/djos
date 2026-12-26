@@ -2,7 +2,7 @@
 // view and as tiles, a list view with two work areas, things dragged from the list onto a place in the tree (the
 // list's drag image, the tree's drop highlight), a tree item dragged, a cursor from the program's resources
 // (explorer.rc, explorer.cur), a tooltip with a link in it, and a SysLink control.  The start-up lines (up to SHOWN)
-// are those Windows printed; DJOS's CLC-QEMU test win32-explorer (clc/clc-programs-win32.lisp) then moves the mouse,
+// are those Windows printed; DJOS's CLC-QEMU test win32-explorer (clc/clc-programs-win32-controls.lisp) then moves the mouse,
 // drags and clicks through it with programs/win32-explorer-test.lisp.  build.bat makes explorer.exe.
 #include <windows.h>
 #include <commctrl.h>

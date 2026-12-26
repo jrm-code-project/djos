@@ -1,4 +1,4 @@
-// A DLL that Lisp on DJOS calls through CFFI (D153, clc/clc-programs-win32.lisp test win32-library): it runs in
+// A DLL that Lisp on DJOS calls through CFFI (D153, clc/clc-programs-win32-libraries.lisp test win32-library): it runs in
 // ring 3 in a Win32 process of its own, and its functions take and give integers, floating-point numbers, strings
 // and buffers, start threads, raise and catch C++ and structured exceptions, keep thread-local state and one of
 // them crashes.  Built by build.bat as library.dll.

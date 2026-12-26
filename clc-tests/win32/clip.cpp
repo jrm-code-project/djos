@@ -8,7 +8,7 @@
 // and file) with a drag image (IDragSourceHelper) onto the target, which reads every format in Drop.  C in the
 // target takes it out of the viewer chain (the source, first, hears WM_CHANGECBCHAIN); Q in the source destroys its
 // window, which renders the registered format then (WM_RENDERALLFORMATS); Q in the target ends it.  DJOS's CLC-QEMU
-// test win32-clipboard (clc/clc-programs-win32.lisp) drives both through programs/win32-clipboard-test.lisp; the
+// test win32-clipboard (clc/clc-programs-win32-ole.lisp) drives both through programs/win32-clipboard-test.lisp; the
 // lines are those Windows printed, driven by clipdrive.cpp.  build.bat makes clip.exe.
 #include <windows.h>
 #include <ole2.h>

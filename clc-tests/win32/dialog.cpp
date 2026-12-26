@@ -1,5 +1,5 @@
 // A Windows program whose user interface is modal: a dialog from its resources (dialog.rc), a message box and
-// a dialog from a template in memory.  DJOS's CLC-QEMU test win32-dialogs (clc/clc-programs-win32.lisp) runs
+// a dialog from a template in memory.  DJOS's CLC-QEMU test win32-dialogs (clc/clc-programs-win32-controls.lisp) runs
 // it, clicks and types at it, and checks what it prints.  build.bat makes dialog.exe.
 #include <windows.h>
 #include <commctrl.h>

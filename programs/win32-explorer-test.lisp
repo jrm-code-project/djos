@@ -3,7 +3,7 @@
 ;;; a thing dragged from the grouped list view onto a place in the tree view (LVN_BEGINDRAG, the drag image, the
 ;;; drop highlight), a tree item dragged (TVN_BEGINDRAG), a tooltip's link clicked (TTN_LINKCLICK) and a SysLink
 ;;; control's link (NM_CLICK).  The program's lines and these are checked by the CLC-QEMU test win32-explorer
-;;; (clc-programs-win32.lisp).
+;;; (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

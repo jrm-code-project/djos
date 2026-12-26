@@ -5,7 +5,7 @@
 ;;; on it; a drag from the source onto the target carries text in an HGLOBAL and a stream (TYMED_ISTREAM) and the
 ;;; source's drag image, shown over the target; C takes the target out of the viewer chain; Q ends the source, which
 ;;; renders its other format then (WM_RENDERALLFORMATS); Q ends the target.  As clipdrive.cpp drives it on Windows.
-;;; The programs' lines and these are checked by the CLC-QEMU test win32-clipboard (clc-programs-win32.lisp).
+;;; The programs' lines and these are checked by the CLC-QEMU test win32-clipboard (clc-programs-win32-ole.lisp).
 
 (in-package "COMMON-LISP-USER")
 

@@ -5,7 +5,7 @@
 // columns (LVS_ALIGNLEFT) and in groups.  D163: the clipboard (text made from text, a registered format, an EDIT
 // control's cut, copy and paste), OLE's clipboard over it, the Shell's drag image helper (CoCreateInstance of
 // CLSID_DragDropHelper) and collapsible list view groups.  The start-up lines (up to SHOWN) are those Windows printed; DJOS's CLC-QEMU
-// test win32-shell (clc/clc-programs-win32.lisp) then drags with the mouse through programs/win32-shell-test.lisp.
+// test win32-shell (clc/clc-programs-win32-controls.lisp) then drags with the mouse through programs/win32-shell-test.lisp.
 // build.bat makes shell.exe.
 #include <windows.h>
 #include <commctrl.h>

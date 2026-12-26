@@ -210,7 +210,7 @@ DUPLICATE_CLOSE_SOURCE."
   (= (ldb (byte 64 0) handle) +w-invalid-handle+))
 
 (defun w-open-any (name access disposition directory-allowed)
-  "CreateFile's work: a W-FILE, or the client's end of a named pipe (win32-async.lisp), or NIL with the last error set."
+  "CreateFile's work: a W-FILE, or the client's end of a named pipe (win32-async-files.lisp), or NIL with the last error set."
   (let ((pipe (w-pipe-name name)))
     (if pipe (funcall 'w-pipe-connect pipe) (w-open-file name access disposition directory-allowed))))
 

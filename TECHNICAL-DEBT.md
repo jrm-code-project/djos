@@ -166,7 +166,7 @@ as separate work: live closures and saved return addresses may need them.
 wraps the entire partition search in `ignore-errors`, so a read error
 while probing one partition can skip the rest of that device. `disks`
 also suppresses partition enumeration errors
-(`clc-runtime/fat.lisp:123-148,1028-1042,1064-1075`).
+(`clc-runtime/partitions.lisp`, `clc-runtime/mounts.lisp`).
 
 Keep an unrecognized format quiet, but report device, partition or sector
 and condition on an I/O failure. Handle errors per partition where safe.

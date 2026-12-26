@@ -17,7 +17,7 @@
 (defvar *keyboard-hook* nil
   "NIL, or a function of (keystate key-id index make? event) given each key's transition, a modifier's too, after the
 KEYSTATE has it: INDEX is the key's in KEYSTATE/KEYS, EVENT the key event it makes or NIL.  True when it took the
-transition, which the console then does not get (win32-gui.lisp, D198; boot state).  Text without a key, which a
+transition, which the console then does not get (win32-input.lisp, D198; boot state).  Text without a key, which a
 hypervisor types, comes with the KEY-ID :TEXT and the index 0.")
 
 (defun keyboard-event-left (ks key-id index make? event)

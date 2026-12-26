@@ -406,7 +406,7 @@ created after boot phase 8 from a raw table built at H5.
 ### 9.1 Early console
 **Current DJOS (D128):** only the bounded COM1 writer is available for kernel
 messages, including panic. The normal GOP grid starts in compiled Lisp after
-`environment.lisp` loads. The additional emergency sinks below are design goals.
+`text-console.lisp` loads. The additional emergency sinks below are design goals.
 
 Initialised at H0, used by boot and by the emergency printer
 (OS.md 10.4, 14):

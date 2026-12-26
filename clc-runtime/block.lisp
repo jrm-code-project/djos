@@ -1,6 +1,6 @@
 ;;; -*- mode: lisp; -*-
 ;;; Block devices (DRIVERS.md 9.2, 14; M6): a virtio-blk driver in Common Lisp, on the virtio PCI
-;;; transport of net.lisp.  Requests complete by MSI-X: the thread that made one blocks on its
+;;; transport of virtio.lisp.  Requests complete by MSI-X: the thread that made one blocks on its
 ;;; queue's interrupt counter (D47) until the device has used it.  A function without MSI-X
 ;;; interrupts on its INTx line, level-triggered (D98): the driver reads the ISR status to quiet it and
 ;;; unmasks the line before it waits; without either it polls.  One request is in flight per device,

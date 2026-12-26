@@ -1,6 +1,6 @@
 // An ordinary window with child controls made by CreateWindowExW (DJOS D156): a label, an edit field subclassed
 // with SetWindowLongPtrW and CallWindowProcW, a check box, a list box and two buttons, with IsDialogMessageW in the
-// message loop for Tab, Enter and mnemonics.  DJOS's CLC-QEMU test win32-controls (clc/clc-programs-win32.lisp) runs
+// message loop for Tab, Enter and mnemonics.  DJOS's CLC-QEMU test win32-controls (clc/clc-programs-win32-controls.lisp) runs
 // it, clicks and types at it, and checks what it prints.  build.bat makes controls.exe.
 #include <windows.h>
 #include <stdio.h>

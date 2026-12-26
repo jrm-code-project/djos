@@ -2,7 +2,7 @@
 ;;; comctl32's common controls, controls inside controls and GDI's shapes, fonts and regions
 ;;; (clc-tests/win32/common.cpp, D159): the screen is read, then the script hovers, clicks, double-clicks and types
 ;;; through a tab control's pages, a list view, a tree view and two tooltips.  The program's lines and these are
-;;; checked by the CLC-QEMU test win32-common-controls (clc-programs-win32.lisp).
+;;; checked by the CLC-QEMU test win32-common-controls (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

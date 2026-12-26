@@ -1,7 +1,7 @@
 // comctl32's image lists, list view views, state images, label editing, virtual and owner-drawn list views,
 // NM_CUSTOMDRAW, tree view lines, images, checkboxes and callbacks, an owner-drawn tab control, and a balloon tooltip
 // with a title, several lines and delays (DJOS D160).  The start-up lines (up to the first paint's) are those Windows
-// printed; DJOS's CLC-QEMU test win32-views (clc/clc-programs-win32.lisp) then clicks and types through it with
+// printed; DJOS's CLC-QEMU test win32-views (clc/clc-programs-win32-controls.lisp) then clicks and types through it with
 // programs/win32-views-test.lisp.  build.bat makes views.exe.
 #include <windows.h>
 #include <commctrl.h>

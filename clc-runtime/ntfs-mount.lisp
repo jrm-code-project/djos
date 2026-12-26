@@ -1,9 +1,9 @@
 ;;; -*- mode: lisp; -*-
 ;;; NTFS volumes on block devices (DECISIONS.md D69, D71): a partition's sectors through BLOCK-READ
 ;;; and BLOCK-WRITE (block.lisp) under ntfs.lisp's reader and ntfs-write.lisp's writer, and a mount
-;;; handler with the operations of fat.lisp's (D50), so CL's file functions read and write NTFS files
+;;; handler with the operations of fat-files.lisp's (D50), so CL's file functions read and write NTFS files
 ;;; as they do FAT32 ones.  A volume Windows did not leave clean mounts read-only, and says why.
-;;; MOUNT, MOUNT-DISKS and UNMOUNT (fat.lisp) hand NTFS partitions to MOUNT-NTFS-VOLUME and NTFS-UNMOUNT;
+;;; MOUNT, MOUNT-DISKS and UNMOUNT (mounts.lisp) hand NTFS partitions to MOUNT-NTFS-VOLUME and NTFS-UNMOUNT;
 ;;; unmounting ends the session of changes (the dirty flag cleared).
 
 (in-package "DJOS-SYSTEM")

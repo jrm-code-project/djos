@@ -3,7 +3,7 @@
 // (antialiased, ClearType, not antialiased); kerning pairs (a renamed Inconsolata with a kern table); and a bitmap
 // font (.fon: an NE module of FONT resources, here the DJOS console font), at its size and scaled; and (D163) two
 // variable fonts, Inconsolata's TrueType one and Source Code's CFF2 one, each named instance a face.  The test makes
-// the font files (clc/clc-programs-win32.lisp font-test-files) and puts them beside the program, which adds them
+// the font files (clc/clc-programs-win32-fonts.lisp font-test-files) and puts them beside the program, which adds them
 // for itself, draws, reads its pixels back with GetPixel and prints what it finds, so its lines are the same on
 // Windows (which printed the expected ones) and on DJOS.  CLC-QEMU test win32-fonts.  build.bat makes fonts.exe.
 #include <windows.h>

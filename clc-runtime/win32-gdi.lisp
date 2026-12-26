@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;;; GDI drawing for Win32 programs (D158): solid brushes and system colors, a device context's text color,
 ;;;; background color and mode, FillRect, TextOut, DrawText and GetTextExtentPoint32.  A window DC draws on the
-;;;; screen within the pieces its client area may draw on (win32-gui.lisp W-VISIBLE-PIECES: clipped to its
+;;;; screen within the pieces its client area may draw on (win32-screen.lisp W-VISIBLE-PIECES: clipped to its
 ;;;; ancestors, and by WS_CLIPCHILDREN, WS_CLIPSIBLINGS and the top-level windows above it); a memory DC on its
 ;;;; bitmap.  Text is the kernel's 8 by 16 font, as everywhere in the GUI, at a font's whole multiple of it.  D159:
 ;;;; pens, lines, rectangles, ellipses, polygons and pixels; fonts (a size), stock objects of every kind and

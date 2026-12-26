@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; A Windows DLL linked for the GUI subsystem (clc-tests/win32/guilib.cpp) called through CFFI: it runs in ring 3
 ;;; in a Win32 process of its own (D153), registers a window class, opens a window on DJOS's screen and pumps its
-;;; messages.  Each line printed is checked by the CLC-QEMU test win32-gui-library (clc-programs-win32.lisp); the
+;;; messages.  Each line printed is checked by the CLC-QEMU test win32-gui-library (clc-programs-win32-libraries.lisp); the
 ;;; lines are those a driver calling the same DLL printed on Windows.
 
 (in-package "COMMON-LISP-USER")

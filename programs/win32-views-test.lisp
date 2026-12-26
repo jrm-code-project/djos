@@ -2,7 +2,7 @@
 ;;; comctl32's views (clc-tests/win32/views.cpp, D160): image lists, a list view's checkboxes, label editing and
 ;;; four views, a virtual owner-drawn list view, a tree view's lines, checkbox and label editing, an owner-drawn tab
 ;;; control and a balloon tooltip.  The script reads the screen, clicks and types; the program's lines and these are
-;;; checked by the CLC-QEMU test win32-views (clc-programs-win32.lisp).
+;;; checked by the CLC-QEMU test win32-views (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

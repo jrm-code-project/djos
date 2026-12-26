@@ -437,7 +437,7 @@ one command in flight per controller. There is no reset on `CSTS.CFS` and no
 ## 11. virtio-net
 
 **Implemented first in the CLC runtime (DECISIONS.md D44), polled, as a reduced
-form of this section:** `clc-runtime/net.lisp` drives devices 0x1041 and
+form of this section:** `clc-runtime/virtio-net.lisp` drives devices 0x1041 and
 0x1000 (transitional) on the modern transport, negotiating VERSION_1 and MAC
 only. It has queues of at most 64 entries with 2 KiB buffers, no interrupts,
 receive drained by `net-poll`, and transmit one frame at a time. Above it are

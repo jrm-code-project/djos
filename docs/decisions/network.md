@@ -13,7 +13,7 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
 
 **Decision.**
 - **Where.** The stack is written in Common Lisp as CLC runtime files (`clc-runtime/net.lisp`
-  first), so it is a warm module on every genesis boot and in the listener. It is not in the
+  first; its header lists the files later split from it), so it is a warm module on every genesis boot and in the listener. It is not in the
   compiled subset of the OS session. Its names live in `DJOS-SYSTEM`, and the user-facing ones are
   imported into `COMMON-LISP-USER`.
 - **Polled.** The kernel still has no asynchronous interrupts, so the stack takes none, as with the

@@ -4,7 +4,7 @@
 ;;; Escape, and let go where nothing takes it (IDC_NO meanwhile).  D163: the Shell's drag image helper's image as
 ;;; the program left it (orange, its green keyed out), taken away by a right click; Ctrl+A, Ctrl+C and Ctrl+V in an
 ;;; edit field; a click on a collapsible group's header collapsing it.  The program's lines and these are checked by the
-;;; CLC-QEMU test win32-shell (clc-programs-win32.lisp).
+;;; CLC-QEMU test win32-shell (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

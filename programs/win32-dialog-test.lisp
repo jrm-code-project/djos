@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; A Windows program whose user interface is modal (clc-tests/win32/dialog.cpp, D154): a dialog from its
 ;;; resources, two message boxes and a dialog from a template in memory, clicked and typed at from Lisp.  The
-;;; program's lines and these are checked by the CLC-QEMU test win32-dialogs (clc-programs-win32.lisp).
+;;; program's lines and these are checked by the CLC-QEMU test win32-dialogs (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

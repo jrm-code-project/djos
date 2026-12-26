@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Nine large source files are split by subject, 77 files in all (2026-12-26). Runtime: `win32-gui`, `net`, `environment`,
+  `win32-crt`, `fat` and `win32-async`; tests: `clc-test`, `clc-genesis` and `clc-programs-win32`. The first file of each
+  keeps the name, and most of their headers list the others in load order.
+  - Definitions moved without a change. A comparison of the sorted lines of code before and after found none lost or added,
+    and the same 279 tests are defined.
+  - The initrd of a listener disk now ends with `boot-disks` (`*initrd-last-module*`), the last part of the old `fat`.
+    The parts of `win32-crt` and `win32-async` are in `*separate-runtime-files*`, as those files were.
+  - The full suite with `--selfhost` under WHPX passed, 4,992 checks: `disk-fixed-point`, `genesis-disk-fixed-point` and
+    `runtime-build-fixed-point` among them. CLC-WINDOWS and Hyper-V were not run.
 - Inferred types and unboxed double-floats (D217, 2026-12-26). Milliseconds before
   and after under WHPX, with the collections in three runs: a DOTIMES sum of
   10 million, 181 and 45 (77 and 0); the same by a local function, 183 and 60 (78

@@ -1808,7 +1808,7 @@ be parked does not arise. The real dangers are these:
 - **New primitives:** kernel exports `GENERIC-KERNEL-LOCK` and `GENERIC-KERNEL-UNLOCK` (`:klock`,
   `:kunlock`), CLC primitives `%kernel-lock` and `%kernel-unlock`.
 - **A section:** Lisp code takes the lock only through `%with-kernel-lock` (hash tables have a section of
-  their own, D189) (environment.lisp;
+  their own, D189) (kernel-interface.lisp;
   `%call-with-kernel-lock`):
   - The body's values are returned.
   - `unwind-protect` releases the lock however the body ends.
@@ -1873,7 +1873,7 @@ active high, on the GSIs of the same number. So a PCI function's INTx line is fo
 3. **The runtime from the boot volume.** The initrd keeps genesis's modules up to the storage
    drivers and FAT32; the modules after them, the compiler and the listener are files on the boot
    volume (`boot/`, `warm/`, `src/`, named as the initrd would name them). The initrd's
-   `/boot/zz-volume.fasl` calls `boot-volume-load` (fat.lisp) with the FASLs' names, lengths and
+   `/boot/zz-volume.fasl` calls `boot-volume-load` (boot-volume.lisp) with the FASLs' names, lengths and
    CRC-32s: the FAT32 volume holding the first as expected is the boot volume, mounted read-only at
    `/boot-volume/` (others are probed and unmounted), and each file, checked, is copied to the DMA
    pool and linked by genesis's own `genesis-load-module`, so the modules sit and are recorded
@@ -2045,7 +2045,7 @@ may use physical addresses and bypass the platform's IOMMU, which is what QEMU's
 device that offers the feature expects the driver to accept it, and may refuse `FEATURES_OK` if it
 doesn't. So the virtio drivers were outside D110's domain.
 
-**Decision.** virtio-net (net.lisp `virtio-net-attach`) and virtio-blk (block.lisp
+**Decision.** virtio-net (virtio-net.lisp `virtio-net-attach`) and virtio-blk (block.lisp
 `virtio-blk-attach`) accept `VIRTIO_F_ACCESS_PLATFORM` whenever it is offered. The addresses they
 give the device are unchanged: physical addresses of the DMA pool, which D110's domain maps at those
 same addresses, and which are right with no IOMMU as well. A virtio device that offers the feature is
@@ -2261,7 +2261,7 @@ unused. Only regions above 4 GiB were recorded (D90).
   frame's count by searching the table for the region that holds the frame, else in the boot heap's
   table.
 - **Thread areas fall back to those regions.** When the boot heap has no room, `%thread-area`
-  (environment.lisp `%region-thread-area`) carves an area of 6 MiB (guard, stack, block, in whole
+  (thread-areas.lisp `%region-thread-area`) carves an area of 6 MiB (guard, stack, block, in whole
   2 MiB pages) from a region's top and lowers the region's end past it. The frame pool takes chunks
   upwards from the region's next chunk and so never reaches the area. A region whose counts are not
   made yet keeps room for its count table.
@@ -2382,7 +2382,7 @@ redistributable). Beyond D122 it needs:
     arguments the program's thread copied (`*w-args*`) when there is no frame.
   - Both threads stop waiting once the process has ended. The Lisp thread then takes the program's
     windows off the screen.
-- **USER32 and GDI32** (`clc-runtime/win32-gui.lisp`, the last warm module):
+- **USER32 and GDI32** (`clc-runtime/win32-gui.lisp` and the files split from it, which its header lists):
   - **The screen.** Windows are drawn on one screen canvas (graphics.lisp, flushed at 30 Hz), the
     desktop under them. A window has a frame drawn in Lisp: a border, a caption with its title on
     the 8x16 font's grid, a close box, and a menu bar with the menu's top items.
@@ -2459,7 +2459,7 @@ the aux port's bytes.
 - **The pointer** is an arrow written to the framebuffer over a canvas (graphics.lisp
   `set-canvas-cursor`); the canvas itself is not changed. Moving the arrow copies the canvas back
   where it was. `flush-canvas` draws it again after any copy that went over it.
-- **Win32** (win32-gui.lisp). The screen starts the mouse when there is a framebuffer. Its hook moves
+- **Win32** (win32-screen.lisp). The screen starts the mouse when there is a framebuffer. Its hook moves
   the pointer and makes each changed button a press or a release at the pointer (`win32-mouse`), and
   anything else a WM_MOUSEMOVE. Winemine then shows the pressed cell under a held button.
 
@@ -2485,7 +2485,7 @@ the aux port's bytes.
 **Decision.** Use the phase where Lisp can do each job without weakening the rules
 for boot, collection or preemption.
 
-- After D95 no raw kernel path calls the physical frame pool. `environment.lisp`
+- After D95 no raw kernel path calls the physical frame pool. `frame-pool.lisp`
   allocates and counts frames under D96, using the existing word stores and bulk
   fill. Allocation and count lookup require the caller's lock; retain and release
   take it themselves because the page cache also calls them outside the lock.
@@ -2529,7 +2529,7 @@ diagnostics independently of the warm modules. Console flag 8 distinguishes
 text output (CR before a bare LF) from byte-exact serial test output, even
 without GOP or after a graphics mode change.
 
-Once `environment.lisp` loads, streams, keyboard echo and terminal bytes use
+Once `text-console.lisp` loads, streams, keyboard echo and terminal bytes use
 `console-byte` under D96. The renderer reads the shadow rather than video
 memory, redraws only changed cells on scroll and inverts the cursor cell.
 The interrupt-time runlight is independent of this path.
@@ -2691,7 +2691,7 @@ DJOS lacked refused the whole program, even if the program never called it.
 - Every code page is UTF-8, and local time is UTC.
 
 New code is in `clc-runtime/win32-console.lisp` (KERNEL32) and `win32-crt.lisp` (the C runtime, text,
-USER32 and SHELL32), declared with the macro `define-win32`.
+USER32 and SHELL32; its header lists the files later split from it), declared with the macro `define-win32`.
 
 **Not yet.**
 - Threads, exceptions and sockets: D151 has since added them.
@@ -2774,7 +2774,7 @@ and completion ports, and reach HTTPS through Schannel and CRYPT32. Under D151 t
 - *KUSER_SHARED_DATA.* It is mapped read-only at `#x7FFE0000` in every program, with clocks kept every millisecond
   while a program runs. The frame goes back to the pool with the last program.
 
-New code is in `clc-runtime/win32-async.lisp` and `win32-schannel.lisp`, and in the portable `crypto.lisp`,
+New code is in `clc-runtime/win32-async.lisp` (its header lists the files later split from it) and `win32-schannel.lisp`, and in the portable `crypto.lisp`,
 `x509.lisp` and `tls.lisp`.
 
 **Not yet.** TLS server contexts (`AcceptSecurityContext`), client certificates, renegotiation, session resumption,
@@ -3023,7 +3023,7 @@ the modal loop saw only one window's controls, so Tab stopped at a child window'
 item of the program's own class became an inert control.
 
 **Decision.**
-- **Clipping (win32-gui.lisp).** A window's client area may draw on `w-visible-pieces`: `w-clip-rect` minus
+- **Clipping (win32-screen.lisp).** A window's client area may draw on `w-visible-pieces`: `w-clip-rect` minus
   `w-exclusions`. Those are its visible children under WS_CLIPCHILDREN, the siblings above it or above an
   ancestor with WS_CLIPSIBLINGS, and the top-level windows above its own (`w-siblings-above`), cut by `w-subtract`
   into at most four rectangles each. `w-dc-surface` returns the pieces as a seventh value, and `w-blit`,
@@ -3169,7 +3169,7 @@ its only font was the 8 by 16 console font scaled up.
   - The program draws through a DC that `w-control-dc` makes on the control: `w-dc` slots `shift` (the
     control's corner) and `bounds` (the pieces).
   - `w-redraw-control` also redraws the controls inside a control.
-- **Windows inside controls (win32-gui.lisp).** `CreateWindowEx` and `SetParent` accept a control as the parent.
+- **Windows inside controls (win32-windows.lisp).** `CreateWindowEx` and `SetParent` accept a control as the parent.
   The window's parent becomes the control's host window, and `w-window/container` is the control. Its position is
   relative to the control's corner, and the control clips it (`*w-container-geometry*`, `w-container-limit`).
   It moves and is destroyed with the control. `GetParent`, `IsChild` and `GetAncestor` answer the control.

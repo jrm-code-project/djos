@@ -5,7 +5,7 @@
 // modal dialog from a template in memory whose first item is a panel of the program's own class and whose
 // WM_CTLCOLORDLG answer is cyan.  IsDialogMessageW in the loop gives Tab, Space, Enter, Alt and Escape their dialog
 // meanings across A's controls and the main window's buttons.  DJOS's CLC-QEMU test win32-family
-// (clc/clc-programs-win32.lisp) runs it, looks at the screen, clicks and types, and checks what it prints.
+// (clc/clc-programs-win32-controls.lisp) runs it, looks at the screen, clicks and types, and checks what it prints.
 // build.bat makes family.exe.
 #include <windows.h>
 #include <stdio.h>

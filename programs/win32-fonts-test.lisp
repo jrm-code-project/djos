@@ -2,7 +2,7 @@
 ;;; Fonts besides TrueType outlines and how GDI draws them (clc-tests/win32/fonts.cpp, D161): CFF outlines, hinting,
 ;;; the qualities, kerning pairs and a bitmap font.  The program draws, reads its pixels back, prints what it found
 ;;; and closes; this script waits for it.  The CLC-QEMU test win32-fonts
-;;; (clc-programs-win32.lisp) checks the lines.
+;;; (clc-programs-win32-fonts.lisp) checks the lines.
 
 (in-package "COMMON-LISP-USER")
 

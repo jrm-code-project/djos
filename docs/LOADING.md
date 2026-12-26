@@ -59,7 +59,7 @@ You load your own code in the listener: `compile-file` and `fasload` for native 
 3. **Genesis.** The kernel calls the genesis unit. Its last top-level form,
    `%genesis-load`, prints `DJOS: genesis: initrd of N bytes, M files`, then walks the
    initrd and links and runs each `.fasl` in order:
-   1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/fat.fasl`: the
+   1. the runtime's warm modules, `/boot/lists.fasl` through `/boot/boot-disks.fasl`: the
       language, the system, threads, the network and the storage drivers (virtio-blk,
       NVMe, AHCI, StorVSC) and FAT32;
    2. `/boot/zz-volume.fasl`, which installs the initrd's zlib worker, musl and

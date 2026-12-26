@@ -270,7 +270,7 @@ double floats, whose widetags are consecutive, by one range test of the header."
   (cg-args args) (pa-begin)
   (emit '(mov :rdx :rax) '(shr :edx 1) '(mov :r8 :rcx) '(mov :rax :rcx) '(shr :eax 1) '(out :dx :al) '(mov :rax :r8))
   (pa-end) (single ctx))
-;;; 16- and 32-bit port I/O (PCI configuration space through ports CF8/CFC, net.lisp)
+;;; 16- and 32-bit port I/O (PCI configuration space through ports CF8/CFC, pci.lisp)
 (defprim djos-system::%io-in16 (1) (args ctx)
   "Read an unsigned 16-bit word from an I/O port in one IN instruction and tag it as a fixnum."
   (cg-args args) (pa-begin)

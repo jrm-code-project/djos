@@ -96,10 +96,10 @@
   "Return the symbol whose current value supplies the target of synonym stream S."
   (synonym-stream/symbol s))
 
-;;; ---- the console: raw serial until environment.lisp installs the text renderer
+;;; ---- the console: raw serial until text-console.lisp installs the text renderer
 
 ;;; The renderer's state (D187), changed only under the kernel lock.  It is here because the renderer can
-;;; run as soon as its functions are installed, before the rest of environment.lisp has been loaded.
+;;; run as soon as its functions are installed, before the files after text-console.lisp have been loaded.
 
 (defconstant +scrollback-rows+ 1000
   "The rows kept after they scroll off the framebuffer console.")

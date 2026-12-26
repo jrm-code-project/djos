@@ -1,8 +1,8 @@
 ;;; -*- mode: lisp; -*-
 ;;; LFS volumes on block devices (docs/LFS.md 6; DECISIONS.md D55): a partition's 4 KiB blocks
 ;;; through BLOCK-READ, BLOCK-WRITE and BLOCK-FLUSH (block.lisp), and a mount handler with the
-;;; operations of fat.lisp's (D50), so CL's file functions reach LFS files as they reach FAT32 ones.
-;;; MOUNT, MOUNT-DISKS and UNMOUNT (fat.lisp) hand LFS partitions to MOUNT-LFS-VOLUME and LFS-UNMOUNT.
+;;; operations of fat-files.lisp's (D50), so CL's file functions reach LFS files as they reach FAT32 ones.
+;;; MOUNT, MOUNT-DISKS and UNMOUNT (mounts.lisp) hand LFS partitions to MOUNT-LFS-VOLUME and LFS-UNMOUNT.
 
 (in-package "DJOS-SYSTEM")
 

@@ -811,7 +811,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (console-interrupts-start)
   (keyboard-interrupts-start)
   (%mem-set64 #.(djos-constants:boot-stamp-address :console) (read-tsc))
-  ;; the disks' FAT32 volumes (fat.lisp, D50), unmounted again when the listener ends
+  ;; the disks' FAT32 volumes (mounts.lisp, D50), unmounted again when the listener ends
   (when (fboundp 'mount-disks)
     (handler-case (funcall 'mount-disks)
       (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))

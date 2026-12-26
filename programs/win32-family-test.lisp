@@ -1,7 +1,7 @@
 ;;; -*- mode: lisp; -*-
 ;;; Clipping, colors, adoption and the dialog manager across child windows (clc-tests/win32/family.cpp, D158): the
 ;;; screen is read where the windows overlap, then the script tabs, types, adopts and opens a dialog.  The
-;;; program's lines and these are checked by the CLC-QEMU test win32-family (clc-programs-win32.lisp).
+;;; program's lines and these are checked by the CLC-QEMU test win32-family (clc-programs-win32-controls.lisp).
 
 (in-package "COMMON-LISP-USER")
 

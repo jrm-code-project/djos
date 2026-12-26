@@ -120,7 +120,7 @@ DJOS's form."
         (djos-fallback "(not-implemented-error 'chdir)" "(setf *default-pathname-defaults* (truename x))"
                        "The current directory is *DEFAULT-PATHNAME-DEFAULTS*, as on ABCL.")
         (djos-fallback "(not-implemented-error 'delete-empty-directory \"(on your platform)\")"
-                       "(djos-system::delete-directory directory-pathname)" "fat.lisp's DELETE-DIRECTORY.")
+                       "(djos-system::delete-directory directory-pathname)" "mounts.lisp's DELETE-DIRECTORY.")
         (djos-fallback "(not-implemented-error 'quit \"(called with exit code ~S)\" code)"
                        "(progn code (djos-system::quit))" "Leaves the listener (system.lisp).")
         (djos-fallback "(not-implemented-error 'raw-command-line-arguments)" "nil"

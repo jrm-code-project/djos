@@ -128,7 +128,7 @@ no disk: the OS session's drivers (storage.lisp, D36) are written in the old
 compiled subset for the console kernel, polled, and not part of the CLC
 runtime.
 **Decision.** Runtime file `clc-runtime/block.lisp`, a warm module after
-`net`, drives virtio-blk on net.lisp's virtio PCI transport (modern only,
+`net`, drives virtio-blk on virtio.lisp's PCI transport (modern only,
 VIRTIO_F_VERSION_1; RO and FLUSH negotiated when offered). Requests complete
 by MSI-X: the requesting thread blocks on its queue's interrupt counter
 (D47), polling only when the function has no MSI-X. Each device has one
@@ -153,7 +153,7 @@ and the FAT32 file system of DATA-DISK.md 6, and CL's file functions must
 reach them. Until now those functions knew only the volume in memory, filled
 from the initrd.
 **Decision.**
-- **Partitions.** Runtime file `clc-runtime/fat.lisp`, a warm module after
+- **Partitions.** Runtime file `clc-runtime/fat.lisp` (now `partitions.lisp`), a warm module after
   `block`, reads a disk's GPT, checking the CRCs of the header and the entry
   array. It falls back to the backup header, which makes the volume
   read-only. Without a GPT it reads the MBR's FAT32 partitions, or a FAT32
@@ -547,7 +547,7 @@ it could not read them.
   - Write dates, from `$STANDARD_INFORMATION`.
   - `$Volume`'s label, version and dirty flag.
 - **Mounting.** `clc-runtime/ntfs-mount.lisp` adapts a partition (D49, D52, D53) and mounts the
-  volume through `*mounts*` (D50) at `/label/`. fat.lisp's `volume-kind` recognises NTFS by the
+  volume through `*mounts*` (D50) at `/label/`. partitions.lisp's `volume-kind` recognises NTFS by the
   `NTFS    ` OEM ID of the boot sector, in a GPT partition, an MBR partition of type 07h or a
   whole disk. `mount`, `mount-disks` and `unmount` dispatch to it, and `*ntfs-mounts*` is boot
   state (D65).
@@ -729,7 +729,7 @@ block device (part 2). Neither the kernel nor genesis changes.
   least 64 MiB holding the two files. `make-image-disk.lisp` takes `\djos.core` from the data disk's
   VHDX (or a file) and writes `build/image/djos-image.{img,vhdx}`. `run-qemu.ps1 -Image` and
   `run-qemu.sh --image` boot it.
-- **On the target (part 2).** `(save-image-disk device &key toplevel label)` (fat.lisp) needs a
+- **On the target (part 2).** `(save-image-disk device &key toplevel label)` (boot-disks.lisp) needs a
   kernel that read its own file (boot information version 3). It runs `format-boot-disk`, mounts the
   new volume at `/image-disk/`, writes the kernel's file as `EFI/BOOT/BOOTX64.EFI`, then
   `save-lisp-and-die` onto `/image-disk/djos.core`, which unmounts it clean and halts.
@@ -801,7 +801,7 @@ image restores at a different ARENA_BASE. In DJOS, ARENA_BASE is a constant comp
 unit: NIL, T and static space lie just below it. The suites run on the host, which boots
 the target for each test, so "run the test suite" in a restored image needs reading too.
 
-**Decision.** The exit is read as follows, and checked by CLC-QEMU `m8-exit` (clc-genesis.lisp).
+**Decision.** The exit is read as follows, and checked by CLC-QEMU `m8-exit` (clc-genesis-images.lisp).
 - **Elsewhere in memory.** The arena runs from ARENA_BASE to the end of its memory region, and its
   generations scale with it (U = arena/32). On another memory size, generation 3, where `image-install`
   puts the saved heap, lies elsewhere, and so does the DMA pool where the units are relinked.
