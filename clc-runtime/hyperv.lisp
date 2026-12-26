@@ -41,13 +41,6 @@
   "Write the 64-bit VALUE to the model-specific register MSR."
   (%wrmsr msr (logand (ash value -32) #xFFFFFFFF) (logand value #xFFFFFFFF)))
 
-(defun hv-do-hypercall (call-code input-gpa output-gpa)
-  "Issue a hypercall through the hypercall page: CALL-CODE is the control word, INPUT-GPA and
-OUTPUT-GPA the input and output pages' addresses.  Returns the status (0 = HV_STATUS_SUCCESS).  The
-page must be set up (INITIALIZE-HYPERV-ENLIGHTENMENTS)."
-  (when (zerop *hv-hypercall*) (error "The hypercall page is not set up."))
-  (%hypercall *hv-hypercall* call-code input-gpa output-gpa))
-
 (defun initialize-hyperv-enlightenments ()
   "Registers the guest OS ID, enables the hypercall page and sets up the SynIC (all in system.lisp's
 HV-HARDWARE, which VMBUS-START then finds done); true when the hypercall page is enabled.  When the

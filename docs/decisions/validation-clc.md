@@ -4,6 +4,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Host tests keep rules about the runtime's sources (clc/clc-source-rules.lisp, 2026-12-26; CLAUDE.md, "Rules for new
+  code"): no two functions with the same body, no unused function, macro or variable, one docstring for each definition, no
+  new `ignore-errors` without raising `*most-ignored-errors*`, and constants for the styles of controls and the results of
+  structured storage.  They found four unused functions, now gone (`hv-do-hypercall`, `listen-key-event`,
+  `hash-table-iterator`, `loop-main-clause-start?`), and three results still written as numbers.
 - Malformed code signals a `program-error`, evaluated definitions keep their docstrings, and SAFETY and SPEED decide about
   declared types (D223, 2026-12-26).
   - New: corpora `malformed` and `declarations`, tests `malformed-code`, `declaration-policy` and `definitions-at-the-listener`.

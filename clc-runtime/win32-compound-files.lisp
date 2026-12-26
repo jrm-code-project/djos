@@ -535,7 +535,7 @@ IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as on FAT (W-STORA
 STG_E_INVALIDPARAMETER for another format."
   (cond ((zerop out) +w-stg-e-invalid-pointer+)
         ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
-        ((not (member format '(0 5))) (w-put-u64 out 0) #x80030057)
+        ((not (member format '(0 5))) (w-put-u64 out 0) +w-stg-e-invalid-parameter+)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-create name mode cell) cell iid out)))))
 
 (define-win32 w-stg-open-storage-ex ("ole32.dll" "StgOpenStorageEx")
@@ -545,7 +545,7 @@ the interface IID at OUT (D166; IPropertySetStorage too, D167); STGFMT_FILE as o
 STG_E_INVALIDPARAMETER for another format."
   (cond ((zerop out) +w-stg-e-invalid-pointer+)
         ((= format 3) (w-put-u64 out 0) (w-storage-file-format iid))
-        ((not (member format '(0 4 5))) (w-put-u64 out 0) #x80030057)
+        ((not (member format '(0 4 5))) (w-put-u64 out 0) +w-stg-e-invalid-parameter+)
         (t (let ((cell (w-allocate 8 t))) (w-storage-ex (w-docfile-open name mode cell) cell iid out)))))
 
 (defun w-lock-bytes-hold (bytes)

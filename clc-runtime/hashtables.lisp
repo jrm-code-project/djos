@@ -381,14 +381,6 @@ in it, and every other entry is, once."
   (dolist (entry (hash-table-alist table) nil)
     (funcall function (car entry) (cdr entry))))
 
-(defun hash-table-iterator (table)
-  "Return a thunk yielding T, key and value for each snapshot entry, then NIL when exhausted."
-  (let ((entries (hash-table-alist table)))
-    (lambda ()
-      (if entries
-          (let ((entry (pop entries))) (values t (car entry) (cdr entry)))
-          nil))))
-
 ;;; ---- EQUALP
 
 (defun equalp (x y)

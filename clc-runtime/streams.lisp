@@ -332,11 +332,6 @@ dropped.  The console's byte reading (INPUT-POLL) takes events from the same que
               ((and deadline (>= (timer-ticks) deadline)) (return nil))
               (t (%wait-word word seen 10)))))))
 
-(defun listen-key-event ()
-  "True when a key-down event is waiting, polling the keyboards first."
-  (unless *keyboard-owner* (input-pump))
-  (and (member :down *kernel-input-event-queue* :key #'key-event-state) t))
-
 (defun console-read-byte ()
   "Wait for a byte from the console devices, polling again on an interrupt or timeout."
   ;; the input poll: COM1, and in a console kernel the keyboards.  Between bytes the

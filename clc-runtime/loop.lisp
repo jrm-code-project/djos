@@ -115,13 +115,6 @@
     ;; the initial value of a numeric accumulator or variable of TYPE
     (case (if (consp type) (car type) type) ((float single-float short-float) 0.0) ((double-float long-float) 0d0) (t 0)))
 
-  (defun loop-main-clause-start? (token)
-    "Recognize a token that can end a preceding clause and begin a new LOOP clause."
-    (loop-kw? token "DO" "DOING" "RETURN" "COLLECT" "COLLECTING" "APPEND" "APPENDING" "NCONC" "NCONCING"
-              "COUNT" "COUNTING" "SUM" "SUMMING" "MAXIMIZE" "MAXIMIZING" "MINIMIZE" "MINIMIZING"
-              "WHEN" "IF" "UNLESS" "WHILE" "UNTIL" "ALWAYS" "NEVER" "THEREIS" "REPEAT"
-              "INITIALLY" "FINALLY" "FOR" "AS" "WITH" "NAMED" "AND" "ELSE" "END"))
-
   (defun loop-compound-forms ()
     "Consume consecutive compound forms in source order, stopping before the next clause."
     (let ((forms '()))

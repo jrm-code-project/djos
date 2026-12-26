@@ -857,7 +857,7 @@ since the program's own stream or storage is read through its methods)."
        (if (>= first #x80000000) +w-e-not-supported+ +w-stg-e-invalid-parameter+))
       ((and (null (w-property-storage/node storage)) (null (w-property-storage/foreign-storage storage))
             (some (lambda (item) (and (consp (cdr item)) (member (car (cdr item)) +w-indirect-types+))) items))
-       #x800300F0)
+       +w-stg-e-propset-mismatched+)
       (t ;; the new names first (the dictionary listed), then the code page and locale if the set lacks them
          (dolist (item items)
            (let ((spec (car item)))

@@ -53,6 +53,7 @@
                  (:file "thread-tests" :depends-on ("clc-test-ir"))
                  (:file "clc-stress" :depends-on ("clc-test-ir"))
                  (:file "clc-selfhost" :depends-on ("clc-test-ir"))
+                 (:file "clc-source-rules" :depends-on ("clc-selfhost" "clc-programs"))
                  (:file "clc-genesis" :depends-on ("clc-selfhost"))
                  (:file "clc-genesis-session" :depends-on ("clc-genesis"))
                  (:file "clc-genesis-shell" :depends-on ("clc-genesis-session"))

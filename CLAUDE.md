@@ -113,3 +113,14 @@ The `clc*.lisp` sources and `lap-target.lisp` are in `clc/`, including the host 
 - Lisp style (host-side Lisp, not the runtime's CL names, and not LAP forms): predicates end in `?`; `!` only for irreversible actions; `GET-` prefix for CLOS readers; `:read-only` defstruct slots and `:reader`-only defclass slots unless mutation is intended.
 - In both compiler and runtime Lisp, reserve a leading `%` for functions with unusual preconditions the caller must know. Document those requirements. Internal visibility alone does not qualify; variables and constants do not take this prefix.
 - Don't name a local function after a CL symbol (`directory`): SBCL's package lock refuses it when the host loads the core (it loads the runtime's forms, e.g. LFS).
+
+## Rules for new code
+
+Host tests in `clc/clc-source-rules.lisp` keep those marked (tested) for the runtime.
+
+- Look for an existing function before writing one, and extract a shared one instead of copying (tested: no two functions with the same body). Don't wrap a function only to rename it.
+- Delete what nothing uses (tested), also when your change is what made it unused.
+- One docstring for each definition (tested). It says what the code does not: a contract, a unit, a reason. A comment that repeats the code, the docstring or a constant's name goes; history belongs in git and `docs/decisions/`, not in headers.
+- Don't guard against errors that cannot happen. Where work must go on after one that can, use `reporting-errors`; `ignore-errors` only for an error that says nothing new (tested: a new one must raise `*most-ignored-errors*`).
+- A number from Windows, Linux or a device's manual gets a constant with its official name (tested for control styles and storage results).
+- A test waits for what it needs, with a limit, and not for a fixed time. `sleep` is for a test of time itself, for showing that something does *not* happen, and inside such a wait.

@@ -13,6 +13,7 @@
 (defconstant +w-stg-e-invalid-pointer+ #x80030009 "STG_E_INVALIDPOINTER.")
 (defconstant +w-stg-e-file-already-exists+ #x80030050 "STG_E_FILEALREADYEXISTS.")
 (defconstant +w-stg-e-invalid-parameter+ #x80030057 "STG_E_INVALIDPARAMETER.")
+(defconstant +w-stg-e-propset-mismatched+ #x800300F0 "STG_E_PROPSETMISMATCHED.")
 (defconstant +w-stg-e-invalid-name+ #x800300FC "STG_E_INVALIDNAME.")
 (defconstant +w-stg-e-invalid-flag+ #x800300FF "STG_E_INVALIDFLAG.")
 (defconstant +w-stgm-create+ #x1000 "STGM_CREATE: replace what has the name.")
