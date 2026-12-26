@@ -4,6 +4,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Labels are uninterned symbols, on the host and on the target (2026-12-25). LAP
+  takes one wherever it takes a keyword (`lap::label?`), so `new-label` is
+  MAKE-SYMBOL and `make-label`, which disguised a symbol as a keyword on SBCL
+  and interned it on the target, is gone. On the target, compiling the compiler
+  used to leave 147,625 keywords behind. The runtime, the corpora and two
+  kernels, 67 files, are the same bytes before and after, and the three
+  fixed points of CLC-SELFHOST hold. `native-compile-file` now looks for labels
+  left in KEYWORD; it fails with the old `make-label`. LAP refuses an object
+  with two labels of one name, which keywords could not have.
 - `run-hyperv.ps1 -SelfHost` gives its VM 12 GiB (2026-12-25), not 2.5, with
   which the self-host disk ran out of heap in 28 s. The heap is 3/4 of the RAM
   above 4 GiB (D143), and Hyper-V has nearly 4 GiB below. On Hyper-V 8 GiB
@@ -20,7 +29,7 @@ CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis dis
   there; the test's `release-labels` and D210's reordering of it are gone.
   The 222 units of the runtime, Quicklisp and the corpora are the same bytes
   before and after. New host test `labels-are-not-interned` fails on the old
-  code. On the target labels are still interned: its KEYWORD table keeps those
+  code. On the target labels were still interned: its KEYWORD table kept those
   of every file compiled, in 512 buckets.
   The full suite with `--selfhost` passed: 4734 checks, 195 CLC-QEMU tests.
   Nothing was run on Hyper-V.

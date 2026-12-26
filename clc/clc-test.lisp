@@ -7419,16 +7419,16 @@ duplicate bindings and missing free variables after analysis, but accept a valid
                            (djos-clc::make-bind-node (list x) (list djos-clc::+nil-node+) (djos-clc::make-ref-node x)))))))))
 
 (test labels-are-not-interned
-  "The labels of a unit are gone with it: SBCL's space for interned keywords holds 63 MB and never grows, and a build that
-interned its labels came within 2 MB of filling it."
-  (let ((labels (remove-if-not #'keywordp
+  "The labels of a unit are uninterned and go with it: SBCL's space for interned keywords holds 63 MB and never grows,
+and a build that interned its labels came within 2 MB of filling it."
+  (let ((labels (remove-if-not #'lap::label?
                                (mapcar (lambda (item) (and (consp item) (eq (first item) :label) (second item)))
                                        (djos-clc:compile-unit-to-lap
                                         '((defun kept (f g) (multiple-value-prog1 (funcall f) (if (funcall g) (list f) g))))
                                         :name "UNINTERNED")))))
     (is (find-if (lambda (label) (search "-FIRST" (symbol-name label))) labels)) ; made from another label
     (is (null (remove-if-not (lambda (label) (and (eql 0 (search "UNINTERNED-" (symbol-name label)))
-                                                  (find-symbol (symbol-name label) "KEYWORD")))
+                                                  (or (symbol-package label) (find-symbol (symbol-name label) "KEYWORD"))))
                              labels)))))
 
 (test ir-verifies-runtime

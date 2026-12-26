@@ -930,7 +930,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
       (let* ((vector-var (make-var (gensym "CONSTANTS")))
              (builder (constant-builder-fn vector-var))
              (builder-code (let ((*pending-fns* '())) (cg-function builder)))
-             (entry (intern (format nil "CLC-UNIT-~A" name) "KEYWORD")))
+             (entry (make-symbol (format nil "CLC-UNIT-~A" name))))
         (multiple-value-bind (routines literals) (if runtime (runtime-routines) (values nil *unit-literals*))
           (setf *unit-literals* literals)
           ;; Each CG-FUNCTION owns its spine. Prepend newest first, visiting each chunk once.

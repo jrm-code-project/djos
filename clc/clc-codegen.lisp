@@ -122,17 +122,12 @@ single and double operands.")
   "Queue an existing list of LAP forms just as EMIT would, without splicing them into an argument list."
   (dolist (i instructions) (push i *code*)))
 
-(defun make-label (name)
-  "A keyword named NAME, for a LAP label.  Pass it on: asking for NAME again may give another.  SBCL keeps interned
-keywords for good, in a space of 63 MB that cannot grow, and the labels of the units of a build filled it."
-  #+sbcl (let ((label (make-symbol name)))
-           (sb-kernel:%set-symbol-package label (find-package "KEYWORD")) ; LAP asks KEYWORDP
-           label)
-  #-sbcl (intern name "KEYWORD"))
-
 (defun new-label (prefix)
-  "Make a fresh keyword label combining the unit name, PREFIX and the next unit-wide serial number."
-  (make-label (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*))))
+  "A fresh LAP label: an uninterned symbol, so pass it on, whose name combines the unit's, PREFIX and the unit's next
+serial number.  It goes with its unit, where an interned one would stay: SBCL's space for keywords, 63 MB that cannot
+grow, was once filled by a build's labels.  GENSYM would count with *GENSYM-COUNTER*, but the names are in the object
+file and must not depend on what was compiled before."
+  (make-symbol (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*))))
 
 (defun new-slot ()
   "Reserve one word in the fixed frame and return its zero-based slot number for use with SLOT."
@@ -165,7 +160,7 @@ keywords for good, in a space of 63 MB that cannot grow, and the labels of the u
                                                  (if (symbolp n) (remove-if-not #'alphanumericp (symbol-name n)) "LAMBDA"))))))))
 
 (defun raw-label (name)
-  "Derive the unit-independent keyword label shared by a raw function definition and its direct calls."
+  "The keyword label of a raw function, the same in every unit: its definition and its direct calls find it by NAME."
   (intern (format nil "CLC-RAW-~A" (symbol-name name)) "KEYWORD"))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -434,7 +429,7 @@ Leave the tagged count in RCX; the variable number of pushes is not tracked in *
 (defun restore-values ()
   "Pops what SAVE-VALUES pushed into RAX/RCX and the values buffer."
   (let* ((multi (new-label "RV")) (loop (new-label "RVLOOP")) (done (new-label "RVDONE"))
-         (first (make-label (format nil "~A-FIRST" loop))))
+         (first (make-symbol (format nil "~A-FIRST" (symbol-name loop)))))
     (emit '(pop :rcx)
           '(cmp :rcx 2) `(jne ,multi)
           '(pop :rax) `(jmp ,done)

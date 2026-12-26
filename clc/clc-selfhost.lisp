@@ -534,7 +534,8 @@ macros; a function redefined, undefined or advised since, or not declaimed, is c
 (test native-compile-file
   "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.
 Check LAP encoding, restricted stack accounting, inline byte swapping and
-the functions, structures and macros installed by loading the resulting FASL."
+the functions, structures and macros installed by loading the resulting FASL,
+and that no label of the compiled file stays behind as a keyword."
   (let ((output (selfhost-boot "(cold-boot)
 (load-warm-modules)
 (format t \"~&LAP-ENCODING ~S~%\" (coerce (lap:assemble '((vaddps :zmm0 :zmm1 :zmm2))) 'list))
@@ -575,6 +576,7 @@ the functions, structures and macros installed by loading the resulting FASL."
 (defun update-pair (pair) (rplaca pair 11) (rplacd pair 22) pair)
 (defun swap32 (x) (djos-system::%lap ((:rax x :raw)) (:rax :raw) (bswap :eax)))\" s))
 (compile-file \"/tmp/small.lisp\" :output-file \"/tmp/small.fasl\")
+(format t \"~&KEPT-LABELS ~D~%\" (let ((n 0)) (do-symbols (s \"KEYWORD\" n) (when (eql 0 (search \"SMALL-\" (symbol-name s))) (incf n)))))
 (remhash 'saved-super djos-clc::*symbol-macros*)
 (remhash 'saved-place djos-clc::*symbol-macros*)
 (fasload \"/tmp/small.fasl\")
@@ -597,6 +599,7 @@ the functions, structures and macros installed by loading the resulting FASL."
 (format t \"~&RESULTS ~S ~S ~S ~S ~S~%\" (sq 12) (hit) (pt-sum (make-pt :x 3 :y 4)) (lp 5)
         (and (macro-function 'twice) (eval '(let ((n 0)) (twice (incf n)) n))))
 " :timeout 900)))
+    (is (search "KEPT-LABELS 0" output) "the unit's labels stay interned")
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
     (is (search "RESTRICTED 104 T" output) "~A" (subseq output (max 0 (- (length output) 1500))))

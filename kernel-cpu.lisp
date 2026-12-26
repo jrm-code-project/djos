@@ -77,7 +77,7 @@ scheduler on (GS valid)."
 
 (defun jump-if-in-range (register start end label scratch)
   "Jumps to LABEL if REGISTER lies in [START, END) (labels); clobbers SCRATCH."
-  (let ((outside (intern (symbol-name (gensym "OUTSIDE-")) "KEYWORD")))
+  (let ((outside (gensym "OUTSIDE-")))
     `((lea ,scratch (@ ,start))
       (cmp ,register ,scratch)
       (jb ,outside)
