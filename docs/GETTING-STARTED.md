@@ -227,7 +227,7 @@ Options of `run-qemu.ps1`:
 | `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
-| `-StoreDisk PATH` | Attach an existing single-level store VHDX |
+| `-StoreDisk PATH` | Attach an existing single-level store VHDX (default: `djos-store.vhdx` beside the script, else `E:\djos-store.vhdx`, else none) |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
 | `-MemoryMB N` | Guest memory in MiB (default 16384) |
 | `-Cpus N` | Virtual processors (default and minimum 6). The listener's threads use them all (section 4.3) |
@@ -854,7 +854,7 @@ Options of `run-hyperv.ps1`:
 | `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them with `-Network` (section 4.8) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
-| `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 |
+| `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 (the same default as `run-qemu.ps1`) |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
 
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.

@@ -11,7 +11,8 @@
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
-#   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
+#   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store (the default is
+#                               djos-store.vhdx beside this script, else this one, else none)
 #   .\run-qemu.ps1 -Cpus 8      give the machine 8 CPUs (default and minimum 6)
 #                               (DECISIONS.md D45)
 #   .\run-qemu.ps1 -Accel tcg   run on QEMU's emulator instead of the Windows Hypervisor Platform
@@ -52,7 +53,9 @@ param(
     [switch]$Image,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
-    [string]$StoreDisk = 'E:\djos-store.vhdx',
+    # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
+    [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
     [int]$MemoryMB = 16384,
     [int]$Cpus = 6,
     [int]$HttpPort = 0,
@@ -134,7 +137,7 @@ if ($StoreDisk) {
     $StoreDisk = (Get-Item -LiteralPath $StoreDisk).FullName
     $arguments += @('-drive', "file=$($StoreDisk.Replace(',', ',,')),format=vhdx,if=none,id=store",
                     '-device', 'virtio-blk-pci,drive=store,disable-legacy=on')
-}
+} else { Write-Warning 'No store disk: (checkpoint!) has nowhere to save to.' }
 # a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
 $arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')

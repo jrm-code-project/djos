@@ -19,7 +19,8 @@ is a separate disk format.
 
 Use an elevated PowerShell with Hyper-V, SBCL and QEMU's `qemu-io.exe`.
 The formatter creates a **new** fixed VHDX and refuses an existing path.
-The optional size is in MiB; omitting it reserves 500 GiB. Mapped pages
+The optional size is in MiB; omitting it reserves 500 GiB. `dynamic` after
+the size makes a VHDX that grows as it is used. Mapped pages
 start above the two 4 GiB checkpoint banks (D168), so a disk needs more than
 8.75 GiB; 16 GiB is a practical minimum. Use a separate
 disk, not the existing `E:\djos-store.vhdx` if it contains named segments.

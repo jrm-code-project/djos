@@ -7,7 +7,8 @@
 #                                 and the VM is turned off
 #   .\run-hyperv.ps1 -Window      also open the VM window (vmconnect): screen, keyboard and mouse
 #   .\run-hyperv.ps1 -Build       rebuild first
-#   .\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store
+#   .\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store (the default is
+#                                 djos-store.vhdx beside this script, else this one, else none)
 #   .\run-hyperv.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach Linux libraries alongside /data/
 #   .\run-hyperv.ps1 -Suspend     save the running VM, including CPU, RAM and virtual devices
 #   .\run-hyperv.ps1 -Resume      continue a saved VM without replacing or reattaching any disks
@@ -76,7 +77,9 @@ param(
     [switch]$NoConsole,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
-    [string]$StoreDisk = 'E:\djos-store.vhdx',
+    # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
+    [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
     [switch]$MountData,
     [switch]$DismountData,
     [switch]$ResetDataDisk,
@@ -421,7 +424,7 @@ if ($StoreDisk) {
     $store = Get-VHD -Path $StoreDisk
     if ($store.Attached) { throw "$StoreDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $store.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 1
-}
+} else { Write-Warning 'No store disk: (checkpoint!) has nowhere to save to.' }
 if ($LinuxDisk) {
     $linux = Get-VHD -Path $LinuxDisk
     if ($linux.Attached) { throw "$LinuxDisk is already in use" }
