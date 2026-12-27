@@ -57,6 +57,25 @@ Use Shift for uppercase letters and signal an error for unsupported keys."
         (assert (string= (token) "255"))
         (values width height (subseq bytes (1+ position)))))))
 
+(defun wait-for-screendump (pathname)
+  "Wait until QEMU has written all of the screendump PATHNAME; true if it has."
+  (wait-until (lambda () (ignore-errors (multiple-value-bind (width height rgb) (read-ppm pathname)
+                                          (= (length rgb) (* 3 width height)))))))
+
+(defun settled-screendump (monitor pathname)
+  "Have QEMU write its screen to PATHNAME, through the stream MONITOR, until two pictures in a row are the same; true if they
+were.  Under windows text reaches the screen up to 1/30 s after COM1 (D199), so one taken at a prompt can show the top of the
+screen before a scroll and the rest after it."
+  (let ((last nil))
+    (wait-until (lambda ()
+                  (ignore-errors (delete-file pathname))
+                  (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring pathname)))
+                  (finish-output monitor)
+                  (when (wait-for-screendump pathname)
+                    (let ((picture (read-octets-file pathname)))
+                      (or (equalp picture last)
+                          (progn (setq last picture) (sleep 1/10) nil))))))))
+
 (defun font-glyph (font code)
   "The cells of CODE's glyph in FONT, the octets of console.font: one or two integers of 128 bits, the top
 row in the highest eight; NIL without a glyph."
@@ -191,19 +210,16 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                               (do () ((not (and (consp (first lines)) (member (first (first lines)) '(:screen :press)))))
                                 (destructuring-bind (kind argument) (pop lines)
                                   (let ((m (or monitor (setq monitor (monitor-stream monitor-port)))))
-                                    (cond ((eq kind :screen)
-                                           (ignore-errors (delete-file argument))
-                                           (format m "screendump ~A~%" (substitute #\/ #\\ (namestring argument)))
-                                           (finish-output m)
-                                           (dotimes (attempt 50) (when (probe-file argument) (return)) (sleep 0.1)))
+                                    (cond ((eq kind :screen) (settled-screendump m argument))
                                           ((stringp argument)
                                            (write-string argument stream)
-                                           (finish-output stream))
+                                           (finish-output stream)
+                                           (sleep 0.5))
                                           (t (dolist (key argument)
                                                (format m "sendkey ~A~%" key)
                                                (finish-output m)
-                                               (sleep 0.15))))
-                                    (sleep 0.5))))
+                                               (sleep 0.15))
+                                             (sleep 0.5))))))
                               (let ((line (pop lines)))
                                 (if (or (stringp line) (eq (first line) :raw))
                                     (progn

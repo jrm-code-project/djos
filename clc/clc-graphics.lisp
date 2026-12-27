@@ -74,26 +74,6 @@
 scrolling and the runlight, then print DRAWN and hold the display steady
 while the host requests a QEMU screendump.")
 
-(defun wait-for-screendump (pathname)
-  "Wait until QEMU has written all of the screendump PATHNAME; true if it has."
-  (wait-until (lambda () (ignore-errors (multiple-value-bind (width height rgb) (ppm-pixels pathname)
-                                          (= (length rgb) (* 3 width height)))))))
-
-(defun ppm-pixels (pathname)
-  "Return width, height and packed RGB octets as three values from PATHNAME.
-Assume QEMU's binary PPM layout: four comment-free header fields, maxval 255
-and one whitespace byte separating the header from the raster."
-  (let* ((bytes (read-octets-file pathname))
-         (position 0) (fields '()))
-    (do () ((>= (length fields) 4))
-      (do () ((not (member (aref bytes position) '(9 10 13 32)))) (incf position))
-      (let ((end (position-if (lambda (b) (member b '(9 10 13 32))) bytes :start position)))
-        (push (map 'string #'code-char (subseq bytes position end)) fields)
-        (setf position end)))
-    (destructuring-bind (maxval height width magic) fields
-      (declare (ignore maxval magic))
-      (values (parse-integer width) (parse-integer height) (subseq bytes (1+ position))))))
-
 (defun ppm-text-lines (width height rgb &key (columns (floor width 8)))
   "Decode COLUMNS of 8x16 cells per complete row of a WIDTH by HEIGHT RGB
 raster.  A channel above 128 lights a pixel.  Map unknown glyphs to spaces
@@ -155,7 +135,7 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
       (has output "DJOS: compiled code returned")
       (is (wait-for-screendump ppm) "no screendump")
       (when (probe-file ppm)
-        (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+        (multiple-value-bind (width height rgb) (read-ppm ppm)
           (is (= 640 width))
           (is (= 480 height))
           (when (and (= width 640) (= height 480))

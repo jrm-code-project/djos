@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `console-under-windows` no longer fails now and then (2026-12-26).  The screen was right and the picture was not: under
+  windows text reaches the framebuffer up to 1/30 s after COM1 (D199), and `listener-session` took its screendump as the prompt
+  arrived, so QEMU could read the top of the screen before the prompt's scroll and the rest after it.  One line was lost at the
+  seam, and a glyph there was half of each.  `:screen` now takes pictures until two in a row are the same
+  (`settled-screendump`, 10 s at most).  Before, 3 of 6 runs of the test failed on one commit; now 15 of 15 pass, and in 8 of
+  them the first picture after the window closed was not the final one.  The seven other tests that read screendumps, suite CLC
+  and the smoke test pass.  `read-ppm` is the only PPM reader left.
 - The tests share one output check (2026-12-26): `has`, `lacks`, `text-tail` and `text-from` (clc-test.lisp) replace about 50
   local copies.  Comments no longer cite deleted files or the old compiler, and `.github/copilot-instructions.md`, which still
   described it, points to CLAUDE.md.
@@ -12,7 +19,7 @@ CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis dis
     `arena-card-index`).
   - The host suites and the smoke test pass, and of the 135 QEMU tests that changed or call changed helpers all but
     `console-under-windows`.  That one fails now and then on the commit before too: a line missing from a screendump under
-    load, cause not yet found.  Not run: the other QEMU tests, CLC-WINDOWS (whose `ntfs-windows-accepts-target-writes`
+    load (mended since, see above).  Not run: the other QEMU tests, CLC-WINDOWS (whose `ntfs-windows-accepts-target-writes`
     changed) and Hyper-V.
 - `w-listview-message` is six functions (2026-12-26), each answering the messages about one subject and NIL to any other: items,
   columns, look, places, groups, tiles and work areas; LVM_FINDITEM and LVM_SETEXTENDEDLISTVIEWSTYLE have functions of their own.

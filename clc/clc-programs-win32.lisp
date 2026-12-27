@@ -445,7 +445,7 @@ saves its settings in the registry.  The screendump shows the title and the same
         ;; the screen
         (is (wait-for-screendump ppm) "no screendump")
         (when (probe-file ppm)
-          (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+          (multiple-value-bind (width height rgb) (read-ppm ppm)
             (is (= 640 width))
             (is (= 480 height))
             (when (and (= width 640) (= height 480))
@@ -601,7 +601,7 @@ click on the close box ends the program.  The screendump shows the pointer."
         (let ((at (search "POINTER " output)))
           (when (and at (probe-file ppm))
             (destructuring-bind (x y) (read-from-string (format nil "(~A)" (subseq output (+ at 8) (position #\Newline output :start at))))
-              (multiple-value-bind (width height rgb) (ppm-pixels ppm)
+              (multiple-value-bind (width height rgb) (read-ppm ppm)
                 (declare (ignore height))
                 (flet ((pixel (px py)
                          "Return the red, green and blue sample values at screen coordinate PX,PY."
