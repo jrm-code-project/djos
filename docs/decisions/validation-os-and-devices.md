@@ -5,6 +5,8 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Brighter listener colors (D224, 2026-12-27): green input is now bright (92) and output bright cyan (96).  `debugger-colors`
+  then showed that the grid took a bright color for bold and brightened a program's own red; it keeps the two apart now.
 - The listener's colors (D224, 2026-12-27): a yellow prompt, green input, magenta output.
   - CLC-QEMU `debugger-colors` compares the sequences on COM1 and the colors of pixels on screendumps, and sees none once
     `*debugger-colors*` and `*listener-colors*` are NIL.

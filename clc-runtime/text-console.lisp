@@ -5,7 +5,7 @@
 ;;;
 ;;; A cell (D188) is a 32-bit word: a character's code, with +CELL-RIGHT+ in the right half of a character
 ;;; two cells wide, or a space with +CELL-PAD+ in a row's last cell that such a character did not fit.  Above
-;;; those bits is its color (D216), a pen as in *CONSOLE-PEN*; 0, a blank cell's too, is the usual one.
+;;; those bits is its color (D216), from *CONSOLE-PEN*: an ANSI color plus 1, and 16 if it is bright; 0, a blank cell's too, is the usual one.
 
 (in-package "DJOS-SYSTEM")
 
@@ -186,8 +186,10 @@ wide character takes two cells, and goes to the next row if only one is left."
                  (%console-scroll shadow cols rows nil)
                  (incf y))))
       (cond ((>= code 32)
-             (let ((wide? (and (= (console-columns code) 2) (> cols 1)))
-                   (color (if (= code 32) 0 (ash *console-pen* +cell-color-shift+))))
+             (let* ((wide? (and (= (console-columns code) 2) (> cols 1)))
+                    (pen *console-pen*)
+                    ;; bold shows as bright
+                    (color (if (= code 32) 0 (ash (if (logtest pen 32) (logior (logand pen 15) 16) pen) +cell-color-shift+))))
                (when (and wide? (= (1+ x) cols))
                  (%console-put shadow cols x y (logior 32 +cell-pad+))
                  (next-row))
@@ -222,15 +224,15 @@ overlong forms, surrogates and codes above #x10FFFF."
         (t t)))
 
 (defun pen-with-parameter (pen parameter)
-  "PEN after the parameter PARAMETER of ESC [ ... m: 0 resets it, 1 and 22 turn bright on and off, 30-37 and 90-97 choose a
+  "PEN after the parameter PARAMETER of ESC [ ... m: 0 resets it, 1 and 22 turn bold on and off, 30-37 and 90-97 choose a
 color, 39 the usual one.  Others change nothing, but 38 and 48, whose arguments would look like parameters, give NIL."
   (cond ((null pen) nil)
         ((= parameter 0) 0)
-        ((= parameter 1) (logior pen 16))
-        ((= parameter 22) (logand pen 15))
-        ((<= 30 parameter 37) (logior (logand pen 16) (- parameter 29)))
-        ((= parameter 39) (logand pen 16))
-        ((<= 90 parameter 97) (logior 16 (- parameter 89)))
+        ((= parameter 1) (logior pen 32))
+        ((= parameter 22) (logand pen 31))
+        ((<= 30 parameter 37) (logior (logand pen 32) (- parameter 29)))
+        ((= parameter 39) (logand pen 32))
+        ((<= 90 parameter 97) (logior (logand pen 32) 16 (- parameter 89)))
         ((or (= parameter 38) (= parameter 48)) nil)
         (t pen)))
 

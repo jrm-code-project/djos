@@ -4393,7 +4393,7 @@ program has its own streams again when it goes on. A script that feeds the stepp
 
 **Problem.** The prompt, what was typed and what Lisp printed looked alike.
 
-**Decision.** `*listener-colors*` gives `:prompt` (yellow), `:input` (green) and `:output` (magenta) their parameters; NIL turns
+**Decision.** `*listener-colors*` gives `:prompt` (yellow), `:input` (bright green) and `:output` (bright cyan) their parameters; NIL turns
 the colors off.
 - **Input** is any line edited on the console, also one a program or the debugger reads. Its color starts at the first key, so
   that a prompt stays the last output, by which scripts and tests know it, and Page Up is not undone.
@@ -4402,6 +4402,8 @@ the colors off.
 - **The prompt's** color goes out before `fresh-line`. At column 0 it still comes between the newline and the prompt, so the
   Hyper-V tests look for `CL-USER> ` without the newline.
 - The listener's end sets the usual color again.
+- **The grid** keeps bold (1) apart from a bright color (90-97). D216 had one bit for both, so after the output's bright cyan
+  a program's `ESC [ 31 m` came out bright red in the window, though not on COM1.
 
 **Limits.** What is printed before the first prompt has the usual color. A program that ends its own color with `ESC [ 0 m` prints
 the rest of its output in the usual one. The debugger's prompt keeps its red.

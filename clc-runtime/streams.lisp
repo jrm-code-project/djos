@@ -115,8 +115,8 @@ is NIL, or how a file of integers other than octets stores them (pathnames.lisp 
 (defvar *console-utf-8-left* 0 "How many of that sequence's bytes are still to come (boot state).")
 
 (defvar *console-pen* 0
-  "The color of the characters the screen is given, as in a cell shifted down by +CELL-COLOR-SHIFT+: an ANSI color plus
-1, or 0 for the usual one, and 16 if it is bright (boot state).")
+  "The color of the characters the screen is given: an ANSI color plus 1, or 0 for the usual one, 16 if it is one of the
+bright ones, and 32 for bold, which outlasts a change of color (boot state).")
 (defvar *console-escape* nil
   "NIL, or what the escape sequence the screen is given is at: :START after ESC, :PARAMETERS after ESC [ (boot state).")
 (defvar *console-parameter* 0 "The digits so far of that sequence's parameter.")
@@ -145,7 +145,7 @@ is NIL, or how a file of integers other than octets stores them (pathnames.lisp 
                (out (logior #x80 (logand (ash code -6) #x3F))) (out (logior #x80 (logand code #x3F))))))
     c))
 
-(defvar *listener-colors* '((:prompt . "33") (:input . "32") (:output . "35"))
+(defvar *listener-colors* '((:prompt . "33") (:input . "92") (:output . "96"))
   "The colors of the listener's prompt, of what is typed on the console and of what Lisp prints, as the parameters of ANSI's
 ESC [ ... m (D224).  A kind without an entry is not colored, and with NIL nothing is.")
 

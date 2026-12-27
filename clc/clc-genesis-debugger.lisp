@@ -342,7 +342,7 @@ prompt can leave the listener by accident."
   "D216: the debugger colors its text on COM1 and on the framebuffer, whose grid takes colors from any program and shows
 none of an escape sequence, however it ends; scrolling back keeps the colors.  Text that does not go to the console has no
 sequences, *DEBUGGER-COLORS* and *LISTENER-COLORS* turn them off, and they do not disturb the lines.  The listener's prompt is
-yellow, what is typed green and what Lisp prints magenta, which the debugger's other text goes back to (D224)."
+yellow, what is typed bright green and what Lisp prints bright cyan, which the debugger's other text goes back to (D224)."
   (let* ((directory (merge-pathnames "djos-debug-colors/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
          (screens (mapcar (lambda (name) (merge-pathnames name directory)) '("colors-1.ppm" "colors-2.ppm" "colors-3.ppm")))
@@ -360,7 +360,7 @@ yellow, what is typed green and what Lisp prints magenta, which the debugger's o
                        (let* ((at (* 3 (+ (* width (+ (* 16 row) (floor i 8))) (* 8 column) (mod i 8))))
                               (pixel (coerce (subseq rgb at (+ at 3)) 'list)))
                          (when (> (reduce #'+ pixel) (reduce #'+ best)) (setf best pixel))))))))
-             (colored (parameters text) (format nil "~A[~Am~A~A[0;35m" escape parameters text escape))
+             (colored (parameters text) (format nil "~A[~Am~A~A[0;96m" escape parameters text escape))
              (after (text marker) (let ((at (search marker text))) (if at (subseq text at) ""))))
       (unwind-protect
            (let* ((output
@@ -387,8 +387,8 @@ yellow, what is typed green and what Lisp prints magenta, which the debugger's o
                                  (colored "90" "   [the form you typed]") (format nil "~A[1;91m---- Debugger level 1" escape)))
                (is (search text on) "missing ~S in:~%~A" text on))
              (has output "(:STRING \"7\")")
-             (has output (format nil "~A[0;33m~%CL-USER> ~A[0;32m(+ 40 2)~A[0;35m~%" escape escape escape))
-             (has output (format nil "~A[0;35m42~A[0;33m~%CL-USER> " escape escape))
+             (has output (format nil "~A[0;33m~%CL-USER> ~A[0;92m(+ 40 2)~A[0;96m~%" escape escape escape))
+             (has output (format nil "~A[0;96m42~A[0;33m~%CL-USER> " escape escape))
              ;; a color before the mark of the selected frame must not make it look like a prompt
              (let next ((start 0))
                (let ((end (search "> " output :start2 start)))
@@ -408,12 +408,12 @@ yellow, what is typed green and what Lisp prints magenta, which the debugger's o
              (when (every #'probe-file screens)
                (destructuring-bind (grid debugger back) screens
                  (is (member "red plain bluestill usualend" (screen-lines grid) :test #'string=) "~{~A~%~}" (screen-lines grid))
-                 (is (equal '((193 156 0) (19 161 14) (136 23 152))
+                 (is (equal '((193 156 0) (22 198 12) (97 214 214))
                             (list (ink debugger "CL-USER> (car 5)") (ink debugger ":help :a") (ink debugger ";; back in"))))
                  (is (equal '((197 15 31) (224 224 224) (59 120 255) (224 224 224))
                             (mapcar (lambda (text) (ink grid text)) '("red plain" "plain blue" "bluestill" "usualend"))))
                  (dolist (screen (list debugger back))
-                   (is (equal '((231 72 86) (58 150 221) (22 198 12) (136 23 152))
+                   (is (equal '((231 72 86) (58 150 221) (22 198 12) (97 214 214))
                               (mapcar (lambda (text) (ink screen text)) '("The value 5" "[ABORT] Return" ">  0: (car" "(car ...)")))
                        "~{~A~%~}" (screen-lines screen))))))
         (dolist (screen screens) (ignore-errors (delete-file screen)))))))
