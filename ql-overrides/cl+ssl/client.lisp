@@ -19,8 +19,8 @@
   "Describe a client context. Native objects belong to the stream, not the dynamic binding."
   (list verify-mode verify-location))
 
-(defmacro with-global-context ((context &key auto-free) &body body)
-  (declare (ignore auto-free))
+(defmacro with-global-context ((context &key auto-free-p) &body body)
+  (declare (ignore auto-free-p))
   `(let ((*context* ,context)) ,@body))
 
 (defun use-certificate-chain-file (path)

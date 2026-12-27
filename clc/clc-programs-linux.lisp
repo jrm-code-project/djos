@@ -377,7 +377,8 @@ fills it again.  The frame pool's use comes back after each run but for the cach
 (test tls-reset-while-kept
   "D210: what hung the chatbot.  An HTTPS client's kept connection has been reset; from the error's handler, on top
 of the write that failed, it closes the TLS stream with :ABORT and opens another.  Against OpenSSL's s_server on the
-host, which answers each line reversed: the close sends nothing and signals nothing, and the new connection answers."
+host, which answers each line reversed: the close sends nothing and signals nothing, and the new connection answers.
+WITH-GLOBAL-CONTEXT takes the option that Dexador gives it."
   (call-with-tls-servers
    (lambda (directory launch)
      ;; s_server serves one connection at a time, and nobody tells it of the reset
@@ -400,6 +401,9 @@ host, which answers each line reversed: the close sends nothing and signals noth
                     (djos-system::network-start)
                     (handler-case
                         (let ((socket nil))
+                          ;; text, as the host reads this form and has no such package
+                          (format t "~&CONTEXT ~S~%"
+                                  (eval (read-from-string "(cl+ssl:with-global-context (17 :auto-free-p t) cl+ssl::*context*)")))
                           (flet ((connect (port)
                                    (setq socket (djos-system::open-tcp-stream "10.0.2.2" port))
                                    (funcall (intern "MAKE-SSL-CLIENT-STREAM" "CL+SSL") socket :hostname "localhost")))
@@ -413,7 +417,7 @@ host, which answers each line reversed: the close sends nothing and signals noth
                                 (close stream)
                                 (format t "~&CLOSED ~S~%" (open-stream-p stream))))))
                       (serious-condition (e) (format t "~&TLS ERROR ~A~%" e)))))))
-           (check-guest-lines output "FIRST \"tsrif\""
+           (check-guest-lines output "CONTEXT 17" "FIRST \"tsrif\""
                               (format nil "BROKEN TCP connection to 10.0.2.2:~D reset by the peer. LOCKS (NIL NIL)" (first ports))
                               "ABORT (T NIL)" "AGAIN \"dnoces\"" "CLOSED NIL")
            (lacks output "TLS ERROR")))))))
