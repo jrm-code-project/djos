@@ -508,7 +508,7 @@ a storage's stream opened to read (D166)."
 (define-win32 w-stream-seek ("ole32.dll" "DjosStreamSeek") (this move (origin :uint) out)
   "IStream::Seek: the position MOVE (signed) from the start, the position or the end (ORIGIN 0, 1, 2), the new one
 at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
-  (let* ((stream (w-stream-of this)) (move (if (logbitp 63 move) (- move (ash 1 64)) move))
+  (let* ((stream (w-stream-of this)) (move (w-signed move))
          (base (case origin (0 0) (1 (w-stream/position stream)) (2 (w-stream-store/size (w-stream/store stream))))))
     (if (or (null base) (minusp (+ base move)))
         +w-stg-e-invalid-function+

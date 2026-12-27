@@ -124,9 +124,11 @@ upper half as it was (AT_FDCWD arrives as #xFFFFFF9C); so is a Windows LONG."
   (let ((view (process-view-at process dirfd address))) (and view (real-path (process/root process) view))))
 
 (defun process-stat-at (process dirfd address)
-  "The struct stat bytes of the path at ADDRESS, a device or /proc/self's included (D89), or NIL."
+  "The struct stat bytes of the path at ADDRESS, or NIL: a device or /proc/self's included (D89), but as for open not
+for a CFFI library's process."
   (let ((view (process-view-at process dirfd address)))
-    (and view (or (special-stat process view) (path-stat (real-path (process/root process) view))))))
+    (and view (or (unless (process/library-rpc process) (special-stat process view))
+                  (path-stat (real-path (process/root process) view))))))
 
 ;;; ---- the system calls
 

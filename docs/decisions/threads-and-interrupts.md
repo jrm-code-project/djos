@@ -1268,10 +1268,13 @@ D86's unmap and protect relied on one thread per process to need no TLB shootdow
   gave back this way as already zeroed; ignoring the advice corrupted its heap.
 - **Poller.** `eventfd`/`eventfd2` and `epoll_create(1)`/`epoll_ctl`/`epoll_wait`/
   `epoll_pwait(2)`.
-  - Readiness is computed on demand: an eventfd is readable when its count is above 0; output
-    descriptors and files are always ready.
-  - Edge-triggered entries report changes only.
-  - Waiters sleep on their wake words; an eventfd write wakes every task of the process.
+  - Readiness is computed on demand and is what `poll` reports (`fd-poll-state`): an eventfd is
+    readable when its count is above 0, a pipe or the terminal when something is in it; files are
+    always ready.
+  - Edge-triggered entries report what became ready or arrived since the last look. Arrivals are
+    counted (`fd-arrivals`), so data that replaces as much data already read is reported too.
+  - Waiters sleep on their wake words; an eventfd write wakes every task of the process. Pipes and
+    the terminal do not wake them: `task-wait` looks again every 10 ms.
 - **Smaller calls.** `nanosleep`, `clock_nanosleep`, `clock_getres`, `sched_yield`,
   `sched_getaffinity` (the online CPUs), `getrlimit`/`prlimit64`, `gettid`,
   `set_tid_address`, `F_GETFL`/`F_SETFL` with O_NONBLOCK, `prctl` (PR_SET_NAME accepted, the rest
@@ -2553,7 +2556,7 @@ input still receives the original bytes (D91).
 
 ## D134. Graceful shutdown under Hyper-V
 
-**clc-runtime/hv-util.lisp** serves the VMBus shutdown (0E0B6031-5213-4934-818B-38D90CED39DB) and heartbeat (57164F39-9115-4E78-AB55-382F3BD5422D) integration channels, one thread each (\hv-util-start\, called by the listener after the keyboard). A packet is a pipe header, an ICMSG header (message type at +12 of the ICMSG, size +18, status +20, transaction and flags +24/+25) and the message; a reply is the same packet with the status set and the flags changed to transaction|response (1|4: the host's request carries 1|2, and a reply that keeps 2 makes the host mark the service No Contact). Negotiation answers the highest framework and message versions; a heartbeat's sequence number is incremented; a shutdown request (flags 0 or 1: Stop-VM sends 1) is answered, then \hv-util-power-off\ unmounts the volumes and calls \%reset-system 2\ (UEFI ResetSystem, shutdown). Other flags get status 0x80004005. Channels are polled; \*hv-shutdown-hook*\ lets a test take over the power-off. Under QEMU there is no VMBus, so the module is Hyper-V-only and checked there: Heartbeat and Shutdown show OK in \Get-VMIntegrationService\, and \Stop-VM\ (no \-TurnOff\) ends the VM cleanly. Key-Value Pair Exchange, Time Synchronization and VSS are not served.
+**clc-runtime/hv-util.lisp** serves the VMBus shutdown (0E0B6031-5213-4934-818B-38D90CED39DB) and heartbeat (57164F39-9115-4E78-AB55-382F3BD5422D) integration channels, one thread each (\hv-util-start\, called by the listener after the keyboard). A packet is a pipe header, an ICMSG header (message type at +12 of the ICMSG, size +18, status +20, transaction and flags +24/+25) and the message; a reply is the same packet with the status set and the flags changed to transaction|response (1|4: the host's request carries 1|2, and a reply that keeps 2 makes the host mark the service No Contact). Negotiation answers the highest framework and message versions; a heartbeat's sequence number is incremented; a shutdown request (flags 0 or 1: Stop-VM sends 1) is answered, then \hv-util-power-off\ writes the store, unmounts the volumes (an error in either is printed and the next step goes on) and calls \%reset-system 2\ (UEFI ResetSystem, shutdown). Other flags get status 0x80004005. Channels are polled; \*hv-shutdown-hook*\ lets a test take over the power-off. Under QEMU there is no VMBus, so the module is Hyper-V-only and checked there: Heartbeat and Shutdown show OK in \Get-VMIntegrationService\, and \Stop-VM\ (no \-TurnOff\) ends the VM cleanly. Key-Value Pair Exchange, Time Synchronization and VSS are not served.
 
 ## D135. Asynchronous thread interrupts
 

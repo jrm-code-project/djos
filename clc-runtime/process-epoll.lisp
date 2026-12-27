@@ -46,8 +46,9 @@ or -EINVAL for short input or an all-ones word."
         (if (= value #xFFFFFFFFFFFFFFFF)
             (- +einval+)
             (progn (call-with-mutex (process/lock process)
-                                    (lambda () (setf (file-descriptor/count descriptor)
-                                                     (+ (file-descriptor/count descriptor) value))))
+                                    (lambda ()
+                                      (incf (file-descriptor/count descriptor) value)
+                                      (incf (file-descriptor/puts descriptor))))
                    (wake-process process)
                    8)))))
 
@@ -69,23 +70,27 @@ EVENT for additions and changes.  Return zero or a negative errno."
                      ((= op +epoll-ctl-mod+) (setf (second entry) (little-endian-u32 b 0) (third entry) (u64 b 4) (fourth entry) 0) 0)
                      (t (- +einval+))))))))
 
+(defun fd-arrivals (descriptor)
+  "A count that changes whenever something arrives that DESCRIPTOR waits for: data, or room in a pipe."
+  (case (file-descriptor/kind descriptor)
+    (:pipe-read (pipe/puts (file-descriptor/pipe descriptor)))
+    (:pipe-write (pipe/takes (file-descriptor/pipe descriptor)))
+    (:console (let ((terminal (file-descriptor/terminal descriptor))) (if terminal (tty/puts terminal) 0)))
+    (t (file-descriptor/puts descriptor))))
+
 (defun epoll-ready (process epoll)
-  "The ready events of EPOLL's interest list: (events data) each.  An edge-triggered entry reports
-what became ready since it last reported."
+  "The ready events of EPOLL's interest list: (events data) each, ready as POLL sees it (FD-POLL-STATE).  An
+edge-triggered entry reports what became ready or arrived since it was last looked at."
   (let ((ready '()))
     (dolist (entry (file-descriptor/interest epoll) (nreverse ready))
       (destructuring-bind (fd events data last) entry
         (let* ((d (process-fd process fd))
-               (state (if (null d)
-                          0
-                          (case (file-descriptor/kind d)
-                            (:eventfd (logior +pollout+ (if (> (file-descriptor/count d) 0) +pollin+ 0)))
-                            (:console (if (eq (file-descriptor/direction d) :input) 0 +pollout+))
-                            (:epoll 0)
-                            (t +poll-in-out+))))
+               ;; counted before the state is read: what arrives in between is reported again, not lost
+               (arrivals (if d (fd-arrivals d) 0))
+               (state (if d (fd-poll-state d) 0))
                (mask (logand state (logior events +epoll-always+))))
           (if (logbitp 31 events)                            ; EPOLLET
-              (let ((mark (+ mask (if (and d (eq (file-descriptor/kind d) :eventfd)) (* 64 (file-descriptor/count d)) 0))))
+              (let ((mark (+ mask (* 64 arrivals)))) ; MASK is below 64
                 (when (and (/= mask 0) (/= mark last)) (push (list mask data) ready))
                 (setf (fourth entry) mark))
               (when (/= mask 0) (push (list mask data) ready))))))))

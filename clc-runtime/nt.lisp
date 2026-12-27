@@ -313,13 +313,13 @@ on this thread's alien stack; returns RAX's low 32 bits (an NTSTATUS, say) as an
             ((or (= n limit) (zerop (%mem-ref8 a))))
           (write-char (code-char (%mem-ref8 a)) s)))))
 
-(defun nt-utf16-at (address &optional count)
-  "The UTF-16 string at ADDRESS: COUNT code units, or up to a zero one."
+(defun nt-utf16-at (address &optional count (limit 4096))
+  "The UTF-16 string at ADDRESS: COUNT code units, or up to a zero one, at most LIMIT."
   (if (zerop address)
       "(null)"
       (with-output-to-string (s)
         (do ((a address (+ a 2)) (n 0 (+ n 1)))
-            ((or (and count (= n count)) (and (null count) (or (= n 4096) (zerop (%mem-ref16 a))))))
+            ((or (and count (= n count)) (and (null count) (or (= n limit) (zerop (%mem-ref16 a))))))
           (write-char (code-char (%mem-ref16 a)) s)))))
 
 (defun nt-unicode-string (address)
@@ -346,30 +346,35 @@ ZERO."
 
 (defun nt-format (frame index)
   "The message DbgPrint's format string, argument INDEX of FRAME's call, makes of the arguments
-after it: flags - 0, a width (or *), a precision, sizes h l ll I64 I32 w z, conversions d i u x X
-o p c s S Z and %."
+after it: flags - 0, a width and a precision (or * for an argument), sizes h l ll I64 I32 w z,
+conversions d i u x X o p c s S Z and %.  The precision is a number's fewest digits and a string's
+most characters; a string is not read beyond it, since it need not end there."
   (let* ((control (nt-ascii-at (nt-argument frame index)))
          (next (+ index 1))
          (end (length control)))
-    (flet ((argument () (prog1 (nt-argument frame next) (incf next))))
+    (flet ((argument () (prog1 (nt-argument frame next) (incf next)))
+           (signed (word) (if (logbitp 31 word) (- (logand word #xFFFFFFFF) (ash 1 32)) (logand word #xFFFFFFFF))))
       (with-output-to-string (out)
         (do ((k 0)) ((>= k end))
           (let ((c (char control k)))
             (incf k)
             (if (char/= c #\%)
                 (write-char c out)
-                (let ((left nil) (zero nil) (width 0) (wide nil) (long nil))
+                (let ((left nil) (zero nil) (width 0) (precision nil) (wide nil) (long nil))
                   (do () ((or (>= k end) (not (find (char control k) "-0+ #"))))
                     (case (char control k) (#\- (setq left t)) (#\0 (setq zero t)))
                     (incf k))
-                  (if (and (< k end) (char= (char control k) #\*))
-                      (progn (setq width (logand (argument) #xFFFFFFFF)) (incf k))
-                      (do () ((or (>= k end) (not (digit-char-p (char control k)))))
-                        (setq width (+ (* 10 width) (digit-char-p (char control k))))
-                        (incf k)))
-                  (when (and (< k end) (char= (char control k) #\.))
-                    (incf k)
-                    (do () ((or (>= k end) (not (digit-char-p (char control k))))) (incf k)))
+                  (flet ((number ()     ; the digits here, 0 without any, or the argument a * stands for
+                           (if (and (< k end) (char= (char control k) #\*))
+                               (progn (incf k) (signed (argument)))
+                               (do ((n 0 (+ (* 10 n) (digit-char-p (char control (- k 1))))))
+                                   ((or (>= k end) (not (digit-char-p (char control k)))) n)
+                                 (incf k)))))
+                    (setq width (number))
+                    (when (minusp width) (setq left t width (- width))) ; as a - flag before it
+                    (when (and (< k end) (char= (char control k) #\.))
+                      (incf k)
+                      (let ((n (number))) (unless (minusp n) (setq precision n)))))
                   (let next ()
                     (when (and (< k end)
                                (cond ((char= (char control k) #\h) (incf k))
@@ -389,27 +394,32 @@ o p c s S Z and %."
                   (when (< k end)
                     (let ((conversion (char control k)))
                       (incf k)
-                      (flet ((value () (let ((v (argument))) (if long v (logand v #xFFFFFFFF))))
-                             (put (text) (write-string (nt-pad text width left zero) out)))
+                      (labels ((value () (let ((v (argument))) (if long v (logand v #xFFFFFFFF))))
+                               (put (text &optional (zero zero)) (write-string (nt-pad text width left zero) out))
+                               (put-number (text)
+                                 (if precision ; which turns the 0 flag off
+                                     (put (cond ((and (zerop precision) (string= text "0")) "")
+                                                ((char= (char text 0) #\-) (nt-pad text (+ precision 1) nil t))
+                                                (t (nt-pad text precision nil t)))
+                                          nil)
+                                     (put text)))
+                               (put-string (text) (put (subseq text 0 (min (length text) (or precision 4096)))))
+                               (limit () (min 4096 (or precision 4096))))
                         (case conversion
                           (#\% (write-char #\% out))
-                          ((#\d #\i) (let ((v (value)))
-                                       (put (princ-to-string
-                                             (if long
-                                                 (nt-signed v)
-                                                 (if (logbitp 31 v) (- v (ash 1 32)) v))))))
-                          (#\u (put (princ-to-string (value))))
-                          (#\x (put (string-downcase (write-to-string (value) :base 16 :radix nil))))
-                          (#\X (put (write-to-string (value) :base 16 :radix nil)))
-                          (#\o (put (write-to-string (value) :base 8 :radix nil)))
+                          ((#\d #\i) (put-number (princ-to-string (if long (nt-signed (value)) (signed (value))))))
+                          (#\u (put-number (princ-to-string (value))))
+                          (#\x (put-number (string-downcase (write-to-string (value) :base 16 :radix nil))))
+                          (#\X (put-number (write-to-string (value) :base 16 :radix nil)))
+                          (#\o (put-number (write-to-string (value) :base 8 :radix nil)))
                           (#\p (put (nt-pad (write-to-string (argument) :base 16 :radix nil) 16 nil t)))
                           (#\c (put (string (code-char (logand (argument) (if wide #xFFFF #xFF))))))
-                          (#\s (put (if wide (nt-utf16-at (argument)) (nt-ascii-at (argument)))))
-                          (#\S (put (nt-utf16-at (argument))))
+                          (#\s (put-string (if wide (nt-utf16-at (argument) nil (limit)) (nt-ascii-at (argument) (limit)))))
+                          (#\S (put-string (nt-utf16-at (argument) nil (limit))))
                           (#\Z (let ((s (argument)))
-                                 (put (cond ((zerop s) "(null)")
-                                            (wide (nt-unicode-string s))
-                                            (t (nt-ascii-at (%word (+ s 8)) (%mem-ref16 s)))))))
+                                 (put-string (cond ((zerop s) "(null)")
+                                                   (wide (nt-unicode-string s))
+                                                   (t (nt-ascii-at (%word (+ s 8)) (%mem-ref16 s)))))))
                           (t (write-char #\% out) (write-char conversion out))))))))))))))
 
 (defun nt-message (text)

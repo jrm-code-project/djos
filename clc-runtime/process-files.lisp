@@ -160,6 +160,7 @@ neither."
   (buffer (make-array 65536 :element-type '(unsigned-byte 8)) :read-only t)
   (start 0) (count 0)                   ; COUNT bytes from START, circular
   (readers 1) (writers 1)               ; the descriptions open on each end
+  (puts 0) (takes 0)                    ; how many times bytes went in and out, for edge-triggered epoll
   (waiters '())                         ; the tasks blocked on it
   (lock (make-mutex :name "pipe") :read-only t))
 
@@ -191,7 +192,8 @@ left."
                     (replace bytes buffer :start2 start :end2 (+ start first))
                     (replace bytes buffer :start1 first :end2 (- n first)))
                   (setf (pipe/start pipe) (logand (+ start n) 65535)
-                        (pipe/count pipe) (- (pipe/count pipe) n))))
+                        (pipe/count pipe) (- (pipe/count pipe) n))
+                  (incf (pipe/takes pipe))))
                ((= (pipe/writers pipe) 0) (setq end t))))))
     (when bytes (pipe-wake pipe))
     (values bytes end)))
@@ -210,6 +212,7 @@ left."
                   (replace buffer bytes :start1 end :start2 start :end2 (+ start first))
                   (replace buffer bytes :start2 (+ start first) :end2 (+ start n))
                   (setf (pipe/count pipe) (+ (pipe/count pipe) n))
+                  (when (> n 0) (incf (pipe/puts pipe)))
                   n))))
     (pipe-wake pipe)))
 
@@ -347,6 +350,7 @@ current position and status flags. Close-on-exec belongs to each descriptor numb
   (terminal nil :read-only t)                        ; a console's TTY when it is one (D91)
   (nonblock nil)                        ; O_NONBLOCK
   (count 0) (semaphore nil :read-only t)             ; an eventfd's counter and EFD_SEMAPHORE (D87)
+  (puts 0)                              ; how many times an eventfd was written, for edge-triggered epoll
   (interest '()))                       ; an epoll's: (fd events data last), (D87)
 
 (defun process-fd (process fd)

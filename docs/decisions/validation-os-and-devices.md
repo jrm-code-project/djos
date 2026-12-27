@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Seven faults that review turned up are fixed (2026-12-27), each first shown on the unfixed runtime.  New CLC-QEMU test
+  `answers`; `lfs-volume` checks the mounts.
+  - `epoll` called pipes always ready and terminal input never; it now reports what `poll` does.  An edge-triggered entry
+    missed data that replaced as much data already read, eventfds included; arrivals are counted now (`fd-arrivals`).
+  - `DbgPrint` ignored precisions, and `.*` shifted the later arguments.  A negative `*` width asked for four billion
+    spaces, which stopped the guest; it now justifies to the left.
+  - `disks` showed only FAT32 volumes as mounted, and `mount-disks` could mount a second volume at `/data/`.
+  - A store that could not be written kept the end of the listener and a Hyper-V shutdown from unmounting and powering off.
+  - A program killed while it waited for another's window thread (`w-ask`) waited on; `IStream::Seek` refused to go
+    backwards; `stat` in a CFFI library's process found devices that `open` refuses.
+  - Host suites, CLC-SMOKE and 50 affected tests pass.  Not run: the rest of CLC-QEMU, CLC-SELFHOST, CLC-ANSI and the
+    elevated Hyper-V scripts (`answers` calls the shutdown's function under QEMU).
 - A review of the runtime for reuse, simplicity and wasted work (2026-12-27), 124 lines net, no intended change of
   behaviour.  Private copies of `bytes.lisp`'s functions, `%word` and `int32` are gone, and `%user-leaf` and
   `%user-query` walk page tables through `%table-entry`.  Written once now: `boot-step`, `volume-mounted?`,

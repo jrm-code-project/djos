@@ -303,6 +303,129 @@ error."
                     "TRY NIL :RECURSIVE T" "FREE :RAN"))
       (has output line))))
 
+(defparameter *answer-forms*
+  '((in-package "DJOS-CL-USER")
+    ;; epoll: pipes and terminals say what POLL says, an edge-triggered entry hears of all that arrives
+    (let* ((process (djos-system::make-process 0 "/epoll" nil nil nil))
+           (pipe (djos-system::make-pipe)) (terminal (djos-system::make-tty))
+           (epoll (djos-system::make-file-descriptor :kind :epoll))
+           (event (djos-system::make-file-descriptor :kind :eventfd))
+           (in (djos-system::fd-install process (djos-system::make-file-descriptor :kind :pipe-read :pipe pipe)))
+           (out (djos-system::fd-install process (djos-system::make-file-descriptor :kind :pipe-write :pipe pipe)))
+           (keys (djos-system::fd-install process (djos-system::make-file-descriptor :kind :console :direction :input
+                                                                                     :terminal terminal)))
+           (counter (djos-system::fd-install process event))
+           (edge (ash 1 31)) (byte (make-array 1 :element-type '(unsigned-byte 8) :initial-element 97))
+           (one (make-array 8 :element-type '(unsigned-byte 8) :initial-contents '(1 0 0 0 0 0 0 0))))
+      (flet ((watch (&rest entries)     ; (descriptor events) each, the descriptor's place as its data
+               (setf (djos-system::file-descriptor/interest epoll)
+                     (mapcar (lambda (entry) (list (first entry) (second entry) (first entry) 0)) entries)))
+             (look () (mapcar #'first (djos-system::epoll-ready process epoll))))
+        (watch (list in 1) (list out 4))
+        (format t "~&EPOLL-PIPE ~S" (look))
+        (djos-system::pipe-put pipe byte 0)
+        (format t " ~S~%" (look))
+        (setf (djos-system::tty/lflag terminal) 0) ; raw, no echo
+        (watch (list keys 1))
+        (format t "~&EPOLL-KEYS ~S" (look))
+        (djos-system::tty-input terminal 97)
+        (format t " ~S~%" (look))
+        (watch (list in (+ edge 1)))
+        (format t "~&EDGE-PIPE ~S ~S" (look) (look))
+        (djos-system::pipe-take pipe 1)
+        (djos-system::pipe-put pipe byte 0)
+        (format t " ~S~%" (look))
+        (watch (list counter (+ edge 1)))
+        (djos-system::eventfd-write process event one)
+        (format t "~&EDGE-EVENT ~S ~S" (look) (look))
+        (setf (djos-system::file-descriptor/count event) 0) ; as a read takes it
+        (djos-system::eventfd-write process event one)
+        (format t " ~S~%" (look))))
+    ;; DbgPrint's precision, and a * for it or the width
+    (let ((frame (djos-system::%dma-allocate 4096)))
+      (flet ((message (&rest arguments) ; the format and its arguments: integers, strings, (:wide string)
+               (let ((free (+ frame 1024)) (k -1))
+                 (dolist (argument arguments)
+                   (incf k)
+                   (djos-system::%word-set
+                    (if (< k 4) (+ frame 8 (* 8 k)) (+ frame 672 (* 8 (- k 4))))
+                    (if (integerp argument)
+                        argument
+                        (let ((unit (if (consp argument) 2 1))
+                              (string (if (consp argument) (second argument) argument))
+                              (address free))
+                          (dotimes (i (* unit (1+ (length string)))) (djos-system::%mem-set8 (+ address i) 0))
+                          (dotimes (i (length string))
+                            (djos-system::%mem-set8 (+ address (* unit i)) (char-code (char string i))))
+                          (incf free (* 2 (+ 2 (length string))))
+                          address))))
+                 (format t "~&PRINT ~A~%" (djos-system::nt-format frame 0)))))
+        (message "1 %.3s|%d" "abcdef" 7)
+        (message "2 %.*s|%d" 2 "abcdef" 7)
+        (message "3 %-6.2s|%.*s|" "abcdef" -1 "abc")
+        (message "4 %*d|%05d|%5d|" -5 42 -42 7)
+        (message "5 %08.3d|%.4x|%.0d|" -5 #xBE 0)
+        (message "6 %.2S|%.9ws|" '(:wide "xyz") '(:wide "uvw"))))
+    ;; a program that is killed while it waits for another's window thread
+    (let* ((program (djos-system::make-process 0 "/asker" nil nil nil))
+           (other (djos-system::make-process 0 "/other" nil nil nil))
+           (gui (djos-system::make-w-gui (make-hash-table) nil other))
+           (w (djos-system::make-win32 "/" "/" '() '()))
+           (answer (list :waiting)))
+      (setf (djos-system::win32/gui w) (djos-system::make-w-gui (make-hash-table) nil program))
+      (let ((asker (djos-system::make-thread
+                    (lambda ()
+                      (let ((djos-system::*w* w) (djos-system::*w-process* program))
+                        (declare (special djos-system::*w* djos-system::*w-process*))
+                        (setf (car answer) (djos-system::w-ask gui (lambda () 5))))))))
+        (wait-until (lambda () (djos-system::w-gui/requests gui)))
+        (setf (djos-system::process/signal program) 9)
+        (wait-until (lambda () (not (eq (car answer) :waiting))))
+        (format t "~&KILLED-ASKER ~S~%" (car answer))
+        (setf (djos-system::process/signal other) 9)
+        (djos-system::join-thread asker)))
+    ;; IStream::Seek backwards, the offset signed or not
+    (let ((stream (djos-system::make-w-stream (djos-system::make-w-stream-store nil 20 0 nil)))
+          (stream-of #'djos-system::w-stream-of))
+      (setf (symbol-function 'djos-system::w-stream-of) (lambda (this) (declare (ignore this)) stream)
+            (djos-system::w-stream/position stream) 10)
+      (unwind-protect
+           (flet ((seek (move)
+                    (let ((djos-system::*w-frame* nil) (djos-system::*w-args* (list 0 move 1 0)))
+                      (declare (special djos-system::*w-frame* djos-system::*w-args*))
+                      (list (djos-system::w-stream-seek) (djos-system::w-stream/position stream)))))
+             (format t "~&SEEK ~S ~S ~S~%" (seek -4) (seek (- (ash 1 64) 4)) (seek 3)))
+        (setf (symbol-function 'djos-system::w-stream-of) stream-of)))
+    ;; a CFFI library's process has no devices: stat says so, as open does
+    (let* ((space (djos-system::address-space-create))
+           (process (djos-system::make-process space "/library" nil nil nil)))
+      (djos-system::%user-map space #x400000)
+      (djos-system::user-write space #x400000 (map '(vector (unsigned-byte 8)) #'char-code (format nil "/dev/null~C" (code-char 0))))
+      (flet ((found? () (and (djos-system::process-stat-at process djos-system::+at-fdcwd+ #x400000) t)))
+        (let ((program (found?)))
+          (setf (djos-system::process/library-rpc process) (djos-system::make-linux-rpc))
+          (format t "~&STAT-NULL ~S ~S~%" program (found?)))))
+    ;; the store's disk fails: the machine still unmounts and powers off
+    (progn
+      (setf (symbol-function 'djos-system::sync-store!) (lambda (&key evict) (declare (ignore evict)) (error "the disk is gone"))
+            (symbol-function 'djos-system::unmount) (lambda (&optional point) (declare (ignore point)) (format t "~&UNMOUNTING~%")))
+      (djos-system::hv-util-power-off :shutdown)))
+  "Guest forms for ANSWERS: calls of system functions whose answers were wrong, the last one ending the guest.")
+
+(test answers
+  "What foreign programs and the host are told: epoll reports pipes and terminals as poll does, and edge-triggered
+entries hear of data that replaced as much; DbgPrint's precision and * work; a killed program's wait for another's
+window thread ends; IStream::Seek goes backwards; stat in a CFFI library's process finds no device open would refuse;
+a store that cannot be written does not keep a Hyper-V shutdown from unmounting and powering off."
+  (multiple-value-bind (output code) (boot-split *answer-forms*)
+    (dolist (line '("EPOLL-PIPE (4) (1 4)" "EPOLL-KEYS NIL (1)" "EDGE-PIPE (1) NIL (1)" "EDGE-EVENT (1) NIL (1)"
+                    "PRINT 1 abc|7" "PRINT 2 ab|7" "PRINT 3 ab    |abc|" "PRINT 4 42   |-0042|    7|"
+                    "PRINT 5     -005|00be||" "PRINT 6 xy|uvw|"
+                    "KILLED-ASKER 0" "SEEK (0 6) (0 2) (0 5)" "STAT-NULL T NIL"
+                    "DJOS: store: the disk is gone" "UNMOUNTING"))
+      (has output line))
+    (is (eql code 0) "the guest did not power off:~%~A" (text-tail output))))
+
 (defparameter *driver-failure-forms*
   '((in-package "DJOS-CL-USER")
     (defun df-general-protection () (djos-system::%mem-ref8 #x800000000000))   ; not canonical: #GP

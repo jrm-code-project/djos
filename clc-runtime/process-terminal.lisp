@@ -25,6 +25,7 @@ VSTOP ^S, VSUSP ^Z, VREPRINT ^R, VDISCARD ^O, VWERASE ^W, VLNEXT ^V."
   (pgrp 0) (sid 0)                      ; the foreground process group and the session
   (line '())                            ; the canonical line being edited, its bytes last first
   (queue '())                           ; what readers take: octet vectors and :EOF, first first
+  (puts 0)                              ; how many times something was put there, for edge-triggered epoll
   (waiters '())                         ; the tasks blocked on it
   (leader nil)                          ; the process holding the console: input runs while it lives
   (lock (make-mutex :name "terminal") :read-only t))
@@ -72,7 +73,9 @@ under ISIG, editing and lines under ICANON, else the byte as it is; echoed under
         (call-with-mutex
          (tty/lock terminal)
          (lambda ()
-           (flet ((deliver (item) (setf (tty/queue terminal) (append (tty/queue terminal) (list item))))
+           (flet ((deliver (item)
+                    (setf (tty/queue terminal) (append (tty/queue terminal) (list item)))
+                    (incf (tty/puts terminal)))
                   (line () (coerce (reverse (tty/line terminal)) '(simple-array (unsigned-byte 8) (*)))))
              (cond ((and (logtest lflag +isig+) (or (is +vintr+) (is +vquit+) (is +vsusp+)))
                     (setq signal (cond ((is +vintr+) +sigint+) ((is +vquit+) +sigquit+) (t +sigtstp+)))
@@ -264,7 +267,8 @@ line being edited goes to readers when canonical mode ends."
                                   (append (tty/queue terminal)
                                           (list (coerce (reverse (tty/line terminal))
                                                         '(simple-array (unsigned-byte 8) (*)))))
-                                  (tty/line terminal) '())))))
+                                  (tty/line terminal) '())
+                            (incf (tty/puts terminal))))))
   (tty-wake terminal)
   0)
 

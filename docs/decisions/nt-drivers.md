@@ -118,7 +118,7 @@ only machine-code exports.
   CLC test `nt-bridge-golden-bytes` checks them against their LAP source in clc-programs.lisp
   (`nt-bridge-lap`), as WINDRV.md 12.2 asks.
 - **T0's first exports.**
-  - `DbgPrint` and `DbgPrintEx`: a printf of their own with flags, width, `*`, sizes `h l ll I64
+  - `DbgPrint` and `DbgPrintEx`: a printf of their own with flags, width, precision, `*` for either, sizes `h l ll I64
     I32 w z` and conversions `d i u x X o p c s S Z %`. The messages go to `nt-debug-messages`,
     and to `*nt-debug-output*` when set.
   - `ExAllocatePoolWithTag`, `ExAllocatePool`, `ExAllocatePool2` (zeroed unless

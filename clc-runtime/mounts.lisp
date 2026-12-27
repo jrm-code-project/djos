@@ -47,8 +47,12 @@ or NO NAME, and numeric suffixes for collisions."
   (find-if (lambda (v) (and (eq (fat-volume/device v) device) (= (fat-volume/first v) first))) *volumes*))
 
 (defun volume-mounted? (device first)
-  "Whether the volume from sector FIRST of DEVICE is mounted, whatever its file system."
-  (or (fat-mounted? device first) (lfs-mounted? device first) (ntfs-mounted? device first)))
+  "The mount point of the volume from sector FIRST of DEVICE, whatever its file system, and whether it is mounted
+read-only; NIL when it is not mounted."
+  (let ((fat (fat-mounted? device first)) (lfs (lfs-mounted? device first)) (ntfs (ntfs-mounted? device first)))
+    (cond (fat (values (fat-volume/mount-point fat) (fat-volume/read-only fat)))
+          (lfs (values (lfs-mount/point lfs) (lfs-volume/read-only (lfs-mount/fs lfs))))
+          (ntfs (values (ntfs-mount/point ntfs) (ntfs-mount/read-only ntfs))))))
 
 (defun mount-directory (at label)
   "The mount point of a volume LABEL: AT, a pathname designator, as a directory's namestring, or without it a free one."
@@ -154,7 +158,7 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
        (when (and p (not (volume-mounted? d (partition/first p))))
          (list (mount d :partition p
                         :at (and (equal (partition/name p) "DJOS-DATA")
-                                 (not (find "/data/" *volumes* :key #'fat-volume/mount-point :test #'string-equal))
+                                 (not (assoc "/data/" *mounts* :test #'string-equal))
                                  "/data/"))))))
    (block-devices)))
 
@@ -185,7 +189,7 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
       (format t "~&~A: ~D sectors (~D MiB)~:[~;, read-only~]~%" (block-device/name d) (block-device/sectors d)
               (floor (block-device/sectors d) 2048) (block-device/read-only d))
       (dolist (p (discover-partitions d))
-        (let ((v (fat-mounted? d (partition/first p))))
+        (multiple-value-bind (point read-only) (volume-mounted? d (partition/first p))
           (format t "~&  ~D: sectors ~D-~D~@[ ~S~]~@[, mounted at ~A~]~:[~;, read-only~]~%" (partition/index p)
                   (partition/first p) (+ (partition/first p) (partition/sectors p) -1) (partition/name p)
-                  (and v (fat-volume/mount-point v)) (and v (fat-volume/read-only v))))))))
+                  point read-only))))))

@@ -284,8 +284,8 @@ one of its calls, where ring 3 may be called; whether there was anything (D164).
 (defun w-ask (gui function &key (wait? t))
   "Have the thread whose GUI state is GUI, of any program, call FUNCTION on its Lisp thread, where its message loop or any other
 wait of its serves it (W-SERVE-REQUESTS), as Windows delivers a message sent to another thread's window (D164);
-With WAIT?, its result (0 when that thread ends first), the running thread serving what others ask of it
-meanwhile, so that two threads asking each other at once both go on, and for the running thread's own GUI the
+With WAIT?, its result (0 when that thread or the running program ends first), the running thread serving what
+others ask of it meanwhile, so that two threads asking each other at once both go on, and for the running thread's own GUI the
 call made now; without, NIL at once, the call queued even for the running thread (as SendNotifyMessage's)."
   (let ((mine (and *w* (if *w-thread* (w-thread/gui *w-thread*) (win32/gui *w*)))))
     (if (and wait? (eq gui mine))
@@ -296,7 +296,7 @@ call made now; without, NIL at once, the call queued even for the running thread
           (when wait?
             (let next ()
               (cond ((w-request/done request) (w-request/result request))
-                    ((w-gui-ended? gui) 0)
+                    ((or (w-gui-ended? gui) (and *w* (w-program-ended?))) 0)
                     ((and mine (w-serve-requests mine)) (next))
                     (t (w-unlocked (lambda () (sleep 1/100))) (next)))))))))
 

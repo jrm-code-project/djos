@@ -863,8 +863,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (fresh-line)
     ;; USB devices of other machines go back to them
     (boot-step "USB" 'usbip-detach)
-    (cond ((fboundp 'store-shutdown!) (funcall 'store-shutdown!))
-          ((fboundp 'sync-store!) (funcall 'sync-store!)))
+    (when (fboundp 'store-shutdown!) (boot-step "store" 'store-shutdown!))
     (boot-step "unmounting" 'unmount)
     (write-line "DJOS: listener done")
     ;; WHPX can report the same CPUID signature as Hyper-V. Identify QEMU by its ACPI OEM fields.
