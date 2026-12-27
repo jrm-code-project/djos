@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The listener's colors (D224, 2026-12-27): a yellow prompt, green input, magenta output.
+  - CLC-QEMU `debugger-colors` compares the sequences on COM1 and the colors of pixels on screendumps, and sees none once
+    `*debugger-colors*` and `*listener-colors*` are NIL.
+  - The 29 tests that type at a listener pass under WHPX (853 checks), as do CLC-SMOKE and the host suites.
+  - `build.lisp` rebuilt the disks; they were not booted.  Not run: the rest of CLC-QEMU and CLC-SELFHOST, CLC-ANSI and the
+    elevated Hyper-V scripts, two of which now look for `CL-USER> ` without the newline.
 - Seven faults that review turned up are fixed (2026-12-27), each first shown on the unfixed runtime.  New CLC-QEMU test
   `answers`; `lfs-volume` checks the mounts.
   - `epoll` called pipes always ready and terminal input never; it now reports what `poll` does.  An edge-triggered entry
