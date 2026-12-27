@@ -151,14 +151,24 @@ try {
         Check ($e -ge 0 -and $r -match "42") 'text typed on the VMBus keyboard evaluates' $r
         # the keyboard interrupts on the console's vector (SINT2, D54): its counter rises while a line
         # is typed on it, with nothing arriving on COM1
+        # each character once the last one's echo has come, as test-hyperv-network.ps1's Send-Line types
         function Send-Com([string]$line) {
-            foreach ($b in $latin1.GetBytes($line + "`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
+            foreach ($c in $line.ToCharArray()) {
+                $at = $text.Length
+                for ($i = 0; $i -lt 5; $i++) {
+                    $pipe.Write($latin1.GetBytes([string]$c), 0, 1); $pipe.Flush()
+                    if ((Read-Until ([string]$c) $at 1) -ge 0) { break }
+                }
+            }
+            $pipe.Write([byte[]]@(13), 0, 1); $pipe.Flush()
         }
         $start = $text.Length
         Send-Com '(defun kc () (djos-system::interrupt-count djos-system::*console-vector*))'
         $p1 = Read-Until "CL-USER> " $start 60
+        if ($p1 -lt 0) { throw "No prompt: $($text.ToString().Substring($start))" }
         Send-Com '(defparameter *c0* (kc))'
         $p2 = Read-Until "CL-USER> " $p1 60
+        if ($p2 -lt 0) { throw "No prompt: $($text.ToString().Substring($p1))" }
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeText -Arguments @{ asciiText = '(list (- (kc) *c0*) djos-system::*keyboard-routed*)' }
         $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeKey -Arguments @{ keyCode = 13 }
         $p3 = Read-Until "CL-USER> " $p2 60
@@ -168,7 +178,7 @@ try {
             $from = $text.Length
             Send-Com $form
             if ((Read-Until "CL-USER> " $from 10) -lt 0) { throw "No prompt: $($text.ToString().Substring($from))" }
-            $text.ToString().Substring($from)
+            $text.ToString().Substring($from) -replace "`e\[[0-9;]*m"   # without the listener's colors (D224)
         }
         $mouse = Get-CimAssociatedInstance -InputObject $vmc -ResultClassName Msvm_SyntheticMouse
         $r = Listener-Result '(and (mouse-start :width 1024 :height 768) (not (null djos-system::*vmouse-channel*)))'
@@ -190,7 +200,7 @@ try {
             Check ($r -match '\(256 96 0 1\)') 'restart scales to new bounds without replaying clicks' $r
         }
         $start = $text.Length
-        foreach ($b in $latin1.GetBytes("(quit)`r")) { $pipe.Write([byte[]]@($b), 0, 1); $pipe.Flush(); Start-Sleep -Milliseconds 2 }
+        Send-Com '(quit)'
         $null = Read-Until 'compiled code returned' $start 60
         Check ($text.ToString().Substring($start) -match 'unmounted /data/') '(quit) unmounts /data/' $text.ToString().Substring($start)
     }

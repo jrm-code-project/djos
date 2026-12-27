@@ -90,12 +90,13 @@ function Send-Line([string]$line) {
     }
     $script:pipe.Write([byte[]]@(13), 0, 1); $script:pipe.Flush()
 }
-# types LINE and waits for the next prompt: the text from LINE's echo to that prompt, or $null
+# types LINE and waits for the next prompt: the text from LINE's echo to that prompt without the listener's
+# colors (D224), or $null
 function Eval([string]$line, [int]$seconds = 120) {
     $start = $script:text.Length
     Send-Line $line
     $end = Read-Until "CL-USER> " $start $seconds
-    if ($end -lt 0) { $null } else { $script:text.ToString().Substring($start, $end - $start) }
+    if ($end -lt 0) { $null } else { $script:text.ToString().Substring($start, $end - $start) -replace "`e\[[0-9;]*m" }
 }
 function Quit-Listener {
     $start = $script:text.Length

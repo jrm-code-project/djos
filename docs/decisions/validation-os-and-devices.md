@@ -12,7 +12,11 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     to spare. Unifont's glyphs are now stored unpadded (2.0 MB); all 57,021 were compared and draw the same.
   - The runlight fills a cell exactly, so its S could read as text on a screendump; `screen-cells` leaves that cell out.
   - 200 lines of 90 characters took 2.7 s to print, against 2.4 s before; the time to the first prompt did not change.
-  - Not run: CLC-SELFHOST, CLC-ANSI and the elevated Hyper-V scripts.
+  - CLC-SELFHOST's three fixed points hold (189 checks), and CLC-ANSI passes: 19,776 tests, 0 failed.
+  - The elevated Hyper-V scripts pass: genesis 22 checks, network 29, PCID 11 (this host offers no PCID, so that path is
+    skipped). Two first failed on the listener's colors (D224), which stood where they expected the start of a line.
+  - `test-hyperv-genesis.ps1` typed on COM1 without waiting for echoes and lost the second character in 3 of 5 runs; it now
+    types as `test-hyperv-network.ps1` does (3 of 3).
 - Brighter listener colors (D224, 2026-12-27): green input is now bright (92) and output bright cyan (96).  `debugger-colors`
   then showed that the grid took a bright color for bold and brightened a program's own red; it keeps the two apart now.
 - The listener's colors (D224, 2026-12-27): a yellow prompt, green input, magenta output.
