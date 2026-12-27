@@ -52,7 +52,7 @@ when it was still running and had to be stopped."
   "Check that each of LINES is in the smoke boot's output, the end of which a failure shows."
   (let ((output (smoke-boot)))
     (dolist (line lines)
-      (is (search line output) "missing ~S in:~%~A" line (subseq output (max 0 (- (length output) 3000)))))))
+      (has output line))))
 
 (test smoke-kernel
   "The kernel boots, genesis and the warm modules load, three collections keep 20,000 lists whole and age them, and the

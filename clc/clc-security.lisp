@@ -317,10 +317,7 @@ revocation through the target's compiled security functions.")
 back byte for byte, the deny-first access check, MAXIMUM-ALLOWED, attenuation refused beyond the
 parent's rights, and revocation reaching a derived capability."
   (let ((output (boot-split *security-forms* :timeout 300)))
-    (flet ((has (s)
-             "Check the guest's security results for S, showing recent output on failure."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (has "BINARY (T T T)")
-      (has (format nil "CHECK ((~D T) (0 NIL) (~D T) (~D T))" #x120089 #x1F01FD #x120116))
-      (has "CAPS :DISK :REFUSED :REVOKED")
-      (has "DJOS: compiled code returned"))))
+    (has output "BINARY (T T T)")
+    (has output (format nil "CHECK ((~D T) (0 NIL) (~D T) (~D T))" #x120089 #x1F01FD #x120116))
+    (has output "CAPS :DISK :REFUSED :REVOKED")
+    (has output "DJOS: compiled code returned")))

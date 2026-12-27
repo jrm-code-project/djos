@@ -207,10 +207,7 @@ host computes, and `echo` writes a file that Lisp then reads."
                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring lfs))
                                               "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
            (let ((results (busybox-results output)))
-             (flet ((has (s)
-                      "Require marker S in the volume test log, showing the tail if absent."
-                      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
-                    (ran (arguments status text &key fields)
+             (flet ((ran (arguments status text &key fields)
                       "Check status and output for ARGUMENTS, ignoring field padding when FIELDS is true."
                       (let ((r (assoc arguments results :test #'equal)))
                         (is (and r (eql (second r) status)
@@ -233,11 +230,11 @@ host computes, and `echo` writes a file that Lisp then reads."
                  (ran '("sha256sum" "/djos/big.bin" "poem.txt") 0
                       (format nil "~A  /djos/big.bin~%~A  poem.txt~%" (sha256-hex big) (sha256-hex p)))
                  (ran '("sh" "-c" "echo written by busybox > /lfsdata/out.txt") 0 "")
-                 (has "OUT \"written by busybox\"")
+                 (has output "OUT \"written by busybox\"")
                  (ran '("cat" "/lfsdata/missing.txt") 1
                       (format nil "cat: can't open '/lfsdata/missing.txt': No such file or directory~%"))
                  (is (not (search ";; system call" output)) "a system call failed")
-                 (has "DJOS: compiled code returned")))))
+                 (has output "DJOS: compiled code returned")))))
       (ignore-errors (delete-file fat))
       (ignore-errors (delete-file lfs)))))
 
@@ -273,10 +270,10 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
     ;; what the program printed, from its start (a Go crash prints its goroutines' stacks)
     (flet ((tail ()
              "Return the log from GO-START, or its last 4000 characters if startup failed."
-             (subseq output (or (search "GO-START" output) (max 0 (- (length output) 4000))))))
+             (text-from output "GO-START")))
       (unless (search "GO-DONE" output) (format t "~&~A~%" (tail)))
       (dolist (line '("GO-CPUS 4" "GO-SIEVE 500 3571" "GO-CHURN 640000" "GO-MUTEX 160000"
                       "GO-TIMERS true true true" "GO-PREEMPT true" "GO-GC true" "GO-DONE"
                       "GO-STATUS (0 NIL)" "GO-LISP-COLLECTIONS T"))
-        (is (search line output) "missing ~S" line))
+        (has output line))
       (is (not (search "DJOS lacks system call" output)) "~A" (tail)))))

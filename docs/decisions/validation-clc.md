@@ -4,6 +4,16 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- The tests share one output check (2026-12-26): `has`, `lacks`, `text-tail` and `text-from` (clc-test.lisp) replace about 50
+  local copies.  Comments no longer cite deleted files or the old compiler, and `.github/copilot-instructions.md`, which still
+  described it, points to CLAUDE.md.
+  - Mended on the way: `*wait-until-form*` was used above its definition, a compiler WARNING that fails `run-tests.lisp`; and
+    gc-gen-sim.lisp redefined DJOS-CONSTANTS' `card-index`, so `memory-map` failed once the simulator was loaded (now
+    `arena-card-index`).
+  - The host suites and the smoke test pass, and of the 135 QEMU tests that changed or call changed helpers all but
+    `console-under-windows`.  That one fails now and then on the commit before too: a line missing from a screendump under
+    load, cause not yet found.  Not run: the other QEMU tests, CLC-WINDOWS (whose `ntfs-windows-accepts-target-writes`
+    changed) and Hyper-V.
 - `w-listview-message` is six functions (2026-12-26), each answering the messages about one subject and NIL to any other: items,
   columns, look, places, groups, tiles and work areas; LVM_FINDITEM and LVM_SETEXTENDEDLISTVIEWSTYLE have functions of their own.
   Only `win32-listview` compiles to other bytes, and the Win32 window tests pass.

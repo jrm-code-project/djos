@@ -59,11 +59,11 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                                                (append drive (when network *qemu-network-arguments*)))))
                     (when v1
                       (is (search "DJOS: mounting SLS: This SLS disk has D144's layout" log)
-                          "~A" (subseq log (max 0 (- (length log) 1600)))))
+                          "~A" (text-tail log 1600)))
                     (let ((startup (search (if network "DJOS: network: address 10.0.2.15 (DHCP)"
                                                "DJOS: network: no network device") log))
                           (ready (search (if restored "DJOS: checkpoint restored" "DJOS listener:") log)))
-                      (is (and startup ready (< startup ready)) "~A" (subseq log (max 0 (- (length log) 1600)))))
+                      (is (and startup ready (< startup ready)) "~A" (text-tail log 1600)))
                     (is (>= (output-number (format nil "~%DMA-FREE") log) (* 500 1024 1024)))
                     ;; a large checkpoint above 4 GiB takes nothing from the heap (D206)
                     (let ((arena (output-number (format nil "~%ARENA") log)))
@@ -95,10 +95,10 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                     (is (< 0 (or (first-prompt-seconds log) 0) 600) "once a boot, also after a restore")
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
                     (is (not (search (if restored "VOLUME-MODULES " "RESTORE-STACK ") log)))
-                    (is (not (search "Unhandled " log)) "~A" (subseq log (max 0 (- (length log) 1000))))
+                    (is (not (search "Unhandled " log)) "~A" (text-tail log 1000))
                     (let ((marker (search "DJOS: checkpoint restored" log)))
                       (is (if restored (and marker (< marker (or (search expected log) 0))) (null marker))))
-                    (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1600)))))))
+                    (is (search expected log) "~A" (text-tail log 1600)))))
            ;; Model the pre-fix ~V,V,'0R output in the saved runtime only.
            (session 45961 '("(defun djos-system::format-radix (s d) (declare (ignore d)) (write-string (make-string 8211 :initial-element #\\0) s) (write-char #\\4 s))"
                             "(defun hold (d) (declare (double-float d)) (let ((x 73) (*print-base* 16) (s (* d 0.5d0)) (r (* d 0.1d0))) (let ((state (if (checkpoint!) :resumed :saved))) (setq s (+ s s) r (- r)) (format t \"~A ~D ~D ~D\" state (+ x *print-base*) s r))))"
@@ -159,7 +159,7 @@ fails at once and closes, and a new one opens."
                                  "(sleep 1)"
                                  "(format t \"~&HELD ~A~%~A~%\" (eq (mutex/owner (network-interface/lock *interface*)) *holder*) (if (checkpoint!) :resumed :saved))"
                                  "(cl-user::quit)"))))
-             (is (search (format nil "HELD T~%SAVED") log) "~A" (subseq log (max 0 (- (length log) 1600)))))
+             (is (search (format nil "HELD T~%SAVED") log) "~A" (text-tail log 1600)))
            (let ((log (session 45979
                                `("(defvar *others* (let next ((n 12) (threads '())) (if (= n 0) threads (next (1- n) (cons (make-thread (lambda () (sleep 1000))) threads)))))"
                                  "(format t \"~&SAME ID ~A~%\" (and (find (thread/id *holder*) *others* :key #'thread/id) t))"
@@ -170,7 +170,7 @@ fails at once and closes, and a new one opens."
                                  ,(format nil "(format t \"~~&NEW ~~A~~%\" (tcp-connection-state (tcp-connect \"10.0.2.2\" ~D)))" peer-port)
                                  "(cl-user::quit)"))))
              (dolist (line '("RESUMED" "SAME ID T" "HOLDER NIL" "MUTEX T" "is lost." "CLOSE T" "NEW ESTABLISHED"))
-               (is (search (format nil "~A~%" line) log) "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
+               (is (search (format nil "~A~%" line) log) "missing ~S in:~%~A" line (text-tail log 1800)))))
       (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-CLOSE" peer)
       (delete-file-patiently file))))
 
@@ -196,7 +196,7 @@ leaves the previous one in place (D207)."
                 (check (log &rest lines)
                   (dolist (line lines)
                     (is (search (format nil "~A~%" line) log)
-                        "missing ~S in:~%~A" line (subseq log (max 0 (- (length log) 1800)))))))
+                        "missing ~S in:~%~A" line (text-tail log 1800)))))
            (check (session 45981
                            `("(in-package \"DJOS-SYSTEM\")"
                              ,(format nil "(defvar *unit* (%word ~D))" (+ state djos-constants:+gc-unit+))

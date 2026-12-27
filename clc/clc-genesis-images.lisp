@@ -28,13 +28,7 @@ not an image is reported and the initrd boots as usual."
          ;; each boot on ports of its own: Windows may still hold the last one's for a while
          (flet ((session (disk port lines)
                   "Run LINES on DISK with the shared image-bearing data drive attached."
-                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 900 :qemu-arguments drive))
-                (has (output s)
-                  "Require marker S in this boot's transcript, reporting the tail on failure."
-                  (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-                (lacks (output s)
-                  "Reject marker S when this boot should not take the indicated path."
-                  (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 900 :qemu-arguments drive)))
            (is (not (equalp (read-octets-file disk-a) (read-octets-file disk-b))) "the two disks' kernels are the same")
            ;; 1. disk A: the session that saves itself
            (let ((output (session disk-a 45940 '("(defvar *saved-at* (list :saved (+ 40 2)))"
@@ -133,13 +127,7 @@ That boot saves an executable image over its own file, and the next boot starts 
       (write-sequence (make-array 4096 :element-type '(unsigned-byte 8) :initial-element #xA5) out)
       (file-position out (1- (* 512 sectors)))
       (write-byte 0 out))
-    (flet ((has (output s)
-             "Require S in the image-disk transcript and show recent output on failure."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-           (lacks (output s)
-             "Reject S in the transcript to check that the wrong boot path was not taken."
-             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-           (boot (port lines)
+    (flet ((boot (port lines)
              "Boot the guest-written disk alone and run LINES through the listener."
              (listener-session blank lines :port (djos-kernel::qemu-port port) :timeout 900)))
       (unwind-protect
@@ -283,64 +271,58 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                                  (cons (format nil "m8-~A.lisp" name)
                                        (read-octets-file (asdf:system-relative-pathname "djos-clc" (format nil "clc-tests/~A.lisp" name)))))
                                *corpora*)))
-    (flet ((has (output s)
-             "Require marker S in the saved-image session transcript."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
-           (lacks (output s)
-             "Fail if S appears in the transcript, including the last output for diagnosis."
-             (is (not (search s output)) "unexpected ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (unwind-protect
-           (progn
-             ;; 1. save
-             (let ((output (listener-session listener-disk '("(defvar *m8-saved* (list :saved-at (* 2 1024)))"
-                                                             "(save-lisp-and-die \"/data/djos.efi\" :executable t)")
-                                             :port (djos-kernel::qemu-port 45964) :timeout 900 :memory 2048
-                                             :qemu-arguments drive)))
-               (has output "DJOS: genesis: initrd of")
-               (has output "DJOS: saved image /data/djos.efi, "))
-             ;; 2. a disk holding only that file
-             (let ((executable (djos-disk-image:read-disk-file (read-octets-file data) "djos.efi")))
-               (is-true (and executable (executable-image-core executable)) "djos.efi is an executable image")
-               (djos-disk-image:write-disk-image image-disk (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
-                                                 :size-mib (max 64 (+ 16 (ceiling (* 11/10 (length executable)) (* 1024 1024))))))
-             ;; 3. restored on 2 GiB, as saved, and 4. on 1.5 GiB, where it runs the corpora
-             (let* ((same (listener-session image-disk '("*m8-saved*" "(quit)")
-                                            :port (djos-kernel::qemu-port 45966) :timeout 900 :memory 2048))
-                    (forms (apply #'append (mapcar #'read-test-forms *corpora*)))
-                    (hosts (corpora-host-results *corpora*))
-                    (output (listener-session image-disk
-                                              (list "*m8-saved*"
-                                                    "(load \"/data/m8-driver.lisp\")"
-                                                    (let ((*print-length* nil) (*print-level* nil) (*print-pretty* nil))
-                                                      (format nil "(m8-run-corpora '~S '~S)" *corpora* *defining-operators*))
-                                                    "(quit)")
-                                              :port (djos-kernel::qemu-port 45968) :timeout 2400 :memory 1536
-                                              :qemu-arguments drive))
-                    (decoded (utf-8-output output))
-                    (same-moves (restore-moves same))
-                    (moves (restore-moves output)))
-               (format t "~&M8-EXIT heap and code moves (conses vectors code): ~S on 2 GiB, ~S on 1.5 GiB~%" same-moves moves)
-               (dolist (o (list same output))
-                 (has o in-itself)
-                 (lacks o "DJOS: genesis: initrd of")
-                 (has o "(:SAVED-AT 2048)")
-                 (has o "DJOS: listener done"))
-               (is (and same-moves moves (every #'integerp same-moves) (every #'integerp moves))
-                   "no moves reported:~%~A~%~A" same-moves moves)
-               (is (and moves (or (/= 0 (first moves)) (/= 0 (second moves)))) "the heap did not move on 1.5 GiB: ~S" moves)
-               (is (not (equal (subseq same-moves 0 2) (subseq moves 0 2)))
-                   "the heap landed where it did on 2 GiB: ~S ~S" same-moves moves)
-               (has output (format nil "DJOS: corpora done, ~D forms" (length forms)))
-               (is (= (length forms) (length hosts)) "the fresh SBCL gave ~D results for ~D forms" (length hosts) (length forms))
-               (let ((results (target-results decoded)) (differences 0))
-                 (let next ((fs forms) (hs hosts) (i 1))
-                   (when fs
-                     (let ((host (first hs)) (target (gethash i results)))
-                       (unless (equal host target)
-                         (incf differences)
-                         (let ((*package* (find-package "DJOS-CL-USER")))
-                           (fail "form ~D: ~S~%  host:   ~A~%  target: ~A" i (first fs) host target))))
-                     (next (rest fs) (rest hs) (1+ i))))
-                 (is (zerop differences) "~D of ~D forms differ" differences (length forms))
-                 (pass "~D corpus forms in the restored image" (length forms)))))
-        (ignore-errors (delete-file data))))))
+    (unwind-protect
+         (progn
+           ;; 1. save
+           (let ((output (listener-session listener-disk '("(defvar *m8-saved* (list :saved-at (* 2 1024)))"
+                                                           "(save-lisp-and-die \"/data/djos.efi\" :executable t)")
+                                           :port (djos-kernel::qemu-port 45964) :timeout 900 :memory 2048
+                                           :qemu-arguments drive)))
+             (has output "DJOS: genesis: initrd of")
+             (has output "DJOS: saved image /data/djos.efi, "))
+           ;; 2. a disk holding only that file
+           (let ((executable (djos-disk-image:read-disk-file (read-octets-file data) "djos.efi")))
+             (is-true (and executable (executable-image-core executable)) "djos.efi is an executable image")
+             (djos-disk-image:write-disk-image image-disk (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
+                                               :size-mib (max 64 (+ 16 (ceiling (* 11/10 (length executable)) (* 1024 1024))))))
+           ;; 3. restored on 2 GiB, as saved, and 4. on 1.5 GiB, where it runs the corpora
+           (let* ((same (listener-session image-disk '("*m8-saved*" "(quit)")
+                                          :port (djos-kernel::qemu-port 45966) :timeout 900 :memory 2048))
+                  (forms (apply #'append (mapcar #'read-test-forms *corpora*)))
+                  (hosts (corpora-host-results *corpora*))
+                  (output (listener-session image-disk
+                                            (list "*m8-saved*"
+                                                  "(load \"/data/m8-driver.lisp\")"
+                                                  (let ((*print-length* nil) (*print-level* nil) (*print-pretty* nil))
+                                                    (format nil "(m8-run-corpora '~S '~S)" *corpora* *defining-operators*))
+                                                  "(quit)")
+                                            :port (djos-kernel::qemu-port 45968) :timeout 2400 :memory 1536
+                                            :qemu-arguments drive))
+                  (decoded (utf-8-output output))
+                  (same-moves (restore-moves same))
+                  (moves (restore-moves output)))
+             (format t "~&M8-EXIT heap and code moves (conses vectors code): ~S on 2 GiB, ~S on 1.5 GiB~%" same-moves moves)
+             (dolist (o (list same output))
+               (has o in-itself)
+               (lacks o "DJOS: genesis: initrd of")
+               (has o "(:SAVED-AT 2048)")
+               (has o "DJOS: listener done"))
+             (is (and same-moves moves (every #'integerp same-moves) (every #'integerp moves))
+                 "no moves reported:~%~A~%~A" same-moves moves)
+             (is (and moves (or (/= 0 (first moves)) (/= 0 (second moves)))) "the heap did not move on 1.5 GiB: ~S" moves)
+             (is (not (equal (subseq same-moves 0 2) (subseq moves 0 2)))
+                 "the heap landed where it did on 2 GiB: ~S ~S" same-moves moves)
+             (has output (format nil "DJOS: corpora done, ~D forms" (length forms)))
+             (is (= (length forms) (length hosts)) "the fresh SBCL gave ~D results for ~D forms" (length hosts) (length forms))
+             (let ((results (target-results decoded)) (differences 0))
+               (let next ((fs forms) (hs hosts) (i 1))
+                 (when fs
+                   (let ((host (first hs)) (target (gethash i results)))
+                     (unless (equal host target)
+                       (incf differences)
+                       (let ((*package* (find-package "DJOS-CL-USER")))
+                         (fail "form ~D: ~S~%  host:   ~A~%  target: ~A" i (first fs) host target))))
+                   (next (rest fs) (rest hs) (1+ i))))
+               (is (zerop differences) "~D of ~D forms differ" differences (length forms))
+               (pass "~D corpus forms in the restored image" (length forms)))))
+      (ignore-errors (delete-file data)))))

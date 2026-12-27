@@ -41,7 +41,7 @@ dialogs, controls, frames."
                     "ASKING NIL \"More\"" "More: Really?" "ASK 1 1" "ASKED T"
                     "MORE Apple 77 Small first line|/second lines 2 progress 40 track 6 qty 7 spin 7" "MORE RESULT 7"
                     "DIALOG-EXIT 0" "DIALOG-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("DIALOG-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -67,7 +67,7 @@ list; the children are gone with their parent.  Then nothing is left: windows, h
                     "CONTROLS-STATE (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"abcDE\" 0) (11 :CHECKBOX \"&Loud\" 1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
                     "GO abcDE typed 6 loud 1 go 90x28" "DESTROYED 1" "CHILD GONE 0"
                     "CONTROLS-EXIT 0" "CONTROLS-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("CONTROLS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -94,7 +94,7 @@ it.  Then nothing is left: windows, hosts, controls, frames."
                     "CHILDREN-MOVED (10 120)" "CLICK 23 1 1"
                     "DESTROY 0 1" "DESTROY 21 1" "DESTROY 22 1" "DESTROY 23 1" "GONE 0 0"
                     "CHILDREN-EXIT 0" "CHILDREN-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (is (< (search "PAINTED 0" output) (search "PAINTED 21" output) (search "PAINTED 23" output)) "Paint order: ~A" output)
     (is (< (search "DESTROY 0 1" output) (search "DESTROY 21 1" output)) "Destroy order: ~A" output)
     (let ((loop-at (search "#S(PROCESS" output)))
@@ -125,7 +125,7 @@ colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
                     "OK 1" "ADOPTED 1 1 150 60" "FAMILY-ADOPTED (41) (:BLUE :RED :RED)" "OK 0"
                     "DIALOG INIT 51" "PAINTED 51" "FAMILY-DIALOG \"Family\" :CYAN :MAGENTA" "CLICK 51 60 30" "DIALOG 1"
                     "CANCEL" "GONE 0 0" "FAMILY-EXIT 0" "FAMILY-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("FAMILY-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -160,7 +160,7 @@ and a header click, full-row selected.  Then nothing is left."
                     "LV SEL 1 101" "LV SEL 2 102" "LV ACTIVATE 2" "LV COLUMN 1"
                     "COMMON-LIST (((\"alpha\" \"1\") NIL NIL) ((\"beta\" \"22\") T T) ((\"gamma\" \"333\") NIL NIL)) :NAVY"
                     "CANCEL" "GONE 0 0" "COMMON-EXIT 0" "COMMON-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (is (= 2 (count-matches "LV SEL 1 101" output)) "~A" output)
     (dolist (bad '("COMMON-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
@@ -187,7 +187,7 @@ The start-up lines up to SHOWN are those Windows 11 printed."
                     "BEGINDRAG 0 1" "EXPLORER-DRAG T T" "DROP Apple Tool shed" "EXPLORER-DROPPED T"
                     "TV BEGINDRAG Fruit bin" "EXPLORER-TIP \"Read the manual first\"" "TIP LINK" "EXPLORER-TIP-GONE T"
                     "SYSLINK 1 - two" "EXPLORER-EXIT" "EXPLORER-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("EXPLORER-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -228,7 +228,7 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
                     "LEAVE" "DODRAGDROP 40101 0 1 1"
                     "SHELL-NOTHING T" "DODRAGDROP 40100 0 1 1"
                     "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("SHELL-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -257,6 +257,6 @@ to SHOWN are those Windows 11 printed.  Text is Inconsolata, standing in for the
                     "VSEL 2" "VIEWS-OWNER :CYAN" "VSEL 999" "OD 999"
                     "TV END Dog" "VIEWS-TREE ((0 \"Animals\" T NIL NIL) (1 \"Dog\" NIL T T) (1 \"Called\" NIL NIL NIL) (0 \"Plants\" NIL NIL NIL))"
                     "VIEWS-TIP T \"View\" T" "VIEWS-EXIT" "VIEWS-END 0 0 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("VIEWS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

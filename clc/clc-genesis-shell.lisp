@@ -36,7 +36,7 @@ up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
 (defun check-shell-output (output &rest expected)
   "Checks that OUTPUT has each string of EXPECTED and no system call DJOS lacks."
   (dolist (s expected)
-    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000)))))
+    (has output s))
   (is (not (search "lacks system call" output)) "a system call DJOS lacks: ~A"
       (let ((p (search "lacks system call" output))) (and p (subseq output (max 0 (- p 100)) (+ p 60))))))
 

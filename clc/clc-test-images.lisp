@@ -108,9 +108,6 @@ again, and that image boots too."
                                            :dma-pool-bytes +test-dma-pool-bytes+
                                            :expect expect :qemu-arguments (disk-args))
                               (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0))))
-                  (has (output s)
-                    "Require S in the selected image boot's OUTPUT, showing the log tail on failure."
-                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))
                   (report (output tag)
                     "Check the restored data and runtime operations reported under TAG in OUTPUT."
                     (has output (format nil "~A-PRESSURE 73" tag))
@@ -206,7 +203,7 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                               :qemu-arguments
                               (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
                                     "-device" "virtio-blk-pci,drive=sls,disable-legacy=on" "-smp" "2"))))
-                    (is (search expected log) "~A" (subseq log (max 0 (- (length log) 1500)))))))
+                    (is (search expected log) "~A" (text-tail log 1500)))))
            (boot '((assert (handler-case (progn (djos-system::mount-sls 0 #x240000000 #x300000000) nil)
                              (error () t)))
                    (assert (handler-case (progn (djos-system::mount-sls 0 #x200000000 #x240000000) nil)
@@ -277,7 +274,7 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                                                "-device" "virtio-blk-pci,drive=store,disable-legacy=on"
                                                "-smp" "2"))))
                     (dolist (e (if (listp expected) expected (list expected)))
-                      (is (search e log) "Missing ~S: ~A" e (subseq log (max 0 (- (length log) 2000))))))))
+                      (is (search e log) "Missing ~S: ~A" e (text-tail log 2000))))))
            (check-boot
             '((assert (not (djos-system::mount-store)))
               (djos-system::initialize-store! 0)

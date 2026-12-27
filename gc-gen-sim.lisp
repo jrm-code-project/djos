@@ -175,17 +175,17 @@ either half before a collection."
 
 ;;; Cards and the first-object table
 
-(defun card-index (address)
+(defun arena-card-index (address)
   "The number of the arena's card that holds ADDRESS."
-  (ash (- address +arena-base+) (- +card-shift+)))
+  (- (card-index address) (card-index +arena-base+)))
 
 (defun card-state (heap address)
   "The state of the card of HEAP that holds ADDRESS."
-  (aref (gen-heap/cards heap) (card-index address)))
+  (aref (gen-heap/cards heap) (arena-card-index address)))
 
 (defun set-card-state! (heap address state)
   "Give the card of HEAP that holds ADDRESS the STATE."
-  (setf (aref (gen-heap/cards heap) (card-index address)) state))
+  (setf (aref (gen-heap/cards heap) (arena-card-index address)) state))
 
 (defun mark-card! (heap address)
   "Note a store at ADDRESS of HEAP: its card is dirty."
@@ -384,7 +384,7 @@ full."
                  (unless (= (card-state heap card-start) +card-clean+)
                    (let ((card-end (+ card-start +card-bytes+))
                          (object (aref (gen-heap/first-objects heap)
-                                       (card-index card-start))))
+                                       (arena-card-index card-start))))
                      (do () ((not (and (< object card-end) (< object end))))
                        (let ((size (header-bytes heap object)))
                          (unless (string-object? heap object)

@@ -27,7 +27,7 @@ an access violation, recycling the library, and closing it, which gives back eve
                     "DLL CALLBACK 81 201 13.0d0" "DLL CALLBACK-WORDS (\"one\" \"two\")" "DLL CALLBACK-THREAD 49"
                     "DLL CALLBACK-ERROR refused 5" "DLL CALLBACK-RECOVERED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
                     "DLL MISSING T" "DLL END 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+      (has output line))
     (is (not (search "DLL-ERROR" output)) "~A" output)))
 
 (defun forwarding-library ()
@@ -161,5 +161,5 @@ second time with 1411.  Closing the library gives back every frame."
                  :memory 1024 :timeout 300)))
     (dolist (line (append *win32-gui-library-lines*
                           '("GUI SCREEN (\"Gui library\")" "GUI ASK 6 T" "GUI GONE NIL" "GUI END 0")))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+      (has output line))
     (is (not (search "GUI-ERROR" output)) "~A" output)))

@@ -28,8 +28,7 @@ scheduling slices, never time."
     (is (search "DJOS: compiled code returned" output))))
 
 (test kernel-probes
-  "The kernel's own checks that the KERNEL suite made through the old compiler (D97 step 1), as CLC
-probes on one boot.  The collector: a collection counts once and %GC returns the count; a list ages
+  "Checks of the kernel itself, as CLC probes on one boot.  The collector: a collection counts once and %GC returns the count; a list ages
 through generations 1, 2 and 3 as (%gc n) collects 0..n; immediates are in no generation; an old
 vector and cons keep young objects stored into them through minor collections (dirty cards); a
 vector bigger than half the nursery is allocated in generation 3, and young objects stored deep
@@ -465,25 +464,22 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on,iommu_platform=on"
                         "-netdev" "user,id=net0"
                         "-device" "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on"))))
-           (flet ((has (s)
-                    "Require S in the IOMMU probe log, showing the tail if absent."
-                    (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000))))))
-             (has "DJOS: IOMMU: 1 VT-d unit")
-             (has "IOMMU 3 T T")
-             (has "READ 55")
-             (has "AHCI-OUTSIDE 12345678")
-             (has "AGAIN 55")
-             (has "FAULTS-CLEAR NIL")
-             (has "TABLES-OUTSIDE T")
-             (has "ROOT-KEPT T (T)")
-             (has "ROOT-AGAIN 55")
-             (has "BLK 7 T")
-             (has "BLK-OUTSIDE 12345678 ((0 T T))")
-             (has "BLK-AGAIN 7")
-             (has "NET 10.0.2.15")
-             (has "PING 2")
-             (has "NET-FAULTS NIL")
-             (has "DJOS: compiled code returned"))
+           (has output "DJOS: IOMMU: 1 VT-d unit")
+           (has output "IOMMU 3 T T")
+           (has output "READ 55")
+           (has output "AHCI-OUTSIDE 12345678")
+           (has output "AGAIN 55")
+           (has output "FAULTS-CLEAR NIL")
+           (has output "TABLES-OUTSIDE T")
+           (has output "ROOT-KEPT T (T)")
+           (has output "ROOT-AGAIN 55")
+           (has output "BLK 7 T")
+           (has output "BLK-OUTSIDE 12345678 ((0 T T))")
+           (has output "BLK-AGAIN 7")
+           (has output "NET 10.0.2.15")
+           (has output "PING 2")
+           (has output "NET-FAULTS NIL")
+           (has output "DJOS: compiled code returned")
            (let ((p (search "DJOS: IOMMU:" output)))
              (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p))))))
       (delete-file-patiently file))))
@@ -589,15 +585,12 @@ it."
                                 (format t "~&NMI-LINT ~S~%" (mapcar #'second (djos-system::madt/nmis m)))
                                 (format t "~&COM1-VECTOR ~:[NONE~;SOME~]~%" (plusp (djos-system::console-interrupts-start)))))
                             :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (flet ((has (s)
-             "Check for S in the ACPI discovery log, showing its tail on failure."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (has "DJOS: 2 CPUs online")
-      (has "TABLES FACP APIC")
-      (has "LAPIC FEE00000 PCAT T")
-      (has "CPUS ((:APIC-ID 0 :ENABLED T :ONLINE T) (:APIC-ID 1 :ENABLED T :ONLINE T))")
-      (has "IOAPICS ((4273995776 0 24))")
-      (has "IRQ0 2")
-      (has "NMI-LINT (1)")
-      (has "COM1-VECTOR SOME")
-      (has "DJOS: compiled code returned"))))
+    (has output "DJOS: 2 CPUs online")
+    (has output "TABLES FACP APIC")
+    (has output "LAPIC FEE00000 PCAT T")
+    (has output "CPUS ((:APIC-ID 0 :ENABLED T :ONLINE T) (:APIC-ID 1 :ENABLED T :ONLINE T))")
+    (has output "IOAPICS ((4273995776 0 24))")
+    (has output "IRQ0 2")
+    (has output "NMI-LINT (1)")
+    (has output "COM1-VECTOR SOME")
+    (has output "DJOS: compiled code returned")))

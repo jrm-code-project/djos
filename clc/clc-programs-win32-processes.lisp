@@ -84,7 +84,7 @@ pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 
   "Check that OUTPUT, its CR LFs as line ends, has each of EXPECTED, showing its end when not."
   (let ((output (remove #\Return output)))
     (dolist (s expected)
-      (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 4000)))))))
+      (has output s))))
 
 (defun guest-run-forms (runs)
   "Forms that call RUN-PROGRAM with each of RUNS, (label program . options), under :ROOT /w, and print

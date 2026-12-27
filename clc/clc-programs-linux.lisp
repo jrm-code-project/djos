@@ -171,7 +171,7 @@ and that no system call failed."
         (is (and r (equal (second r) status)
                  (if (stringp test) (string= (third r) test) (funcall test (third r))))
             "~S: ~S, expected ~S ~S~%~A" arguments r status test
-            (subseq output (max 0 (- (length output) 3000)))))))
+            (text-tail output)))))
   (is (not (search ";; system call" output)) "a system call failed")
   (let ((lacks (search "DJOS lacks system call" output)))
     (is (not lacks) "~A" (and lacks (subseq output lacks (min (length output) (+ lacks 200))))))
@@ -213,7 +213,7 @@ A program that is cut short is refused with an error that names it."
     (dolist (line '("RUNS 5" "GAP -12" "SPLIT 0" "PAGE 0 5 4096" "PAGE 1 1 8192"
                     "PAGE 2 5 12288" "PAGE 3 5 20480" "PAGE 4 1 24576" "PAGE 5 3 NIL"
                     "PAGE 6 NIL NIL" "PAGE 7 5 16384" "CUT /cut cannot be loaded: its headers are cut short"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
+      (has output line))))
 
 (defparameter *ubuntu-test-files*
   '("lib64/ld-linux-x86-64.so.2" "usr/bin/ls" "usr/bin/cat" "usr/bin/readlink" "usr/bin/wc" "usr/bin/bash"
@@ -276,7 +276,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                             (setq at (1+ p)))))))
            (format t "~&~{~S~%~}" runs)
            (format t "~&~A~%" (let ((k (search "KEYS" output))) (and k (subseq output k (position #\Newline output :start k)))))
-           (is (= 3 (length runs)) "~A" (subseq output (max 0 (- (length output) 3000))))
+           (is (= 3 (length runs)) "~A" (text-tail output))
            (when (= 3 (length runs))
              (destructuring-bind (one two three) runs
                ;; (RUN command status text CACHE n HITS n FRAMES n TINFO t-or-nil)
@@ -365,7 +365,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                     "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
                     "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
                     "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO END 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 850)))))))
+      (has output line))))
 
 (test glibc-library-cage
   "Use the same RPC source with Ubuntu's versioned glibc and unmodified libssl."
@@ -377,7 +377,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                   "(cffi:load-foreign-library \"libssl.so.3\" :linux-root \"/djos\")
                    (format t \"~&DSO VERSION ~A~%\" (cffi:foreign-funcall \"OpenSSL_version\" :int 0 :string))
                    (cffi:close-foreign-library \"libssl.so.3\")")))
-    (is (search "DSO VERSION OpenSSL 3." output) "~A" (subseq output (max 0 (- (length output) 850))))
+    (is (search "DSO VERSION OpenSSL 3." output) "~A" (text-tail output 850))
     (is (search "FRAMES 0 0" output))))
 
 (test tls-reset-while-kept

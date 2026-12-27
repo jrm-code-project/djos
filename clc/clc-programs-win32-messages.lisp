@@ -396,18 +396,18 @@ cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
                       "2 0000FF 0000FF 0000FF / FFFFFF FFFFFF FFFFFF FFFFFF" "3 FF0000 FF0000 FF0000 / FFFFFF FFFFFF FFFFFF FFFFFF"
                       "TEXT (T T T T NIL)" "PACKETS T" "EXIT 0 NIL 0"))
         (is (search (format nil "CB-~A ~A" name line) output) "Missing CB-~A ~A: ~A" name line
-            (subseq output (max 0 (- (length output) 3000))))))
+            (text-tail output))))
     (is (search (format nil "~{~A~%~}" *win32-narrow-output*) output) "narrow.exe: ~A"
-        (subseq output (or (search "NARROW-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "NARROW-START"))
     (is (search (format nil "~{~A~%~}" *win32-subclass-output*) output) "subclass.exe: ~A"
-        (subseq output (or (search "SUBCLASS-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "SUBCLASS-START"))
     (is (search (format nil "~{~A~%~}" *win32-codepage-output*) output) "codepage.exe: ~A"
-        (subseq output (or (search "CODEPAGE-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "CODEPAGE-START"))
     (is (search (format nil "~{~A~%~}" *win32-title-output*) output) "title.exe: ~A"
-        (subseq output (or (search "TITLE-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "TITLE-START"))
     (is (search (format nil "~{~A~%~}" *win32-cliptext-output*) output) "cliptext.exe: ~A"
-        (subseq output (or (search "CLIPTEXT-START" output) (max 0 (- (length output) 3000)))))
-    (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (subseq output (or (search "ANSI (" output) (max 0 (- (length output) 300)))))
+        (text-from output "CLIPTEXT-START"))
+    (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (text-from output "ANSI ("))
     (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (defparameter *win32-msgwait-output*
@@ -725,12 +725,12 @@ and which takes them with it when it ends: again Windows 11's lines."
                          :extra-files (win32-fixture-files '("msgwait" "othertext" "queues"))
                          :memory 1024 :timeout 120))))
     (is (search (format nil "~{~A~%~}" *win32-msgwait-output*) output) "msgwait.exe: ~A"
-        (subseq output (or (search "MSGWAIT-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "MSGWAIT-START"))
     (is (search (format nil "~{~A~%~}" *win32-othertext-output*) output) "othertext.exe: ~A"
-        (subseq output (or (search "OTHERTEXT-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "OTHERTEXT-START"))
     (is (search (format nil "~{~A~%~}" *win32-queues-output*) output) "queues.exe: ~A"
-        (subseq output (or (search "QUEUES-START" output) (max 0 (- (length output) 3000)))))
+        (text-from output "QUEUES-START"))
     (dolist (line '("LEFT-OPEN 0" "MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
                     "INPUT-END" "INPUT-EXIT 0 NIL"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (or (search "MSGWAIT-EXIT" output) (max 0 (- (length output) 3000))))))
+      (has output line))
     (is (not (search "DJOS lacks" output)) "~A" output)))

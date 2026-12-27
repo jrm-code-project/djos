@@ -57,8 +57,8 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
                                      :name "djos-genesis-selfhost" :selfhost *selfhost-disk-check-script*))
          (output (boot-disk-unattended image :timeout 5400)))
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
-    (is (search "STAGE 1 EQUALS THE HOST'S COMPILER FASL" output) "~A" (subseq output (max 0 (- (length output) 3000))))
-    (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
+    (is (search "STAGE 1 EQUALS THE HOST'S COMPILER FASL" output) "~A" (text-tail output))
+    (is (search "*** DJOS IS FULLY SELF-HOSTING ***" output) "~A" (text-tail output))))
 
 ;;; ---- the bootstrap fixpoint (M7, D48): the target writes the disk it booted from
 
@@ -139,7 +139,7 @@ the length and CRC-32 of each MiB with the host disk as it was before boot."
            (disk (read-octets-file image))
            (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE")))
       (is (search (format nil "DISK-BUILD disk ~D bytes" (length disk)) output)
-          "~A" (subseq output (max 0 (- (length output) 3000))))
+          "~A" (text-tail output))
       (let ((differing (let next ((crcs (disk-chunk-crcs disk)) (index 0) (differing '()))
                          (cond ((null crcs) (nreverse differing))
                                ((search (format nil "DISK-BUILD crc ~D ~D~%" index (first crcs)) output)

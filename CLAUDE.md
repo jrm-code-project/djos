@@ -123,4 +123,5 @@ Host tests in `clc/clc-source-rules.lisp` keep those marked (tested) for the run
 - One docstring for each definition (tested). It says what the code does not: a contract, a unit, a reason. A comment that repeats the code, the docstring or a constant's name goes; history belongs in git and `docs/decisions/`, not in headers.
 - Don't guard against errors that cannot happen. Where work must go on after one that can, use `reporting-errors`; `ignore-errors` only for an error that says nothing new (tested: a new one must raise `*most-ignored-errors*`).
 - A number from Windows, Linux or a device's manual gets a constant with its official name (tested for control styles and storage results).
+- A test checks a guest's output with `has` and `lacks` (clc-test.lisp), and shows it with `text-tail` or `text-from`; no local copies.
 - A test waits for what it needs, with a limit, and not for a fixed time. `sleep` is for a test of time itself, for showing that something does *not* happen, and inside such a wait.

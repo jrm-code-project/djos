@@ -578,10 +578,10 @@ by exiting the producer thread, avoiding conservative roots on its stack."
     ;; one of the two errors is reported, being of the same kind (REPORT-FAILURE)
     (let ((first (search ";; a finalizer failed: ignored" output)))
       (is (and first (null (search ";; a finalizer failed:" output :start2 (1+ first))))
-          "~A" (subseq output (max 0 (- (length output) 1800)))))
+          "~A" (text-tail output 1800)))
     (dolist (marker '("WEAK-YOUNG (NIL NIL) T 17" "WEAK-LIVE T T 0 (NIL T)"
                       "WEAK-OLD T" "WEAK-DEAD ((NIL NIL) (NIL NIL)) 2 0"))
-      (is (search marker output) "~A" (subseq output (max 0 (- (length output) 1800)))))))
+      (is (search marker output) "~A" (text-tail output 1800)))))
 
 (defparameter *inline-files*
   '(("/src/ia.lisp" . "(in-package \"COMMON-LISP-USER\")
@@ -630,13 +630,12 @@ macros; a function redefined, undefined or advised since, or not declaimed, is c
 (format t \"~&FILES-AGAIN ~S~%\" (ib-shape 8))
 "
                  :extra-files *inline-files*)))
-    (flet ((has (string) (is (search string output) "missing ~S in:~%~A" string (subseq output (max 0 (- (length output) 3000))))))
-      (has "FILES-CALLS ((2 20 7) (:BELOW -1) (2 3 7) T 3)")
-      (has "FILES-KEPT (2 20 7) (:NEW 3 NIL) (:NEW 4)")
-      (is (not (search "FILES-ADVISED (5)" output)))
-      (has "FILES-ADVISED (6)")
-      (has "FILES-SET (:SET 7) (:NEW 2 NIL)")
-      (has "FILES-AGAIN (:SHAPE 8)"))))
+    (has output "FILES-CALLS ((2 20 7) (:BELOW -1) (2 3 7) T 3)")
+    (has output "FILES-KEPT (2 20 7) (:NEW 3 NIL) (:NEW 4)")
+    (is (not (search "FILES-ADVISED (5)" output)))
+    (has output "FILES-ADVISED (6)")
+    (has output "FILES-SET (:SET 7) (:NEW 2 NIL)")
+    (has output "FILES-AGAIN (:SHAPE 8)")))
 
 (test native-compile-file
   "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.
@@ -709,8 +708,8 @@ and that no label of the compiled file stays behind as a keyword."
     (is (search "KEPT-LABELS 0" output) "the unit's labels stay interned")
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
-    (is (search "RESTRICTED 104 T" output) "~A" (subseq output (max 0 (- (length output) 1500))))
-    (is (search "LOAD-FORM (QUOTE NAMESPACE) T T" output) "~A" (subseq output (max 0 (- (length output) 1500))))
+    (is (search "RESTRICTED 104 T" output) "~A" (text-tail output 1500))
+    (is (search "LOAD-FORM (QUOTE NAMESPACE) T T" output) "~A" (text-tail output 1500))
     (is (search "WIDE-NAMES T NIL T" output) "~A" output)
     (is (search "SYMBOL-MACROS (NIL T) 42" output) "~A" output)
     (is (search "EMPTY-OPTIONS 42 43" output) "~A" output)
@@ -719,7 +718,7 @@ and that no label of the compiled file stays behind as a keyword."
     (is (search "OFFSETS 2 11 11" output) "~A" output)
     (is (search "LAP-SWAP 78563412" output))
     (is (search "LAP-STORES (11 . 22)" output))
-    (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (subseq output (max 0 (- (length output) 3000))))))
+    (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (text-tail output))))
 
 (def-suite clc-selfhost
   :description "Opt-in bootstrap checks: the target rebuilds CLC, the runtime and initrd,
@@ -801,7 +800,7 @@ byte, and its initrd writer reproduces the staged initrd."
       (is (search (format nil "RUNTIME-BUILD ~A EQUAL" name) output)
           "~A: ~A" name (let ((p (search (format nil "RUNTIME-BUILD ~A " name) output)))
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))
-                              (subseq output (max 0 (- (length output) 2000)))))))))
+                              (text-tail output 2000)))))))
 
 (defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp"
                                        "kernel-tables.lisp" "kernel-cpu.lisp" "kernel-smp.lisp" "kernel-interrupts.lisp"

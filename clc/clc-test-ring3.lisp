@@ -78,7 +78,7 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
                     "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41"
                     "CAGE-CALLBACK 81 201 13.0d0 7654321 (\"one\" \"two\")" "CAGE-CALLBACK-ERROR refused 5"
                     "CAGE-CALLBACK-RECOVERED 16" "CAGE-UD 6" "CAGE-END 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 650)))))))
+      (has output line))))
 
 (test ring3-thread
   "Threads in ring 3 (D85, STRATEGY.md M11 step 2), on two CPUs beside Lisp threads that collect: a
@@ -250,7 +250,7 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
                  :qemu-arguments '("-smp" "2") :timeout 300)))
     (dolist (line '("ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
                     "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1"))
-      (is (search line output) "missing ~S in~%~A" line output))
+      (has output line))
     (is (= 3 (let next ((start 0) (n 0))
                (let ((p (search "hello from ring 3" output :start2 start)))
                  (if p (next (1+ p) (1+ n)) n)))))))
@@ -407,7 +407,7 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
                  :extra-files (list (cons "/extra/state" (state-elf)))
                  ;; a CPU model that offers SMEP and SMAP, where the accelerator has them
                  :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 300)))
-    (is (search "STATE-STATUSES (42 42)" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+    (is (search "STATE-STATUSES (42 42)" output) "~A" (text-tail output 2000))
     (is (search "FLOATS (T T)" output))
     (let* ((p (search "SMEP-SMAP " output))
            (line (and p (subseq output (+ p 10) (position #\Newline output :start p)))))
@@ -518,7 +518,7 @@ it on exit, so the rounds of a call and 128 page writes no longer miss on every 
                             (format t "~&COST-STATUS ~S~%" (djos-system::run-program "/bin/cost")))
                           :extra-files (list (cons "/extra/cost" (cost-elf)))
                           :qemu-arguments (and cpu (list "-cpu" cpu)) :timeout 300)))
-             (is (search "COST-STATUS 0" output) "~A" (subseq output (max 0 (- (length output) 2000))))
+             (is (search "COST-STATUS 0" output) "~A" (text-tail output 2000))
              (let ((pcid (search "PCID " output)))
                (list :pcid (and pcid (subseq output (+ pcid 5) (position #\Newline output :start pcid)))
                      :call (output-number "CALL-CYCLES" output)

@@ -2,9 +2,8 @@
 ;;; The virtio-net driver (DECISIONS.md D44, DRIVERS.md 11), and the NIC, which is what every
 ;;; network driver (e1000.lisp, netvsc.lisp too) hands net.lisp.
 ;;;
-;;; The driver is the modern (virtio 1.x) PCI transport only (virtio.lisp), VIRTIO_F_VERSION_1 required: the
-;;; same steps as the OS session's virtio-blk (storage.lisp), with a receive queue kept full of
-;;; buffers and a transmit queue used one frame at a time.
+;;; The driver is the modern (virtio 1.x) PCI transport only (virtio.lisp), VIRTIO_F_VERSION_1 required,
+;;; with a receive queue kept full of buffers and a transmit queue used one frame at a time.
 
 (in-package "DJOS-SYSTEM")
 

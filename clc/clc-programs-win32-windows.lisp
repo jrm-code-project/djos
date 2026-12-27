@@ -156,11 +156,10 @@ state, its errors, and what each keeps when they part.  Every line is the one Wi
                            (format t "~&LEFT ~S ~S~%" (djos-system::win32-windows) djos-system::*w-attachments*))
                          :extra-files (win32-fixture-files '("paints" "attach"))
                          :memory 1024 :timeout 120))))
-    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
-      (is (search (format nil "~{~A~%~}" *win32-paints-output*) output) "paints.exe: ~A" (after "PAINTS-START"))
-      (is (search (format nil "~{~A~%~}" *win32-attach-output*) output) "attach.exe: ~A" (after "ATTACH-START"))
-      (is (search "LEFT NIL NIL" output) "~A" (after "ATTACH-EXIT"))
-      (is (not (search "DJOS lacks" output)) "~A" output))))
+    (is (search (format nil "~{~A~%~}" *win32-paints-output*) output) "paints.exe: ~A" (text-from output "PAINTS-START"))
+    (is (search (format nil "~{~A~%~}" *win32-attach-output*) output) "attach.exe: ~A" (text-from output "ATTACH-START"))
+    (is (search "LEFT NIL NIL" output) "~A" (text-from output "ATTACH-EXIT"))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (defparameter *win32-raise-output*
   '("made: c b a, focus c, paints 1 1 1 0"
@@ -254,11 +253,10 @@ hangs over the desktop, which shows again; and before that a click on a window b
                                (format t "~&LIST-LEFT ~S ~S~%" (djos-system::win32-windows) djos-system::*w-popups*))))
                          :extra-files (win32-fixture-files '("raise"))
                          :memory 1024 :timeout 120))))
-    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
-      (is (search (format nil "~{~A~%~}" *win32-raise-output*) output) "raise.exe: ~A" (after "RAISE-START"))
-      (dolist (line '("clicked: b a, focus b, paints 0 0 0 0" "chosen 4" "up: down 0, dropdown 1 closeup 1 change 1" "LIST-PIXELS FFFFFF 8080" "LIST-LEFT NIL NIL"))
-        (is (search line output) "Missing ~A: ~A" line (after "RAISE-EXIT")))
-      (is (not (search "DJOS lacks" output)) "~A" output))))
+    (is (search (format nil "~{~A~%~}" *win32-raise-output*) output) "raise.exe: ~A" (text-from output "RAISE-START"))
+    (dolist (line '("clicked: b a, focus b, paints 0 0 0 0" "chosen 4" "up: down 0, dropdown 1 closeup 1 change 1" "LIST-PIXELS FFFFFF 8080" "LIST-LEFT NIL NIL"))
+      (has output line))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (defparameter *win32-activate-output*
   '("ACTIVATE"
@@ -461,12 +459,11 @@ may refuse: Windows 11's lines.  Then clicks inside a window and on a caption, W
                          :memory 1024 :timeout 120)))
         (clicked (format nil "clicked: active a focus a~%~{  ~A~%~}"
                          '("b frame0: b b" "b active0(a): b b" "a frame1: a b" "a active2(b): a b" "b unfocus(a): a a" "a focus(b): a a"))))
-    (flet ((after (mark) (subseq output (or (search mark output) (max 0 (- (length output) 3000))))))
-      (is (search (format nil "~{~A~%~}" *win32-activate-output*) output) "activate.exe: ~A" (after "ACTIVATE"))
-      (is (search clicked (after "CLICK 150")) "Inside: ~A" (after "CLICK 150"))
-      (is (search clicked (after "CLICK 90")) "On the caption: ~A" (after "CLICK 90"))
-      (is (search "ACTIVATE-LEFT NIL" output) "~A" (after "CLICK 90"))
-      (is (not (search "DJOS lacks" output)) "~A" output))))
+    (is (search (format nil "~{~A~%~}" *win32-activate-output*) output) "activate.exe: ~A" (text-from output "ACTIVATE"))
+    (is (search clicked (text-from output "CLICK 150")) "Inside: ~A" (text-from output "CLICK 150"))
+    (is (search clicked (text-from output "CLICK 90")) "On the caption: ~A" (text-from output "CLICK 90"))
+    (is (search "ACTIVATE-LEFT NIL" output) "~A" (text-from output "CLICK 90"))
+    (is (not (search "DJOS lacks" output)) "~A" output)))
 
 (defparameter *keyboard-forms*
   (append *guest-mouse-forms*
@@ -628,7 +625,7 @@ still work after that."
                         :port (djos-kernel::qemu-port 45985) :timeout 200 :memory 2048
                         :qemu-arguments (list "-drive" (format nil "file=~A,format=raw,if=none,id=data" (namestring data))
                                               "-device" "virtio-blk-pci,drive=data,disable-legacy=on" "-nic" "none"))))
-           (is (search "(:WINDOWS NIL)" output) "~A" (subseq output (max 0 (- (length output) 3000))))
+           (is (search "(:WINDOWS NIL)" output) "~A" (text-tail output))
            (flet ((window-pixels (path)      ; keys.exe's window: 300 by 160 at 20, 40
                     (multiple-value-bind (width height rgb) (read-ppm path)
                       (declare (ignore height))
@@ -692,6 +689,6 @@ thread's window stays; and the focus is where Windows leaves it (D195).  Nothing
                          :extra-files (win32-fixture-files '("owned"))
                          :memory 1024 :timeout 60))))
     (is (search (format nil "~{~A~%~}" *win32-owned-output*) output)
-        "owned.exe: ~A" (subseq output (or (search "OWNED-START" output) (max 0 (- (length output) 3000)))))
+        "owned.exe: ~A" (text-from output "OWNED-START"))
     (is (search "OWNED-LEFT NIL" output))
     (is (not (search "DJOS lacks" output)) "~A" output)))

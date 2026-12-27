@@ -61,28 +61,25 @@ interpreted function interpreted; the debugger's :DIS marks the call of the sele
              (let* ((start (or (search from output) (length output)))
                     (end (or (search to output :start2 start) (length output))))
                (subseq output start end))))
-      (macrolet ((has (part &rest strings)
-                   `(let ((part ,part))
-                      (dolist (s (list ,@strings)) (is (search s part) "missing ~S in:~%~A" s part)))))
-        (is (notany (lambda (line) (and (search "(lea :rsp" line) (search " ; " line)))
-                    (uiop:split-string output :separator '(#\Newline)))
-            "a stack reset is labelled as a variable")
-        (has (part "(disassemble 'f2)" "(:F2 NIL)")
-             "; F2:"
-             "0  (push :rbp)" "(ret)" "; MARKER" "\"a string\"" "; DELTA" "; F1" "thread's stack-limit" "clc-stack-exhausted"
-             "generic-alloc-trap" "; fixnum 2")
-        (has (part "(list :lambda" "(:LAMBDA NIL)") "is interpreted; compiled, it is:" "; IN-LAMBDA" "(ret)")
-        (has (part "(list :typed" "(:TYPED NIL EARLY)") "; TYPED is interpreted" "; EARLY" "; LATE" "(ret)")
-        (has (part "(list :inner" "(:INNER NIL)") "has no machine code of its own")
-        (has (part "(list :generic" "(:GENERIC NIL)") "The discriminating function of PRINT-OBJECT:" "(ret)")
-        (has (part "(list :macro" "(:MACRO NIL)") "(ret)")
-        (has (part "(list :closure" "(:CLOSURE NIL)") "(ret)")
-        (has output "(:TYPED NIL EARLY)" ":UNDEFINED" "Usage: :dis"
-             (format nil "(:HASHES (~{~D~^ ~}))" (eval *disassembler-hashes*)))
-        (let ((window (part "debug[1]> :dis 4" "debug[1]> :dis :all")) (all (part "debug[1]> :dis :all" "debug[1]> :dis x")))
-          (has window "; =>" "(call (@ (+ :rax 5)))" "...")
-          (is (not (search "(push :rbp)" window)))
-          (has all "; =>" "(push :rbp)" "(ret)" "; MARKER"))))
+      (is (notany (lambda (line) (and (search "(lea :rsp" line) (search " ; " line)))
+                  (uiop:split-string output :separator '(#\Newline)))
+          "a stack reset is labelled as a variable")
+      (has (part "(disassemble 'f2)" "(:F2 NIL)")
+           "; F2:"
+           "0  (push :rbp)" "(ret)" "; MARKER" "\"a string\"" "; DELTA" "; F1" "thread's stack-limit" "clc-stack-exhausted"
+           "generic-alloc-trap" "; fixnum 2")
+      (has (part "(list :lambda" "(:LAMBDA NIL)") "is interpreted; compiled, it is:" "; IN-LAMBDA" "(ret)")
+      (has (part "(list :typed" "(:TYPED NIL EARLY)") "; TYPED is interpreted" "; EARLY" "; LATE" "(ret)")
+      (has (part "(list :inner" "(:INNER NIL)") "has no machine code of its own")
+      (has (part "(list :generic" "(:GENERIC NIL)") "The discriminating function of PRINT-OBJECT:" "(ret)")
+      (has (part "(list :macro" "(:MACRO NIL)") "(ret)")
+      (has (part "(list :closure" "(:CLOSURE NIL)") "(ret)")
+      (has output "(:TYPED NIL EARLY)" ":UNDEFINED" "Usage: :dis"
+           (format nil "(:HASHES (~{~D~^ ~}))" (eval *disassembler-hashes*)))
+      (let ((window (part "debug[1]> :dis 4" "debug[1]> :dis :all")) (all (part "debug[1]> :dis :all" "debug[1]> :dis x")))
+        (has window "; =>" "(call (@ (+ :rax 5)))" "...")
+        (is (not (search "(push :rbp)" window)))
+        (has all "; =>" "(push :rbp)" "(ret)" "; MARKER")))
 ))
 
 (defparameter *stepper-source*
@@ -150,28 +147,28 @@ exits, collections, nested uses and in other threads; and stepping ends with the
                     "(list :after (step-main 1 1))"
                     "(quit)")
                   :timeout 300)))
-    (flet ((has (&rest strings)
+    (flet ((in-order (&rest strings)
              "Check that the transcript holds STRINGS in this order."
              (let ((start 0))
                (dolist (s strings)
                  (let ((at (search s output :start2 start)))
                    (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 3000))))
                    (when at (setq start (+ at (length s)))))))))
-      (has "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
-           "Arguments: A=1 B=5" ">  0: (step-main 1 5)"
-           "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
-           "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
-           "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
-           "12" "(DONE 6 \"lit\" (1 1))")
-      (has "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
-      (has "(list :over" ": (step-thrower x)" "(catch (quote out) (step-thrower x) 7) => 5" "(:OVER (5 4))")
-      (has "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
-           "STEP-PLAIN +4" "(:PLAIN (4 4))")
-      (has "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
-      (has "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
-      (has (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
-           "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
-           "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
+      (in-order "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
+                "Arguments: A=1 B=5" ">  0: (step-main 1 5)"
+                "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
+                "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
+                "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
+                "12" "(DONE 6 \"lit\" (1 1))")
+      (in-order "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
+      (in-order "(list :over" ": (step-thrower x)" "(catch (quote out) (step-thrower x) 7) => 5" "(:OVER (5 4))")
+      (in-order "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
+                "STEP-PLAIN +4" "(:PLAIN (4 4))")
+      (in-order "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
+      (in-order "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
+      (in-order (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
+                "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
+                "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
 
 (defparameter *unboxed-source*
   "(defun ub-stop (x n)
@@ -517,37 +514,34 @@ ones, stores into them, evaluates forms, and is still there after an error in on
              (let* ((start (or (search from output) (length output)))
                     (end (or (search to output :start2 (min (length output) (1+ start))) (length output))))
                (subseq output start end))))
-      (macrolet ((has (part &rest strings)
-                   `(let ((part ,part))
-                      (dolist (s (list ,@strings)) (is (search s part) "missing ~S in:~%~A" s part)))))
-        (has (part "(inspect *table*)" "inspect> ") "a hash table, test EQUAL" "0: \"k\" => #S(SHIP")
-        (has (part "inspect> :k 0" "inspect> :u") "a vector of 1 element, element type" "0: #\\k")
-        (has (part "inspect> 0" "inspect> :set") "a structure of type SHIP" "0: NAME = ARGO" "1: CREW = 3")
-        (has output "(:CREW 42)" "Choose a part from 0 to 1." "Usage: :set n form" "Unknown command :BOGUS"
-             "Incomplete form" "No more parts." "This is the first object.")
-        (has (part "inspect> :i *vector*" "inspect> :n") "a vector of 50 elements" "19: 7" "0 to 19 of 50 -- :n for more")
-        (has (part "inspect> :set 25" "inspect> :n") "20: 7" "25: MARKED" "20 to 39 of 50")
-        (has (part "inspect> :i (make-instance" "inspect> 2") "an instance of BASE" "SHARED (shared) = ALL" "OWN = 1"
-             "EMPTY = <unbound>")
-        (has (part "inspect> :set 2 'filled" "inspect> :i") "EMPTY = FILLED")
-        (has output "has no value: unbound" "(:TOTAL 105)")
-        (has (part "inspect> :i *counter*" "inspect> :set") "a compiled function" "1: TOTAL = 10" "2: STEP = 5")
-        (has (part "inspect> :i *ring*" "inspect> :i '") "a circular list" "car = 1")
-        (has (part "inspect> :i '(1 2" "inspect> :i #2A") "a dotted list of 2 elements" "tail = 3")
-        (has (part "inspect> :i #2A" "inspect> :i 'car") "of dimensions (2 2)" "2: (1 0) = 3")
-        (has (part "inspect> :i 'car" "inspect> :i (find") "a symbol" "name = \"CAR\"" "value = <unbound>" "function = ")
-        (has (part "inspect> :i (find-package" "inspect> :i 1/3") "a package" "name = \"KEYWORD\"" "external symbols = (")
-        (has output "numerator = 1" "significand = " "rational = 3/2" "a fixnum of 8 bits, #xFF" "code = 65")
-        (has (part "inspect> :i nil" "inspect> :i #'") "a symbol" "value = NIL")
-        (has (part "inspect> :i #'print-object" "inspect> :i (find-class") "an instance of STANDARD-GENERIC-FUNCTION")
-        (has (part "inspect> :i (find-class" "inspect> :i (lambda") "an instance of STANDARD-CLASS")
-        (has (part "inspect> :i (lambda" "inspect> :i #p") "an interpreted function" "lambda list = (X)" "body = ((LIST X))")
-        (has (part "inspect> :i #p" "inspect> :i (make-cond") "a structure of type PATHNAME")
-        (has (part "inspect> :i (make-condition" "inspect> :i *stand") "\"oops\"")
-        (has output "a weak pointer" "[RETURN-TO-INSPECTOR]" "(:STILL #<" "(:OUTER NIL)" "Leave the inspector"
-             "(:AFTER MARKED NIL)")
-        (is (not (search "cannot be read" output)))
-        (is (not (search "#<unprintable>" output)))))))
+      (has (part "(inspect *table*)" "inspect> ") "a hash table, test EQUAL" "0: \"k\" => #S(SHIP")
+      (has (part "inspect> :k 0" "inspect> :u") "a vector of 1 element, element type" "0: #\\k")
+      (has (part "inspect> 0" "inspect> :set") "a structure of type SHIP" "0: NAME = ARGO" "1: CREW = 3")
+      (has output "(:CREW 42)" "Choose a part from 0 to 1." "Usage: :set n form" "Unknown command :BOGUS"
+           "Incomplete form" "No more parts." "This is the first object.")
+      (has (part "inspect> :i *vector*" "inspect> :n") "a vector of 50 elements" "19: 7" "0 to 19 of 50 -- :n for more")
+      (has (part "inspect> :set 25" "inspect> :n") "20: 7" "25: MARKED" "20 to 39 of 50")
+      (has (part "inspect> :i (make-instance" "inspect> 2") "an instance of BASE" "SHARED (shared) = ALL" "OWN = 1"
+           "EMPTY = <unbound>")
+      (has (part "inspect> :set 2 'filled" "inspect> :i") "EMPTY = FILLED")
+      (has output "has no value: unbound" "(:TOTAL 105)")
+      (has (part "inspect> :i *counter*" "inspect> :set") "a compiled function" "1: TOTAL = 10" "2: STEP = 5")
+      (has (part "inspect> :i *ring*" "inspect> :i '") "a circular list" "car = 1")
+      (has (part "inspect> :i '(1 2" "inspect> :i #2A") "a dotted list of 2 elements" "tail = 3")
+      (has (part "inspect> :i #2A" "inspect> :i 'car") "of dimensions (2 2)" "2: (1 0) = 3")
+      (has (part "inspect> :i 'car" "inspect> :i (find") "a symbol" "name = \"CAR\"" "value = <unbound>" "function = ")
+      (has (part "inspect> :i (find-package" "inspect> :i 1/3") "a package" "name = \"KEYWORD\"" "external symbols = (")
+      (has output "numerator = 1" "significand = " "rational = 3/2" "a fixnum of 8 bits, #xFF" "code = 65")
+      (has (part "inspect> :i nil" "inspect> :i #'") "a symbol" "value = NIL")
+      (has (part "inspect> :i #'print-object" "inspect> :i (find-class") "an instance of STANDARD-GENERIC-FUNCTION")
+      (has (part "inspect> :i (find-class" "inspect> :i (lambda") "an instance of STANDARD-CLASS")
+      (has (part "inspect> :i (lambda" "inspect> :i #p") "an interpreted function" "lambda list = (X)" "body = ((LIST X))")
+      (has (part "inspect> :i #p" "inspect> :i (make-cond") "a structure of type PATHNAME")
+      (has (part "inspect> :i (make-condition" "inspect> :i *stand") "\"oops\"")
+      (has output "a weak pointer" "[RETURN-TO-INSPECTOR]" "(:STILL #<" "(:OUTER NIL)" "Leave the inspector"
+           "(:AFTER MARKED NIL)")
+      (is (not (search "cannot be read" output)))
+      (is (not (search "#<unprintable>" output))))))
 
 (test lexical-environments
   "D186: the inspector browses the environments of compiled and interpreted closures and of
@@ -576,27 +570,24 @@ suspended calls, marks shadowed names, stores into shared variables and evaluate
              (let* ((start (or (search from output) (length output)))
                     (end (or (search to output :start2 (min (length output) (1+ start))) (length output))))
                (subseq output start end))))
-      (macrolet ((has (part &rest strings)
-                   `(let ((part ,part))
-                      (dolist (s (list ,@strings)) (is (search s part) "missing ~S in:~%~A" s part)))))
-        (has (part "(fasload (compile-file" "(progn (defvar *c*") "block OUT = " "symbol-macro SM = 1" "function LOCAL = "
-             "Q = " "P = ")
-        (has (part "(print-environment *u*)" "(let ((n 0))") "TICK = #<FUNCTION>" "    TOTAL = 10" "    STEP = 5")
-        (has output "(:DEPTH 1)" "(:SUM 15)" "(:NEXT 55)" "This is no function or environment.")
-        (has (part "inspect> :d" "inspect> (list :next") "TOTAL = 50")
-        (has (part "(inspect-environment *i*)" "inspect> :set") "a lexical environment of interpreted code" "0: X = 10"
-             "X (shadowed) = 1" "Y = 2" "function F = #<FUNCTION>")
-        (has output "(:CALLED 23)" "(:F 101 23 2)")
-        (has (part "(progn (print-environment *i*)" "(:PRINTED)") "  X = 23" "function F = " "    X = 1")
-        (has (part "debug[1]> :env" "inspect> :eval") "the variables of a call of FAILS" "0: INNER = #<FUNCTION>" "1: BETA = (8)"
-             "2: SUM = 9" "3: BETA (shadowed) = 8" "4: ALPHA = 7")
-        (has output "(:FRAME 7 (8) 9)" "no longer suspended in the debugger")
-        (has (part "inspect> :eval (setq sum 99)" "inspect> (progn") "SUM = 99")
-        (has output "ALPHA was not changed: compiled code keeps it by value.")
-        (is (not (search "5: BETA" output)) "a parameter is listed as an argument too")
-        (has (part "debug[1]> :env :i" "inspect> :q") "a lexical environment of interpreted code" "0: DEEP = HERE" "1: OUTER = 1")
-        (has (part "(inspect-environment #'car)" "(inspect-environment (lambda") "a compiled function, named CAR")
-        (has (part "(inspect-environment (lambda" "CL-USER> (quit)") "the null lexical environment")))))
+      (has (part "(fasload (compile-file" "(progn (defvar *c*") "block OUT = " "symbol-macro SM = 1" "function LOCAL = "
+           "Q = " "P = ")
+      (has (part "(print-environment *u*)" "(let ((n 0))") "TICK = #<FUNCTION>" "    TOTAL = 10" "    STEP = 5")
+      (has output "(:DEPTH 1)" "(:SUM 15)" "(:NEXT 55)" "This is no function or environment.")
+      (has (part "inspect> :d" "inspect> (list :next") "TOTAL = 50")
+      (has (part "(inspect-environment *i*)" "inspect> :set") "a lexical environment of interpreted code" "0: X = 10"
+           "X (shadowed) = 1" "Y = 2" "function F = #<FUNCTION>")
+      (has output "(:CALLED 23)" "(:F 101 23 2)")
+      (has (part "(progn (print-environment *i*)" "(:PRINTED)") "  X = 23" "function F = " "    X = 1")
+      (has (part "debug[1]> :env" "inspect> :eval") "the variables of a call of FAILS" "0: INNER = #<FUNCTION>" "1: BETA = (8)"
+           "2: SUM = 9" "3: BETA (shadowed) = 8" "4: ALPHA = 7")
+      (has output "(:FRAME 7 (8) 9)" "no longer suspended in the debugger")
+      (has (part "inspect> :eval (setq sum 99)" "inspect> (progn") "SUM = 99")
+      (has output "ALPHA was not changed: compiled code keeps it by value.")
+      (is (not (search "5: BETA" output)) "a parameter is listed as an argument too")
+      (has (part "debug[1]> :env :i" "inspect> :q") "a lexical environment of interpreted code" "0: DEEP = HERE" "1: OUTER = 1")
+      (has (part "(inspect-environment #'car)" "(inspect-environment (lambda") "a compiled function, named CAR")
+      (has (part "(inspect-environment (lambda" "CL-USER> (quit)") "the null lexical environment"))))
 
 (test definitions-at-the-listener
   "D223: a definition typed at the listener keeps its docstring, and COMPILE and COMPILE-FILE warn of malformed code and report
@@ -619,14 +610,13 @@ failure; its functions signal a PROGRAM-ERROR when they reach it.  Files are com
                     "(list :strict (outcome #'typed 9) (outcome #'typed 10))"
                     "(quit)")
                   :timeout 300)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 5000))))))
-      (has "(:DOC \"Doubles X.\" \"Doubles X.\")")
-      (has "(:STILL \"Doubles X.\")")
-      (has "(:COMPILE (T T) (NIL NIL) (T T) (T T))")
-      (has "Malformed code: (Y 1 2) is not a binding")
-      (has "(:FILE (T T))")
-      (has "(:LOADED :FINE :MALFORMED 10)")
-      (has "(:STRICT 9 :TYPE)"))))
+    (has output "(:DOC \"Doubles X.\" \"Doubles X.\")")
+    (has output "(:STILL \"Doubles X.\")")
+    (has output "(:COMPILE (T T) (NIL NIL) (T T) (T T))")
+    (has output "Malformed code: (Y 1 2) is not a binding")
+    (has output "(:FILE (T T))")
+    (has output "(:LOADED :FINE :MALFORMED 10)")
+    (has output "(:STRICT 9 :TYPE)")))
 
 (test dribble-and-prompts
   "D222: DRIBBLE records what the console shows, what is typed and the debugger, survives a broken transcript, and adds to
@@ -646,10 +636,9 @@ the file when it starts again.  Y-OR-N-P and YES-OR-NO-P at the listener ask unt
                     "(list :alive djos-system::*dribble*)"
                     "(quit)")
                   :timeout 300)))
-    (flet ((has (s) (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 5000))))))
-      (has "(:ANSWERED T)")
-      (has "Please answer yes or no.")
-      (has "(:ASKED NIL)")
-      (has "(:FOUND (T T T T T T T NIL))")
-      (has "DRIBBLE stopped: ")
-      (has "(:ALIVE NIL)"))))
+    (has output "(:ANSWERED T)")
+    (has output "Please answer yes or no.")
+    (has output "(:ASKED NIL)")
+    (has output "(:FOUND (T T T T T T T NIL))")
+    (has output "DRIBBLE stopped: ")
+    (has output "(:ALIVE NIL)")))

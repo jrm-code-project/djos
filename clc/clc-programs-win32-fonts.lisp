@@ -282,7 +282,7 @@ pixels back; every line it prints is the one Windows 11 printed."
                  :memory 1024 :timeout 300)))
     (dolist (line '("ADDED 2" "DASH 1" "CAPS 1 1 1 1" "JOINS 1 1 1" "PIE 1 1 1" "ARC 1 0" "CHORD 1 1"
                     "FONT Inconsolata 60 13 35 60" "TEXT 1 1 1" "DRAWING-EXIT" "DRAWING-END 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("DRAWING-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -331,6 +331,6 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                         "WIN-MONO 600 R16 ######./#######/##...##/##...##/#######/######./##.##../##..##./##..##./##...##/##...##"
                         "MVAR SegUIVar.ttf 1049 1049 1049 1049 1049 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024")
                       '("WIN-FONTS-ABSENT"))))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("FONTS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

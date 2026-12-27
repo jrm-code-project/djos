@@ -540,7 +540,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (xor :r9d :r9d)
     ;; a round: IPI_TLB to each online CPU behind; then, D117, the same scan again between pauses,
     ;; done as soon as none is behind (each CPU answers in microseconds), a new round after 20000
-    ;; pauses (a lost IPI).  The round used to wait its 20000 pauses out, about a millisecond.
+    ;; pauses, about a millisecond (a lost IPI).
     (:label :tlb-shootdown-round)
     (xor :edi :edi)
     (mov :rcx ,(interrupt-field :cpu-base))
@@ -674,8 +674,7 @@ and returns the tagged result. The caller saves live CLC scratch registers."
 the idle loop.  A thread's area is a 2 MiB guard page (unmapped), its control stack and its 32 KiB
 block, in that order, so the block's address is the stack's top.  Areas come from the boot heap
 above thread 0's stack, or from dead threads, under the kernel lock; the ring of threads and each
-thread's :CPU are under the scheduler lock.  Only CLC creates threads; the old compiler's code runs
-on thread 0 alone."
+thread's :CPU are under the scheduler lock."
   (let ((frame-bytes +frame-bytes+))
     `(;; THREAD-ENQUEUE (export GENERIC-THREAD-ENQUEUE; D95 stage 2): RAX = a new thread's block,
       ;; made by the runtime's %THREAD-CREATE-ANY: into the ring after the running thread, under the

@@ -190,6 +190,18 @@ several units, each of a part of FORMS in order, when it has more relocations th
                     (unit-forms-objects (append (and package (list package)) (subseq forms middle)) name)))
           (error e)))))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *wait-until-form*
+    '(defun wait-until (test &optional (seconds 10))
+      "Wait until TEST, a function of no arguments, returns true, SECONDS at most, and say so if it does not; its last value."
+      (let ((end (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+        (let next ()
+          (let ((value (funcall test)))
+            (cond (value)
+                  ((> (get-internal-real-time) end) (format t "~&;; waited ~D s in vain~%" seconds) nil)
+                  (t (sleep 1/100) (next)))))))
+    "WAIT-UNTIL's definition, for the host, for the units of BOOT-SPLIT that call it and for WIN32-SCRIPT's scripts."))
+
 (defun boot-split (unit-forms &key extra-files (timeout 120) (expect "DJOS: compiled code returned")
                                    (memory +test-memory-mib+) (dma-pool-bytes +test-dma-pool-bytes+) (unit-name "TEST")
                                    qemu-arguments poll)
@@ -219,18 +231,6 @@ Returns the serial output."
       (boot-bundle (member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
-
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (defparameter *wait-until-form*
-    '(defun wait-until (test &optional (seconds 10))
-      "Wait until TEST, a function of no arguments, returns true, SECONDS at most, and say so if it does not; its last value."
-      (let ((end (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
-        (let next ()
-          (let ((value (funcall test)))
-            (cond (value)
-                  ((> (get-internal-real-time) end) (format t "~&;; waited ~D s in vain~%" seconds) nil)
-                  (t (sleep 1/100) (next)))))))
-    "WAIT-UNTIL's definition, for the host, for the units of BOOT-SPLIT that call it and for WIN32-SCRIPT's scripts."))
 
 (macrolet ((define-wait-until () *wait-until-form*))
   (define-wait-until))
@@ -618,7 +618,7 @@ the host."
   (let ((forms (read-test-forms name)))
     (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
       (is (search "DJOS: compiled code returned" output) "~A: the run did not finish:~%~A" name
-          (subseq output (max 0 (- (length output) 2000))))
+          (text-tail output 2000))
       (dolist (d diffs)
         (let ((*package* (find-package "DJOS-CL-USER")))
           (fail "~A: ~S~%  host:   ~A~%  target: ~A" name (first d) (second d) (third d))))
@@ -669,7 +669,7 @@ define a name differently.)"
     (dolist (source sources) (dolist (f (cdr source)) (setf (gethash f corpus) (car source))))
     (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
       (is (search "DJOS: compiled code returned" output) "the run did not finish:~%~A"
-          (subseq output (max 0 (- (length output) 2000))))
+          (text-tail output 2000))
       (dolist (d diffs)
         (let ((*package* (find-package "DJOS-CL-USER")))
           (fail "~A: ~S~%  host:   ~A~%  target: ~A" (gethash (first d) corpus) (first d) (second d) (third d))))
@@ -680,6 +680,25 @@ define a name differently.)"
   "Every corpus in clc-tests/ (*CORPORA*), in one boot: each form's printed values are SBCL's.
 CHECK-TEST-FILE runs one corpus alone."
   (check-corpora *corpora*))
+
+(defun text-tail (text &optional (length 3000))
+  "The last LENGTH characters of TEXT, for the report of a failed check."
+  (subseq text (max 0 (- (length text) length))))
+
+(defun text-from (text mark)
+  "TEXT from the first MARK on, or its TEXT-TAIL if it has none."
+  (let ((start (search mark text)))
+    (if start (subseq text start) (text-tail text))))
+
+(defun has (output &rest strings)
+  "Check that OUTPUT contains each of STRINGS, in any order."
+  (dolist (string strings)
+    (is (search string output) "missing ~S in:~%~A" string (text-tail output 5000))))
+
+(defun lacks (output &rest strings)
+  "Check that OUTPUT contains none of STRINGS."
+  (dolist (string strings)
+    (is (not (search string output)) "unexpected ~S in:~%~A" string (text-tail output 5000))))
 
 (defun output-number (label output)
   "The integer after LABEL and a space in OUTPUT, or NIL."

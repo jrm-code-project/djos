@@ -323,7 +323,7 @@ the harness loads itself, may be left out."
   (multiple-value-bind (passed failed failures skipped output) (run-ansi-chapter chapter :start start :end end)
     (format t "~&; ~A ~D-~D: ~D passed, ~D failed~%" chapter start end passed failed)
     (is (eql failed 0) "~A ~D-~D: ~:[no summary: ~A~;~:*~D failed~*:~{~%  ~A~}~]" chapter start end failed
-        (subseq output (max 0 (- (length output) 1500))) failures)
+        (text-tail output 1500) failures)
     (is (null (remove-if (lambda (entry) (search "COMPILE-AND-LOAD*" (prin1-to-string (car entry)))) skipped))
         "~A ~D-~D: not compiled: ~S" chapter start end skipped)))
 

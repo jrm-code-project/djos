@@ -27,7 +27,7 @@
                        (plusp (djos-system::%word #.(djos-constants:static-address :heap-faults)))
                        (aref *high-data* 8388607) (djos-system::gc-verify))))
            :memory 16384 :qemu-arguments '("-smp" "2"))))
-    (is (search "HIGH-HEAP T T T T T 93 0" output) "~A" (subseq output (max 0 (- (length output) 900))))))
+    (is (search "HIGH-HEAP T T T T T 93 0" output) "~A" (text-tail output 900))))
 
 (test high-frames
   "With 3 GiB, of which QEMU's q35 puts 1 GiB above 4 GiB, the UEFI stage records that region and
@@ -71,7 +71,7 @@ addresses; busybox sh forks and pipes on such frames; and the pool ends where it
                  :memory 3072 :timeout 600)))
     (let ((regions (search "HIGH-REGIONS " output)))
       (is (and regions (plusp (output-number "HIGH-REGIONS" output)))
-          "no region above 4 GiB recorded: ~A" (subseq output (max 0 (- (length output) 1500))))
+          "no region above 4 GiB recorded: ~A" (text-tail output 1500))
       (when regions (format t "~&; ~A~%" (subseq output regions (position #\Newline output :start regions)))))
     (is (search "HIGH-PAGES 600 600 T" output) "pages not above 4 GiB, or not read back: ~A"
         (let ((p (search "HIGH-PAGES" output))) (and p (subseq output p (position #\Newline output :start p)))))
@@ -196,7 +196,7 @@ ended by PROCESS-KILL.  Afterwards the frame pool holds exactly as many frames i
                  :qemu-arguments '("-smp" "2" "-cpu" "max") :timeout 900)))
     (flet ((tail ()
              "Return up to 3000 trailing characters of the process lifetime log for diagnostics."
-             (subseq output (max 0 (- (length output) 3000)))))
+             (text-tail output)))
       (is (search "LIFE-WRONG NIL" output) "~A" (tail))
       ;; a running program holds frames, so the count of frames in use moves
       (is (search "LIFE-RUNNING :RUNNING T" output) "~A" (tail))
@@ -361,7 +361,7 @@ kernel's own functions refuse them too."
            :expect "RK-END" :qemu-arguments '("-smp" "2") :timeout 120)))
     (flet ((line? (control &rest arguments)
              (let ((line (apply #'format nil control arguments)))
-               (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))))
+               (has output line))))
       (line? "RK-START (0 NIL)")
       (mapc (lambda (call k) (line? "RK-~D (~D NIL)" k (second call)))
             *kernel-range-calls*
@@ -423,8 +423,8 @@ wait for the same process both return only when the memory is back."
                        (format t "~&PX-EARLY ~D~%PX-FRAMES ~D~%" early (- (djos-system::pool-frames-used) before)))))
                  :timeout 100 :expect "PX-FRAMES" :memory 2048 :qemu-arguments '("-smp" "3"))))
     (format t "~&; longest wait ~A% of the time~%" (output-number "PX-PERCENT" output))
-    (is (< (or (output-number "PX-PERCENT" output) 100) 33) "~A" (subseq output (max 0 (- (length output) 1500))))
-    (dolist (line '("PX-EARLY 0" "PX-FRAMES 0")) (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))))
+    (is (< (or (output-number "PX-PERCENT" output) 100) 33) "~A" (text-tail output 1500))
+    (dolist (line '("PX-EARLY 0" "PX-FRAMES 0")) (has output line))))
 
 ;;; long operations on ring 3's memory (D191)
 
@@ -450,7 +450,7 @@ write still is refused."
                    (format t "~&CW-FRAMES ~D~%" (djos-system::pool-frames-used)))
                  :timeout 120 :expect "CW-FRAMES 0")))
     (dolist (line '("CW-FAULTS (T T NIL NIL)" "CW-FILLS (T T NIL T)" "CW-FRAMES 0"))
-      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2000)))))))
+      (has output line))))
 
 (defparameter *user-memory-forms*
   '((in-package "DJOS-CL-USER")
@@ -513,7 +513,7 @@ hypervisor may stop either CPU)."
     (mapc (lambda (name most)
             (let ((percent (output-number (format nil "UM-~A" name) output)))
               (format t "~&; ~A: longest wait ~A% of the time~%" name percent)
-              (is (< (or percent 100) most) "~A ~A%: ~A" name percent (subseq output (max 0 (- (length output) 1500))))))
+              (is (< (or percent 100) most) "~A ~A%: ~A" name percent (text-tail output 1500))))
           '("SPARSE" "UNMAP" "PROTECT" "FORK" "FREE" "COPY")
           '(10 33 33 33 33 33))
     (is (search "UM-FRAMES 0" output))))
@@ -563,7 +563,7 @@ child, and every frame comes back."
                (format t "~&US-FRAMES ~D VERIFY ~D~%" (- (djos-system::pool-frames-used) before) (djos-system::gc-verify))))
            :timeout 200 :expect "US-FRAMES" :memory 2048 :qemu-arguments '("-smp" "4"))))
     (dolist (line '("US-BAD (0 0 0 0 0)" "US-FRAMES 0 VERIFY 0"))
-      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2000)))))))
+      (has output line))))
 
 ;;; threads and signals (D87, STRATEGY.md M11 step 6)
 
@@ -831,7 +831,7 @@ CLOCK_MONOTONIC, eventfd and epoll_wait; sched_getaffinity.  The frame pool is b
                  :qemu-arguments '("-smp" "4" "-cpu" "max") :timeout 600)))
     (flet ((tail ()
              "Return up to 3000 trailing characters of the thread and signal test log."
-             (subseq output (max 0 (- (length output) 3000)))))
+             (text-tail output)))
       (is (search "THREADS-c (15 NIL)" output) "~A" (tail))
       (is (search "THREADS-t (0 NIL)" output) "~A" (tail))
       (is (search "THREADS-s (0 NIL)" output) "~A" (tail))

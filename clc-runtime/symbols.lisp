@@ -106,7 +106,7 @@ there yet, it is interned, or the value is NIL if INTERN? is false."
 
 (defun fboundp (name)
   "Test for a global function, macro or special operator named NAME."
-  ;; interning nothing: CODE-NAMES asks for every symbol's SETF function, and used to add as many symbols each time
+  ;; interning nothing: CODE-NAMES asks for every symbol's SETF function, and would add as many symbols each time
   (let ((s (function-name-symbol name nil)))
     (and s (not (eq s t)) (or (%symbol-ref s 1) (special-operator-p s)) t)))
 

@@ -154,21 +154,18 @@ two packets at once; a worker's thread that ends frees its slot; ISSUE-IO return
 once, and its packets arrive in order with the operation's values, an error, and a continuation; 2000
 packets against workers with 1 ms timeouts arrive once each."
   (let ((output (boot-split *completion-port-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (flet ((has (s)
-             "Require S in the completion port transcript, showing the tail on failure."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (has "QUEUED 20")
-      (has "FIFO T")
-      (has "RUNNING 1")
-      (has "TIMEOUT NIL NIL T 0")
-      (has "LIFO T T (:B :FIRST) (:A :SECOND)")
-      (has "CEILING 2 60 (T T T T T T) 0")
-      (has "DEAD-SLOT 2")
-      (has "IO :PENDING (:READ :FAIL :WRITE) :SUCCESS 512 ((:RESUMED 512)) :ERROR \"device gone\" (4 :WRITTEN)")
-      (has "SAME-STATUS T")
-      (has "CLOSED NIL")
-      (has "STRESS 2000 1999000 0 0")
-      (has "DJOS: compiled code returned"))))
+    (has output "QUEUED 20")
+    (has output "FIFO T")
+    (has output "RUNNING 1")
+    (has output "TIMEOUT NIL NIL T 0")
+    (has output "LIFO T T (:B :FIRST) (:A :SECOND)")
+    (has output "CEILING 2 60 (T T T T T T) 0")
+    (has output "DEAD-SLOT 2")
+    (has output "IO :PENDING (:READ :FAIL :WRITE) :SUCCESS 512 ((:RESUMED 512)) :ERROR \"device gone\" (4 :WRITTEN)")
+    (has output "SAME-STATUS T")
+    (has output "CLOSED NIL")
+    (has output "STRESS 2000 1999000 0 0")
+    (has output "DJOS: compiled code returned")))
 
 (defparameter *hang-forms*
   '((in-package "DJOS-CL-USER")
@@ -304,7 +301,7 @@ error."
                     "AGAIN \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
                     "NESTED \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
                     "TRY NIL :RECURSIVE T" "FREE :RAN"))
-      (is (search line output) "missing ~S in:~%~A" line (subseq output (max 0 (- (length output) 4000)))))))
+      (has output line))))
 
 (defparameter *driver-failure-forms*
   '((in-package "DJOS-CL-USER")
@@ -358,16 +355,13 @@ over; a completion port whose I/O thread crashes fails the request it was runnin
 DRIVER-FAILURE, keeps the order of the packets and runs the later requests on a new thread; threads
 and collections go on."
   (let ((output (boot-split *driver-failure-forms* :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (flet ((has (s)
-             "Require S in the driver fault log, showing the tail on failure."
-             (is (search s output) "missing ~S in:~%~A" s (subseq output (max 0 (- (length output) 3000))))))
-      (has "DJOS: a thread took exception 13 at RIP ")
-      (has "DJOS: a thread took exception 14 at RIP ")
-      (has "EXCEPTIONS (:DIED :DIED 3)")
-      (has "ABANDONED T 1 T")
-      (has "REUSED :OK 1")
-      (has "PORT (:BEFORE :CRASH :AFTER) (:SUCCESS :ERROR :SUCCESS) T (2)")
-      (has "AGAIN :SUCCESS (3)")
-      (has "STILL (20000 40000 60000)")
-      (has "DJOS: compiled code returned")
-      (is (not (search "PANIC" output)) "a panic:~%~A" output))))
+    (has output "DJOS: a thread took exception 13 at RIP ")
+    (has output "DJOS: a thread took exception 14 at RIP ")
+    (has output "EXCEPTIONS (:DIED :DIED 3)")
+    (has output "ABANDONED T 1 T")
+    (has output "REUSED :OK 1")
+    (has output "PORT (:BEFORE :CRASH :AFTER) (:SUCCESS :ERROR :SUCCESS) T (2)")
+    (has output "AGAIN :SUCCESS (3)")
+    (has output "STILL (20000 40000 60000)")
+    (has output "DJOS: compiled code returned")
+    (is (not (search "PANIC" output)) "a panic:~%~A" output)))

@@ -195,7 +195,7 @@ boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the
 (defun exception-stubs ()
   "Vector stubs.  A page fault inside the stack guard of a :CONSOLE kernel (console block :GUARD, the
 2 MiB below the Lisp stack) is a stack overflow: it is reported like the other traps and recovered
-through :TRAP-RECOVER (the REPL's guard), not a panic."
+through :TRAP-RECOVER, which ends the thread, not a panic."
   `(,@(mappend (lambda (vector)
                  `((:label ,(isr-label vector))
                    ,@(when (= vector 14)

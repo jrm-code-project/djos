@@ -2,10 +2,8 @@
 
 (in-package "COMMON-LISP-USER")
 
-;;; First cut of the DJOS kernel image (STRATEGY.md M2): a UEFI application, built entirely by
-;;; LAP from Lisp, that brings up COM1, prints a banner, calls a function compiled by the
-;;; DJOS cross-compiler and prints the result.  It is position independent and needs no
-;;; firmware services, so it runs under OVMF in QEMU with -serial stdio.
+;;; The DJOS kernel: a position-independent UEFI application written in LAP.  This file has the package, the QEMU
+;;; settings of the host's launches and the first routines; KERNEL-PROGRAM (kernel-program.lisp) assembles them all.
 
 (defpackage "DJOS-KERNEL"
   (:use "COMMON-LISP")
@@ -40,9 +38,8 @@
     (if (and name (plusp (length name)))
         (intern (string-upcase name) "KEYWORD")
         #+win32 :whpx #-win32 :tcg))
-  "The QEMU accelerator every host-side QEMU launch uses (kernel, OS and CLC tests, os.lisp's
-QEMU-ARGUMENTS): :WHPX (Windows Hypervisor Platform, the default on Windows; it needs the Windows
-feature HypervisorPlatform), :TCG (QEMU's emulator, the default elsewhere), :KVM or :HVF.  The
+  "The QEMU accelerator every host-side QEMU launch uses: :WHPX (Windows Hypervisor Platform, the
+default on Windows; it needs the Windows feature HypervisorPlatform), :TCG (QEMU's emulator, the default elsewhere), :KVM or :HVF.  The
 environment variable DJOS_QEMU_ACCEL sets it at load; run-tests.lisp's --accel NAME too.")
 
 (defun qemu-accelerator-arguments ()

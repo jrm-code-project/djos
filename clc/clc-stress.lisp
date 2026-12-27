@@ -58,7 +58,7 @@ generator.")
 (defun check-stress-lines (output lines)
   "Check that OUTPUT has each of LINES, showing its end if not."
   (dolist (line lines)
-    (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 2500))))))
+    (has output line)))
 
 (defparameter *hash-stress-forms*
   '((defun make-key (test n)

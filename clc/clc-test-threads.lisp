@@ -607,7 +607,7 @@ entries and its removals agree at the end."
                    (format t "~&HR-VERIFY ~D~%" (djos-system::gc-verify)))
                  :timeout 300 :qemu-arguments '("-smp" "4"))))
     (dolist (line '("HR-EQ 0 0" "HR-EQL 0 0" "HR-EQUAL 0 0" "HR-VERIFY 0"))
-      (is (search line output) "~A: ~A" line output))))
+      (has output line))))
 
 (defparameter *klock-turns-forms*
   '((in-package "DJOS-CL-USER")
@@ -686,7 +686,7 @@ it, and the timer still runs on every CPU afterwards."
                      (format t "~&IO-VERIFY ~D~%" (djos-system::gc-verify))))
                  :timeout 60 :expect "IO-VERIFY" :qemu-arguments '("-smp" "3"))))
     (dolist (line '("IO-TAKERS (:DONE :DONE) T 0" "IO-SPINNERS (1 2 3 4 5 6)" "IO-VERIFY 0"))
-      (is (search line output) "~A: ~A" line (subseq output (max 0 (- (length output) 1500)))))
+      (has output line))
     (is (not (search "does not stop" output)))))
 
 (defparameter *relink-wait-forms*
@@ -778,7 +778,7 @@ and each table's count agrees with its entries."
                    (format t "~&RS-VERIFY ~D~%" (djos-system::gc-verify)))
                  :timeout 300 :qemu-arguments '("-smp" "4"))))
     (dolist (line '("RS-EQ 0 0 0" "RS-EQUAL 0 0 0" "RS-VERIFY 0"))
-      (is (search line output) "~A: ~A" line output))))
+      (has output line))))
 
 (test kernel-lock-misuse
   "What would hang or corrupt the system silently stops it, or is reported, with a message (D189): a

@@ -430,8 +430,7 @@ field."
 
 (defparameter *static-roots*
   '(:packages 0 :current-package 1 :gensym-counter 2 :keyword 3 :common-lisp 4 ; an image's roots
-    :values-transfer 5                   ; the old compiler's multiple values (compiler.lisp)
-    ;; 6-8: free (once the REPL guard, D189)
+    ;; 5-8: free
     :array-layout 9                      ; CLC: the layout of ARRAY-HEADER, for open-coded AREF (D181)
     :runtime-registry 10                 ; CLC: the runtime's package registry
     :runtime-error 11                    ; CLC: the function a runtime error calls
@@ -598,7 +597,7 @@ per layout."
     (+ (static-address :interrupt-state) offset)))
 
 (defconstant +device-vector-start+ 48
-  "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (vmbus.lisp, system.lisp),
+  "The first device vector (OS.md 4.1).  #x30 itself is Hyper-V's SINT2 (system.lisp),
 which is counted like a device's but never handed out.")
 (defconstant +device-vector-end+ 240 "Device vectors are below this (OS.md 4.1).")
 

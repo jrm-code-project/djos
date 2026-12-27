@@ -569,6 +569,6 @@ that deletes it, D165, which DJOS keeps in the source until the target releases 
                     "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
                     "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
                     "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
-      (is (search line output) "Missing ~A: ~A" line (subseq output (max 0 (- (length output) 3000)))))
+      (has output line))
     (dolist (bad '("CLIP-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

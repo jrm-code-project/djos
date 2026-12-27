@@ -368,9 +368,8 @@ its code again (D65). Requires exclusive access to the linker."
 
 ;;; ---- the Hyper-V synthetic keyboard (DRIVERS.md 7a): a VMBus client that opens the keyboard's
 ;;; channel and hands its inbound ring to the kernel, whose console polls it with COM1 and PS/2
-;;; (GENERIC-INPUT-POLL).  The same steps as the OS session's driver (vmbus.lisp, DATA-DISK.md 8),
-;;; written in Common Lisp: the SynIC with message slot 2 polled, INITIATE_CONTACT, the offers, a GPADL
-;;; for the rings, OPENCHANNEL, then synth-kbd protocol 1.0.
+;;; (GENERIC-INPUT-POLL).  The steps (DATA-DISK.md 8): the SynIC with message slot 2 polled,
+;;; INITIATE_CONTACT, the offers, a GPADL for the rings, OPENCHANNEL, then synth-kbd protocol 1.0.
 
 (defvar *hv-hypercall* 0 "The hypercall page.")
 (defvar *hv-input* 0 "The hypercall input page: a posted message is built at +16.")

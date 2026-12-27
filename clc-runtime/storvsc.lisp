@@ -2,9 +2,8 @@
 ;;; StorVSC (DATA-DISK.md 8-9; M6; DECISIONS.md D53): the Hyper-V synthetic SCSI controller in Common
 ;;; Lisp, below the block interface of block.lisp.  Each direct-access LUN with 512-byte sectors
 ;;; becomes a BLOCK-DEVICE whose requests go through STORVSC-REQUEST, so BLOCK-READ, BLOCK-WRITE,
-;;; BLOCK-FLUSH, GPT and FAT32 work on it unchanged.  It is the old compiler's driver (vmbus.lisp),
-;;; whose message layouts follow the Linux and FreeBSD drivers, on the VMBus connection of
-;;; system.lisp (VMBUS-START).
+;;; BLOCK-FLUSH, GPT and FAT32 work on it unchanged.  The message layouts
+;;; follow the Linux and FreeBSD drivers; the VMBus connection is system.lisp's (VMBUS-START).
 ;;;
 ;;; The channel's rings are 64 KiB each way, its inbound interrupt is masked: a thread waiting for
 ;;; a completion blocks on the inbound ring's write index (D47's %WAIT-WORD), which the host changes
