@@ -507,7 +507,7 @@ memory lies between static space and NURSERY-BASE."
     (mov (@ (+ :rcx 24)) :rax)
     (mov (@ (+ :rcx 32)) :rax)
     (mov (@ (+ :rcx 40)) :rax)
-    ;; 16 static root slots at static base + 1024 (zero = uninitialised fixnum)
+    ;; the static root slots at static base + 1024 (zero = uninitialised fixnum)
     (mov :rcx ,(static-address :roots))
     ,@(mapcar (lambda (k) `(mov :qword (@ (+ :rcx ,(* 8 k))) 0)) (integer-range 0 +static-root-count+))))
 
@@ -516,12 +516,8 @@ memory lies between static space and NURSERY-BASE."
   `(;; Generations (GC.md 5): the arena [R13, R14) is divided into the nursery
     ;; (generation 0, 2U bytes), generations 1 and 2 (4U each), and two 10U spaces for
     ;; generation 3 (the second is the spare to-space of a major collection): 30U of 32 (D169).  Every region
-    ;; has a cons half and a vector half.  GC state block in static space: +8 U, +24 stack
-    ;; top, +40/+48 vector scan/free during a collection, +56 total collections (fixnum),
-    ;; +80 generation being collected, +88/+96 its source/destination entries, +104 highest
-    ;; generation to collect unconditionally, +112 verifier error count.  Generation table
-    ;; from +128, 64 bytes per generation: +0 base, +8 size, +16 cons free (the nursery's is
-    ;; R13), +24 vector free, +32 trigger (bytes per half), +40 collections (fixnum).
+    ;; has a cons half and a vector half.  The offsets are
+    ;; in kernel-tables.lisp.
     ;; Nothing checks for room while copying, so the triggers must: a generation holds at most its
     ;; trigger plus a whole cascade from below.  With a U nursery half and U/4 aging triggers that is
     ;; 1.25U and 1.5U of the aging halves' 2U, and 2.5U + 1.5U = 4U, the hard limit, in generation 3.
@@ -570,10 +566,7 @@ memory lies between static space and NURSERY-BASE."
     (mov :ecx ,+tls-slots+)
     (mov :rax ,(djos-constants:widetag :no-tls-value-marker))
     ,@(djos-sysraw:intrinsic-template :fill-words)
-    (mov :qword (@ (+ :r15 ,(thread-offset :cons-free))) 0)   ; empty: the first cons takes a chunk
-    (mov :qword (@ (+ :r15 ,(thread-offset :cons-end))) 0)
-    (mov :qword (@ (+ :r15 ,(thread-offset :boxed-free))) 0)  ; and the first small vector
-    (mov :qword (@ (+ :r15 ,(thread-offset :boxed-end))) 0)
+    ;; its cons and vector regions stay 0, empty: the first cons and small vector take a chunk
     (mov (@ (+ :r15 ,(thread-offset :self))) :r15)
     (mov :rax ,djos-constants:+nil-descriptor+)
     (mov (@ (+ :r15 ,(thread-offset :lisp-thread))) :rax)
@@ -667,7 +660,7 @@ the Lisp entry stays in RAX."
     ;; The boot linker patches low addresses; publish only high execution PCs.
     (mov :rbx ,djos-constants:+immobile-space-start+)
     (add :rax :rbx)
-    (push :rax)
+    (push :rax)                        ; the Lisp entry
     (mov :rax (@ ,*export-thunks*))
     (add (@ ,*export-thunks*) :rbx)
     (and :rax ,(- +large-page-bytes+))
@@ -676,12 +669,8 @@ the Lisp entry stays in RAX."
     (sub :r9 :rax)
     (mov :r8 :cr3)
     (call :map-alias)
-    (pop :rax)
     (lea :rsi (@ :loaded))
-    (push :rax)
     (call :serial-puts)
-    (pop :rax)
-    (push :rax)                        ; the Lisp entry
     (mov :rax (@ (+ :rsp #xA0)))       ; [RSP+#x98] before the push
     (mov ,(interrupt-field :heap-limit) :rax)
     (mov :rax (@ (+ :rsp #x98)))       ; [RSP+#x90]
@@ -747,8 +736,6 @@ and switch to it."
 cannot go on."
   `(,@(boot-stamp :kernel-startup)
     (xor :edx :edx)                    ; the entry's argument, the fixnum 0
-    (mov :rcx ,(static-address :gc-state))
-    (mov (@ (+ :rcx ,+gc-stack-top+)) :rsp)         ; stack top for the allocation trap's root scan
     (mov ,(thread-field :control-stack-high) :rsp)
     (call :rax)
     (sar :rdx 1)

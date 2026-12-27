@@ -13,8 +13,6 @@
 (defconstant +gc-first-object-table+ 16
   "GC state offset of the biased table base. Index by absolute card number to find the
 vector-area object covering the start of that card.")
-(defconstant +gc-stack-top+ 24
-  "GC state offset of the saved upper stack boundary for the bootstrap root scan.")
 (defconstant +gc-weak-head+ 32
   "GC state offset of the raw chain of copied weak pointers awaiting forwarding decisions.")
 (defconstant +gc-vector-scan+ 40
@@ -90,23 +88,21 @@ allocation trap, needs well under a kilobyte.")
 of handling the interrupt there.  More than +LOCK-STACK-RESERVE-BYTES+, so that a handler that takes
 the kernel lock is never refused it.")
 
-(defun descriptor-table-setup ()
-  "Installs a GDT (null, 64-bit code #x08, data #x10, TSS #x18), a TSS whose IST 1 is a stack of
-+IST-BYTES+, and an IDT whose first 32 vectors push their number and jump to :ISR-COMMON, which
-panics (vectors in *IST-VECTORS* switch to IST 1 first).  Uses two pages and the IST stack from the
-boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the TSS at +128."
-  `((add :r15 ,+hw-page-mask+)
-    (and :r15 ,(- +hw-page-bytes+))
-    (mov :r9 :r15)                       ; page 1: GDT, then GDTR at +64 and IDTR at +80
-    (lea :rdi (@ (+ :r9 ,+hw-page-bytes+)))         ; page 2: IDT
-    (add :r15 ,(+ 8192 +ist-bytes+))
-    ;; the TSS: zeroed, IST 1 = top of the stack just taken, no I/O permission bitmap
-    ,@(mapcar (lambda (offset) `(mov :qword (@ (+ :r9 ,offset)) 0)) (integer-range 128 232 8))
-    (mov (@ (+ :r9 ,(+ 128 36))) :r15)
-    (mov :word (@ (+ :r9 ,(+ 128 102))) 104)
-    ;; its descriptor at #x18: limit 103, base r9+128, type #x89 (present, available 64-bit TSS)
-    (lea :rcx (@ (+ :r9 128)))
-    (mov :rax :rcx)
+(defun vector-mask (vectors)
+  "The 32-bit set of the exception VECTORS."
+  (fold-left (lambda (mask vector) (logior mask (ash 1 vector))) 0 vectors))
+
+(defparameter *error-code-vector-mask* (vector-mask '(8 10 11 12 13 14 17 21 29 30))
+  "The exceptions whose frame begins with an error code.")
+
+(defparameter *contained-vector-mask* (vector-mask '(0 3 4 5 6 7 11 12 13 14 16 17 19))
+  "The exceptions a program's own code can raise (#DE, #BP, #OF, #BR, #UD, #NM, #NP, #SS, #GP, #PF, #MF, #AC, #XM), which
+end its thread only (D79); NMI, #DF, #MC and the rest halt.")
+
+(defun tss-descriptor ()
+  "LAP that makes in RAX the low half of the descriptor of the TSS at RCX: limit 103, type #x89 (present, available
+64-bit TSS).  Clobbers RDX."
+  '((mov :rax :rcx)
     (and :eax #xFFFF)
     (shl :rax 16)
     (or :rax 103)
@@ -121,7 +117,53 @@ boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the
     (shr :rdx 24)
     (and :edx #xFF)
     (shl :rdx 56)
-    (or :rax :rdx)
+    (or :rax :rdx)))
+
+(defun reload-segments (label)
+  "LAP that reloads CS, by a far return to LABEL, the data segments and TR from the GDT just loaded.  Clobbers RAX."
+  `((lea :rax (@ ,label))
+    (push 8)
+    (push :rax)
+    (:data :byte #x48 #xCB)             ; retfq
+    (:label ,label)
+    (mov :eax #x10)
+    (mov :ds :ax)
+    (mov :es :ax)
+    (mov :ss :ax)
+    (mov :eax #x18)
+    (ltr :ax)))
+
+(defun running-guard (prefix)
+  "LAP that puts the address of the running thread's stack guard in RCX, thread 0's before the scheduler starts; 0
+without one.  Its labels begin with PREFIX."
+  (let ((zero (intern (concatenate 'string prefix "-THREAD-ZERO") "KEYWORD"))
+        (done (intern (concatenate 'string prefix "-GUARD") "KEYWORD")))
+    `((cmp :qword ,(interrupt-field :scheduler) 0)
+      (je ,zero)
+      (mov :rcx ,(cpu-field :current-thread))
+      (mov :rcx (@ (+ :rcx ,(thread-offset :control-stack-guard))))
+      (jmp ,done)
+      (:label ,zero)
+      (mov :rcx ,(console :guard))
+      (:label ,done))))
+
+(defun descriptor-table-setup ()
+  "Installs a GDT (null, 64-bit code #x08, data #x10, TSS #x18), a TSS whose IST 1 is a stack of
++IST-BYTES+, and an IDT whose first 32 vectors push their number and jump to :ISR-COMMON, which
+panics (vectors in *IST-VECTORS* switch to IST 1 first).  Uses two pages and the IST stack from the
+boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the TSS at +128."
+  `((add :r15 ,+hw-page-mask+)
+    (and :r15 ,(- +hw-page-bytes+))
+    (mov :r9 :r15)                       ; page 1: GDT, then GDTR at +64 and IDTR at +80
+    (lea :rdi (@ (+ :r9 ,+hw-page-bytes+)))         ; page 2: IDT
+    (add :r15 ,(+ 8192 +ist-bytes+))
+    ;; the TSS: zeroed, IST 1 = top of the stack just taken, no I/O permission bitmap
+    ,@(mapcar (lambda (offset) `(mov :qword (@ (+ :r9 ,offset)) 0)) (integer-range 128 232 8))
+    (mov (@ (+ :r9 ,(+ 128 36))) :r15)
+    (mov :word (@ (+ :r9 ,(+ 128 102))) 104)
+    ;; its descriptor at #x18
+    (lea :rcx (@ (+ :r9 128)))
+    ,@(tss-descriptor)
     (mov (@ (+ :r9 24)) :rax)
     (shr :rcx 32)
     (mov (@ (+ :r9 32)) :rcx)
@@ -175,17 +217,7 @@ boot heap (R15).  Page 1 holds the GDT, the GDTR at +64, the IDTR at +80 and the
     (cmp :r8d 256)
     (jb :idt-irq-loop)
     (lgdt (@ (+ :r9 64)))
-    (lea :rax (@ :gdt-reloaded))
-    (push 8)
-    (push :rax)
-    (:data :byte #x48 #xCB)             ; retfq: reloads CS
-    (:label :gdt-reloaded)
-    (mov :eax #x10)
-    (mov :ds :ax)
-    (mov :es :ax)
-    (mov :ss :ax)
-    (mov :eax #x18)
-    (ltr :ax)
+    ,@(reload-segments :gdt-reloaded)
     (lidt (@ (+ :r9 80)))))
 
 (defun isr-label (vector)
@@ -204,14 +236,7 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
                          (jne :isr-14-user)
                          ,@(region-fault-check)
                          ;; the running thread's guard (thread 0's before the scheduler starts)
-                         (cmp :qword ,(interrupt-field :scheduler) 0)
-                         (je :isr-14-thread-zero)
-                         (mov :rcx ,(cpu-field :current-thread))
-                         (mov :rcx (@ (+ :rcx ,(thread-offset :control-stack-guard))))
-                         (jmp :isr-14-guard)
-                         (:label :isr-14-thread-zero)
-                         (mov :rcx ,(console :guard))
-                         (:label :isr-14-guard)
+                         ,@(running-guard "ISR-14")
                          (test :rcx :rcx)
                          (je :isr-14-panic)
                          (mov :rax :cr2)
@@ -254,14 +279,7 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     ;; Clobbers RCX.
     (:label :stack-reserve-check)
     (push :rax)
-    (cmp :qword ,(interrupt-field :scheduler) 0)
-    (je :stack-reserve-thread-zero)
-    (mov :rcx ,(cpu-field :current-thread))
-    (mov :rcx (@ (+ :rcx ,(thread-offset :control-stack-guard))))
-    (jmp :stack-reserve-guard)
-    (:label :stack-reserve-thread-zero)
-    (mov :rcx ,(console :guard))
-    (:label :stack-reserve-guard)
+    ,@(running-guard "STACK-RESERVE")
     (test :rcx :rcx)
     (je :stack-reserve-none)
     (add :rcx ,+large-page-bytes+)                  ; the stack's end, just above its guard
@@ -295,9 +313,7 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     (jb :eoi-in-service-register)
     (jmp :eoi-in-service-done)
     (:label :eoi-in-service-eoi)
-    (mov :ecx #xB0)
-    (xor :eax :eax)
-    (call :lapic-write)
+    (end-of-interrupt)
     (sub :edx 1)
     (jne :eoi-in-service-scan)
     (:label :eoi-in-service-done)
@@ -310,19 +326,18 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     ;; vector, RIP and CR2 and halts.  Contained (D79): an exception a thread other than thread 0
     ;; takes in compiled code, outside kernel text, ends that thread only (:TRAP-RECOVER), like a
     ;; stack overflow.  Not while its CPU holds the kernel lock (D190): such code is the kernel's, whatever
-    ;; text it is in, and what the lock guards may be half changed.  Only the vectors a program's own code can raise qualify (#DE, #BP, #OF,
-    ;; #BR, #UD, #NM, #NP, #SS, #GP, #PF, #MF, #AC, #XM); NMI, #DF, #MC and the rest still halt.
+    ;; text it is in, and what the lock guards may be half changed.
     (:label :isr-common)
     ;; from ring 3 (D86), one of the vectors a program's own code raises: to Lisp, as a system
     ;; call is (:USER-FAULT)
     (push :rax)
     (push :rcx)
     (mov :rcx (@ (+ :rsp 16)))           ; the vector
-    (mov :eax #xB78F9)                   ; vectors 0, 3-7, 11-14, 16, 17 and 19
+    (mov :eax ,*contained-vector-mask*)
     (shr :eax :cl)
     (test :al 1)
     (je :isr-common-kernel)
-    (mov :eax #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (mov :eax ,*error-code-vector-mask*)
     (shr :eax :cl)
     (and :eax 1)
     (shl :eax 3)
@@ -340,11 +355,11 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     (mov :rcx (@ :rsp))
     (cmp :rcx 32)
     (jae :isr-common-panic)
-    (mov :edx #xB78F9)                   ; vectors 0, 3-7, 11-14, 16, 17 and 19
+    (mov :edx ,*contained-vector-mask*)
     (shr :edx :cl)
     (test :dl 1)
     (je :isr-common-panic)
-    (mov :edx #x60227D00)
+    (mov :edx ,*error-code-vector-mask*)
     (shr :edx :cl)
     (lea :rax (@ (+ :rsp 8)))
     (test :dl 1)
@@ -379,7 +394,7 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     (:label :hv-crash-report)
     (mov :rcx (@ (+ :rsp 8)))
     (mov :r8 :rcx)
-    (mov :edx #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (mov :edx ,*error-code-vector-mask*)
     (shr :edx :cl)
     (lea :rsi (@ (+ :rsp 16)))
     (xor :r10 :r10)
@@ -426,7 +441,7 @@ through :TRAP-RECOVER, which ends the thread, not a panic."
     (:label :isr-common-details)
     (serial-message :panic-rip)
     (mov :rcx (@ (+ :rsp 8)))
-    (mov :edx #x60227D00)                ; vectors 8, 10-14, 17, 21, 29 and 30 push an error code
+    (mov :edx ,*error-code-vector-mask*)
     (shr :edx :cl)
     (lea :rsi (@ (+ :rsp 16)))
     (test :dl 1)

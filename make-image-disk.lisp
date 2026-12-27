@@ -13,23 +13,13 @@
 ;;; of version 3 (saved under a listener kernel, which every listener disk has).
 ;;; RUN-QEMU.PS1 -Image boots the result.
 
-(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
-
-(defparameter cl-user::*djos-directory*
-  (make-pathname :name nil :type nil :version nil :defaults *load-truename*))
-
-(dolist (dir (list (merge-pathnames "../lap/" cl-user::*djos-directory*) cl-user::*djos-directory*))
-  (pushnew (truename dir) asdf:*central-registry* :test #'equal))
+(load (merge-pathnames "script-setup.lisp" *load-truename*))
 
 (ql:quickload "djos-clc/test" :silent t)
 
 (defvar cl-user::*image* nil)
 
-(flet ((octets (path)
-         (with-open-file (in path :element-type '(unsigned-byte 8))
-           (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8))))
-             (read-sequence b in)
-             b))))
+(flet ((octets (path) (funcall (find-symbol "READ-OCTETS-FILE" "DJOS-CLC-TEST") path)))
   (let ((image (if cl-user::*image*
                    (octets (merge-pathnames cl-user::*image*))
                    (let ((data (merge-pathnames "data/djos-data.vhdx" cl-user::*djos-directory*)))

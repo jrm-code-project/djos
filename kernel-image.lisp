@@ -153,8 +153,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (mov :r8 (@ ,(snapshot-cell 24)))
       (call :snapshot-half)
       (add :qword ,(interrupt-field :tlb-generation) 1)
-      (mov :rax :cr3)
-      (mov :cr3 :rax)
+      (flush-tlb :rax)
       (pop :rdx)
       (pop :rsi)
       (pop :rdi)
@@ -241,8 +240,8 @@ for one byte followed by K zero bytes, without initial or final inversion."
       ;; primitive, so no collection runs meanwhile).  The saved heap is copied to the free ends of
       ;; generation 3's halves and its pointers relocated; a closure's entry inside a member's saved
       ;; text moves with the member's load address; then static root slots 0-4 (the packages, so every
-      ;; symbol) come from the image; a version 2 image (CLC's, D65) also sets slots 10, 11 and 13 (the
-      ;; package registry, the error handler, the startup function).  Nothing is overwritten: the old
+      ;; symbol) come from the image; a version 2 image (CLC's, D65) also sets slots 9, 10, 11 and 13 (the
+      ;; array layout, the package registry, the error handler, the startup function).  Nothing is overwritten: the old
       ;; heap becomes garbage.  Returns 0, or 1 if a half of generation 3 would pass 3.5U: the
       ;; generations below deliver at most 1.5U more before a major collection, and a half is 5U
       ;; (D207).  Holds the kernel lock.
@@ -760,14 +759,12 @@ staged in RAM).  With KERNEL-FILE it also reads the kernel's own file, \\EFI\\BO
     (lea :rdx (@ :simple-fs-guid))
     (lea :r8 (@ (+ :rsp #x68)))
     (efi-call-checked bs-handle-protocol :esp-none)
-    ,@(if kernel-file
-          `((mov :rax (@ (+ :rsp #x68)))
-            (mov (@ (+ :rsp #xF0)) :rax)
-            ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
-            (mov :rax (@ (+ :rsp #xF0)))
-            (mov (@ (+ :rsp #x68)) :rax)
-            ,@(uefi-read-file "kernel-file" :kernel-file-name #xA8 #xB0))
-          (uefi-read-file "esp-file" :warm-file-name #x78 #x80))
+    ,@(when kernel-file '((mov :rax (@ (+ :rsp #x68))) (mov (@ (+ :rsp #xF0)) :rax)))
+    ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
+    ,@(when kernel-file
+        `((mov :rax (@ (+ :rsp #xF0)))
+          (mov (@ (+ :rsp #x68)) :rax)
+          ,@(uefi-read-file "kernel-file" :kernel-file-name #xA8 #xB0)))
     (:label :esp-none)))
 
 (defun image-search-routine ()
@@ -839,7 +836,7 @@ above the memory map, not the still firmware-owned static space. Clobbers flags.
          (destination (if (< index 8) `(@ (+ :rsp ,(+ #x8000 16 (* 8 index))))
                           `(@ ,(djos-constants:boot-stamp-address phase)))))
     `((push :rax) (push :rdx)
-      (rdtsc) (shl :rdx 32) (or :rax :rdx) (shr :rax 2)
+      (read-tsc) (shr :rax 2)
       (mov ,destination :rax)
       (pop :rdx) (pop :rax))))
 

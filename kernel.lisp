@@ -14,18 +14,17 @@
   (:import-from "DJOS-KERNEL-SYS" "MAP-PAGE-TABLE-LEVELS" "ENSURE-PAGE-DIRECTORY-ENTRY"
                 "SAVE-FRAME-REGISTERS" "RESTORE-FRAME-REGISTERS")
   (:import-from "DJOS-CONSTANTS" "STATIC-ADDRESS" "STATIC-ROOT-ADDRESS"
-                "+HW-PAGE-SHIFT+" "+HW-PAGE-BYTES+" "+HW-PAGE-MASK+" "+HW-PAGE-WORDS+"
+                "+HW-PAGE-SHIFT+" "+HW-PAGE-BYTES+" "+HW-PAGE-MASK+"
                 "+PT-ENTRIES+" "+LARGE-PAGE-BYTES+" "+LARGE-PAGE-MASK+"
                 "+LARGE-PAGE-SHIFT+" "+PDPT-SHIFT+"
                 "+GC-COUNT-OFFSET+" "+GC-UNIT+" "+STATIC-ROOT-COUNT+" "+CARD-SHIFT+" "+CARD-BYTES+"
                 "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
-                "+BOOT-MEMBER-BYTES+" "+SNAPSHOT-HEADER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
-                "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
-                "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
+                "+BOOT-MEMBER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
+                "CONSOLE-OFFSET" "INTERRUPT-OFFSET" "CPU-OFFSET" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
-                "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-OWNED+" "+PTE-REGION+"
-                "+THREAD-BLOCK-BYTES+" "+THREAD-STACK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"
+                "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+"
+                "+THREAD-BLOCK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"
                 "*KEYBOARD-LAYOUTS*")
   (:export "KERNEL-PROGRAM" "BUILD-KERNEL!"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
@@ -70,6 +69,25 @@ runs side by side (run-tests.lisp's children, which set DJOS_QEMU_PORT_OFFSET) d
 
 (lap:deflapmacro serial-decimal (suffix)
   `((call :serial-put-decimal) (serial-message ,suffix)))
+
+(lap:deflapmacro read-tsc ()
+  '((rdtsc) (shl :rdx 32) (or :rax :rdx)))
+
+;;; Reloads CR3, which drops this CPU's TLB entries but for the global ones.
+(lap:deflapmacro flush-tlb (scratch)
+  `((mov ,scratch :cr3) (mov :cr3 ,scratch)))
+
+;;; Writes the local APIC's EOI register; clobbers EAX and ECX.
+(lap:deflapmacro end-of-interrupt ()
+  '((mov :ecx #xB0) (xor :eax :eax) (call :lapic-write)))
+
+;;; The size of a heap object whose length, untagged, is in REGISTER: header, length and data, a multiple of 16 bytes.
+(lap:deflapmacro word-object-bytes (register)
+  `((add ,register 3) (and ,register -2) (shl ,register 3)))
+
+;;; The same for strings, which end in a zero byte, and octet vectors.
+(lap:deflapmacro byte-object-bytes (register)
+  `((add ,register 16) (and ,register -16) (add ,register 16)))
 
 (defun crlf (string)
   "STRING followed by a carriage return and a line feed."
@@ -239,6 +257,27 @@ page (2 MiB and a little) and the alignment of each to 2 MiB.")
 (defconstant +high-map-limit+ #x8000000000
   "D90: memory is identity-mapped below this (PML4 slot 0, 512 GiB, which slot 65 aliases).")
 
+(defun record-high-region (limit end next)
+  "LAP that records the memory from RAX to RCX, cut off at LIMIT, in :HIGH-REGIONS; it goes to NEXT if there is none or the
+table is full.  END is a label of its own.  Clobbers RDX."
+  `((mov :rdx ,limit)
+    (cmp :rcx :rdx)
+    (jbe ,end)
+    (mov :rcx :rdx)
+    (:label ,end)
+    (cmp :rax :rcx)
+    (jae ,next)
+    (mov :rdx ,(interrupt-field :high-count))
+    (cmp :rdx ,+high-regions+)
+    (jae ,next)
+    (add :qword ,(interrupt-field :high-count) 1)
+    (shl :rdx ,djos-constants:+region-entry-shift+)
+    (add :rdx ,(interrupt-address :high-regions))
+    (mov (@ :rdx) :rax)
+    (mov (@ (+ :rdx ,djos-constants:+region-end+)) :rcx)
+    (mov :qword (@ (+ :rdx ,djos-constants:+region-counts+)) 0)
+    (mov (@ (+ :rdx ,djos-constants:+region-next+)) :rax)))
+
 (defun page-table-setup ()
   "Builds DJOS's own page tables in the boot heap and loads CR3.  Everything is identity-mapped with
 2 MiB pages by :MAP-RANGE: physical 0-4 GiB, the 2 MiB pages around the kernel image and the stack
@@ -315,23 +354,7 @@ map at +#x100).  R8 = PML4."
       (jae :map-high-start)
       (mov :rax :rdx)
       (:label :map-high-start)
-      (mov :rdx ,+high-map-limit+)
-      (cmp :rcx :rdx)
-      (jbe :map-high-end)
-      (mov :rcx :rdx)
-      (:label :map-high-end)
-      (cmp :rax :rcx)
-      (jae :map-runtime-next)
-      (mov :rdx ,(interrupt-field :high-count))
-      (cmp :rdx ,+high-regions+)
-      (jae :map-runtime-next)
-      (add :qword ,(interrupt-field :high-count) 1)
-      (shl :rdx ,djos-constants:+region-entry-shift+)
-      (add :rdx ,(interrupt-address :high-regions))
-      (mov (@ :rdx) :rax)
-      (mov (@ (+ :rdx ,djos-constants:+region-end+)) :rcx)
-      (mov :qword (@ (+ :rdx ,djos-constants:+region-counts+)) 0)
-      (mov (@ (+ :rdx ,djos-constants:+region-next+)) :rax)
+      ,@(record-high-region +high-map-limit+ :map-high-end :map-runtime-next)
       (call :map-range)
       (:label :map-runtime-next)
       (add :r9 (@ (+ :rsp #x38)))
@@ -363,23 +386,7 @@ map at +#x100).  R8 = PML4."
       (add :rax ,+large-page-mask+)
       (and :rax ,(- +large-page-bytes+))
       (and :rcx ,(- +large-page-bytes+))
-      (mov :rdx #x100000000)
-      (cmp :rcx :rdx)
-      (jbe :map-low-end)
-      (mov :rcx :rdx)
-      (:label :map-low-end)
-      (cmp :rax :rcx)
-      (jae :map-low-next)
-      (mov :rdx ,(interrupt-field :high-count))
-      (cmp :rdx ,+high-regions+)
-      (jae :map-low-next)
-      (add :qword ,(interrupt-field :high-count) 1)
-      (shl :rdx ,djos-constants:+region-entry-shift+)
-      (add :rdx ,(interrupt-address :high-regions))
-      (mov (@ :rdx) :rax)
-      (mov (@ (+ :rdx ,djos-constants:+region-end+)) :rcx)
-      (mov :qword (@ (+ :rdx ,djos-constants:+region-counts+)) 0)
-      (mov (@ (+ :rdx ,djos-constants:+region-next+)) :rax)
+      ,@(record-high-region #x100000000 :map-low-end :map-low-next)
       (:label :map-low-next)
       (add :r9 (@ (+ :rsp #x38)))
       (cmp :r9 (@ (+ :rsp #x28)))
@@ -642,8 +649,7 @@ RSP and R12-R15; the compiled caller saves the rest."
     (mov :qword ,(console :map-extra) #x18)
     (call :map-range)
     (mov :qword ,(console :map-extra) 0)
-    (mov :rax :cr3)
-    (mov :cr3 :rax)
+    (flush-tlb :rax)
     (pop :rax)
     (cmp :qword ,(interrupt-field :scheduler) 0)
     (je :map-mmio-done)

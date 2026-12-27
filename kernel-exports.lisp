@@ -62,8 +62,7 @@ names it.")
 (defconstant +member-limit+ 64
   "Maximum number of COFF members the boot linker can record in the fixed-size static member table.")
 (defparameter *boot-member-count* (static-address :boot-member-count)
-  "The number of members the kernel linked at boot, just below the member table.  Since D97 the kernel
-links only at boot (the runtime's FASLOAD links later units itself), so it equals the member count.")
+  "The address of the number of members the kernel linked at boot; the runtime's FASLOAD links the later ones.")
 (defparameter *image-scratch* (static-address :image-scratch)
   "Twelve words of scratch for :IMAGE-SNAPSHOT and :IMAGE-INSTALL (SAVE-RESTORE.md 8).")
 (defparameter *export-thunks* (static-address :export-thunks)
@@ -72,12 +71,12 @@ the order of *KERNEL-EXPORTS*, immediately before the boot code.  GENESIS-RESOLV
 routine: linked code lives in the boot heap and reaches it with REL32, but UEFI may load the kernel
 image more than 2 GiB above the boot heap (any machine with more than about 2 GiB below 4 GiB).")
 (defparameter *boot-info* (static-address :boot-info)
-  "The boot information block (BOOT.md 2, COLD.md 4.4), 80 bytes written right after ExitBootServices
-in every build: +0 magic \"DJOSBOOT\", +8 version (2), +16 address and +24 length of the warm bundle
+  "The boot information block (BOOT.md 2, COLD.md 4.4), 96 bytes written right after ExitBootServices
+in every build: +0 magic \"DJOSBOOT\", +8 version (3), +16 address and +24 length of the warm bundle
 the UEFI stage staged from \\warm.bundle on the boot volume (0 if none), +32 its CRC-32, +40 flags
 (bit 0: a warm bundle is present; bit 1: an image is present), +48 the physical address of the ACPI
 RSDP from the UEFI configuration table (0 if none; HAL.md H2), +56 address and +64 length of the image
-a kernel with an IMAGE-FILE staged from the first volume holding it (0 if none, D67), +72 its CRC-32.  Version 3 (D68): +80 address and +88 length of the kernel's own EFI file, which an image
+a kernel with an IMAGE-FILE staged from the first volume holding it (0 if none, D67), +72 its CRC-32, +80 address and +88 length of the kernel's own EFI file, which an image
 saved by this kernel carries (0 if unknown).")
 (defparameter *boot-info-magic*
   (let ((name "DJOSBOOT") (word 0))

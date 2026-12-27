@@ -10,15 +10,11 @@
 (def-suite gc-sim :description "Copying collector simulation (STRATEGY.md M4 step 1)")
 (in-suite gc-sim)
 
-(defun fixnum-of (n)
-  "The descriptor of the fixnum N."
-  (* 2 n))
-
 (defun build-list (heap numbers)
   "The descriptor of a new list of the integers NUMBERS in HEAP."
   (let ((list +nil-descriptor+))
     (dolist (n (reverse numbers) list)
-      (setf list (sim-allocate-cons heap (fixnum-of n) list)))))
+      (setf list (sim-allocate-cons heap (fixnum-descriptor n) list)))))
 
 (defun read-list (heap descriptor)
   "The integers in the simulated list DESCRIPTOR of HEAP."
@@ -49,7 +45,7 @@
   (let* ((heap (make-sim-heap))
          (shared (build-list heap '(9)))
          (a (sim-allocate-cons heap shared shared))
-         (cycle (sim-allocate-cons heap (fixnum-of 1) +nil-descriptor+)))
+         (cycle (sim-allocate-cons heap (fixnum-descriptor 1) +nil-descriptor+)))
     (sim-rplacd heap cycle cycle)
     (sim-set-root heap 0 a)
     (sim-set-root heap 1 cycle)
@@ -57,7 +53,7 @@
     (let ((a (sim-root heap 0)) (cycle (sim-root heap 1)))
       (is (= (sim-car heap a) (sim-cdr heap a)))
       (is (= cycle (sim-cdr heap cycle)))
-      (is (= (fixnum-of 9) (sim-car heap (sim-car heap a)))))
+      (is (= (fixnum-descriptor 9) (sim-car heap (sim-car heap a)))))
     (is (sim-verify heap))))
 
 (test immediates-are-not-moved
@@ -93,7 +89,7 @@
             (0 (let ((n (random 1000 state)))
                  (attempt (lambda ()
                             (sim-set-root heap root
-                                          (sim-allocate-cons heap (fixnum-of n)
+                                          (sim-allocate-cons heap (fixnum-descriptor n)
                                                              (sim-root heap root)))))
                  (push n (aref model root))))
             (1 (when (aref model root)

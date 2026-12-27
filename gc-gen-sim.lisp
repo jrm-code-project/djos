@@ -149,14 +149,6 @@ either half before a collection."
            :start1 (- to +arena-base+) :start2 (- from +arena-base+)
            :end2 (+ (- from +arena-base+) count)))
 
-(defun tag-of (descriptor)
-  "The lowtag of DESCRIPTOR."
-  (logand descriptor +lowtag-mask+))
-
-(defun pointer? (descriptor)
-  "Whether DESCRIPTOR points to an object: its two low bits are set."
-  (= (logand descriptor 3) 3))
-
 (defun car-address (descriptor)
   "The address of the car of the cons DESCRIPTOR."
   (- descriptor +list-lowtag+))
@@ -210,16 +202,14 @@ either half before a collection."
     (:vector (* 8 (logand (+ n 3) -2)))
     (:string (+ 16 (logand (+ n 16) -16)))))
 
-(defun header-bytes (heap address)
-  "Size of the vector or string object at ADDRESS, from its header."
-  (let ((n (ash (word heap (+ address 8)) -1)))
-    (if (= (word heap address) (widetag :simple-base-string))
-        (object-bytes :string n)
-        (object-bytes :vector n))))
-
 (defun string-object? (heap address)
   "Whether the object at ADDRESS of HEAP is a string."
   (= (word heap address) (widetag :simple-base-string)))
+
+(defun header-bytes (heap address)
+  "Size of the vector or string object at ADDRESS, from its header."
+  (let ((n (ash (word heap (+ address 8)) -1)))
+    (object-bytes (if (string-object? heap address) :string :vector) n)))
 
 (defun allocate-object! (heap kind n)
   "Allocate an object of KIND and N elements in HEAP's nursery, or in generation 3 when it is larger than half
@@ -272,12 +262,8 @@ full."
   (set-word! heap (car-address descriptor) value))
 
 (defun gen-vector-length (heap descriptor)
-  "The length of the vector DESCRIPTOR in HEAP."
+  "The length of the vector or string DESCRIPTOR in HEAP."
   (ash (word heap (+ (object-address descriptor) 8)) -1))
-
-(defun gen-string-length (heap descriptor)
-  "The length of the string DESCRIPTOR in HEAP."
-  (gen-vector-length heap descriptor))
 
 (defun element-address (heap descriptor index)
   "The address of element INDEX of the vector DESCRIPTOR in HEAP; an error out of range."
@@ -296,12 +282,12 @@ full."
 
 (defun gen-schar (heap descriptor index)
   "The code of character INDEX of the string DESCRIPTOR in HEAP."
-  (unless (< -1 index (gen-string-length heap descriptor)) (error "Index ~D out of range" index))
+  (unless (< -1 index (gen-vector-length heap descriptor)) (error "Index ~D out of range" index))
   (aref (gen-heap/memory heap) (- (+ (object-address descriptor) 16 index) +arena-base+)))
 
 (defun gen-string-set! (heap descriptor index code)
   "Store the character code CODE at INDEX of the string DESCRIPTOR in HEAP."
-  (unless (< -1 index (gen-string-length heap descriptor)) (error "Index ~D out of range" index))
+  (unless (< -1 index (gen-vector-length heap descriptor)) (error "Index ~D out of range" index))
   (setf (aref (gen-heap/memory heap) (- (+ (object-address descriptor) 16 index) +arena-base+))
         (ldb (byte 8 0) code)))
 
@@ -316,7 +302,7 @@ full."
 
 (defun gen-generation-of (heap descriptor)
   "0-3 for a pointer into a generation, else -1."
-  (let ((index (and (pointer? descriptor)
+  (let ((index (and (pointer-descriptor? descriptor)
                     (region-index-of heap (- descriptor (tag-of descriptor))))))
     (if (and index (< index 4)) index -1)))
 
@@ -369,7 +355,7 @@ full."
                ;; generation than the one holding it (card 3) or not (card 2 if it was dirty)
                (let ((new (evacuate (word heap address))))
                  (set-word! heap address new)
-                 (if (and (pointer? new) (<= +arena-base+ new) (< new threshold))
+                 (if (and (pointer-descriptor? new) (<= +arena-base+ new) (< new threshold))
                      (set-card-state! heap address 3)
                      (when (= (card-state heap address) +card-dirty+)
                        (set-card-state! heap address 2)))))
@@ -468,7 +454,7 @@ and first-object table entries that do not name the object covering the card sta
   (let ((errors 0))
     (labels ((check-slot (slot generation)
                (let ((value (word heap slot)))
-                 (when (and (pointer? value) (<= +arena-base+ value))
+                 (when (and (pointer-descriptor? value) (<= +arena-base+ value))
                    (let ((j (region-index-of heap (- value (tag-of value)))))
                      (when j
                        (let ((target (region heap j)))
@@ -510,7 +496,7 @@ and first-object table entries that do not name the object covering the card sta
                         (incf errors))))
                   (incf address size)))))))
       (map nil (lambda (descriptor)
-                 (when (and (pointer? descriptor) (<= +arena-base+ descriptor)
+                 (when (and (pointer-descriptor? descriptor) (<= +arena-base+ descriptor)
                             (not (<= 0 (gen-generation-of heap descriptor) 3)))
                    (incf errors)))
            (gen-heap/roots heap)))

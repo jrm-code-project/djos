@@ -112,6 +112,18 @@ of individual insertions. Keep the downloaded source intact and cache the port."
              (string= "series" (asdf:component-name (asdf:component-system file))))
     (import 'djos-let:compiler-let "SERIES")))
 
+(defun read-octets (file)
+  "FILE's octets."
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (let ((data (make-array (file-length in) :element-type '(unsigned-byte 8))))
+      (read-sequence data in)
+      data)))
+
+(defun write-octets (file octets)
+  "Writes OCTETS as FILE, in place of an older one."
+  (with-open-file (out file :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
+    (write-sequence octets out)))
+
 (defun seed-dist ()
   "Copies the dist's index files from the boot volume (/boot-volume/quicklisp/dists/quicklisp/, put
 there by the disk build) into the home's dists/quicklisp/ unless the home has a dist already, so
@@ -121,21 +133,8 @@ the first QUICKLOAD needs no dist installation, only the archives of what it loa
     (when (and source (not (probe-file (merge-pathnames "distinfo.txt" target))))
       (ensure-directories-exist target)
       (dolist (name '("releases.txt" "systems.txt" "enabled.txt" "distinfo.txt"))
-        (let* ((from (merge-pathnames name (directory-namestring source)))
-               (octets (with-open-file (in from :element-type '(unsigned-byte 8))
-                         (let ((data (make-array (file-length in) :element-type '(unsigned-byte 8))))
-                           (read-sequence data in)
-                           data))))
-          (with-open-file (out (merge-pathnames name target) :direction :output :if-exists :supersede
-                                                             :element-type '(unsigned-byte 8))
-            (write-sequence octets out)))))))
-
-(defun read-octets (file)
-  "FILE's octets."
-  (with-open-file (in file :element-type '(unsigned-byte 8))
-    (let ((data (make-array (file-length in) :element-type '(unsigned-byte 8))))
-      (read-sequence data in)
-      data)))
+        (write-octets (merge-pathnames name target)
+                      (read-octets (merge-pathnames name (directory-namestring source))))))))
 
 (defun seed-local-projects ()
   "Copies the DJOS ports of systems the dist's own copies cannot load
@@ -157,9 +156,7 @@ Returns true when something was written."
                        (existing (probe-file destination)))
                   (unless (and existing (equalp octets (read-octets existing)))
                     (ensure-directories-exist destination)
-                    (with-open-file (out destination :direction :output :if-exists :supersede
-                                                     :element-type '(unsigned-byte 8))
-                      (write-sequence octets out))
+                    (write-octets destination octets)
                     (setf written t)))))
             (next (read-line in nil)))))
       ;; Include user projects too, even when the old index predates a

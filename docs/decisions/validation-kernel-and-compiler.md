@@ -5,6 +5,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The root directory's Lisp files are simplified (2026-12-27).
+  - Repeated kernel LAP is made by shared macros and generators (`each-cpu`, `evacuate-slots`, `flush-tlb`,
+    `end-of-interrupt`, `running-guard` and others). The boot disk and the data disk share the writers of the GPT, the
+    FAT32 boot sector and directory entries, and CRC-32 has a table. 14 constants nothing used are gone. With
+    these changes alone, six kernel variants, a disk image, a VHDX, a data disk and the 183 runtime units were
+    byte-identical.
+  - The kernel changed on purpose afterwards. `:world-stop` looks at the `parked` flags between its pauses, as
+    `:tlb-shootdown` does (D117), instead of always waiting 20,000 of them. `:note-object` returns at once for an
+    object that covers no card's start. Some redundant instructions are gone.
+  - A minor collection with three other CPUs busy took 57 to 270 microseconds, against 567 to 750 with the fixed wait
+    (300 collections a round, WHPX, each boot's slower first round left out).
+  - Passed under WHPX: the host suites, CLC-SMOKE, all of CLC-QEMU with 60-second stress tests, and CLC-SELFHOST.
+    Not run: CLC-ANSI, CLC-WINDOWS and the Hyper-V scripts.
 - The kernel's long generators and the system-call dispatch are split (TECHNICAL-DEBT.md 27, 2026-12-26).
   - Six kernel variants, the genesis unit and the runtime units are byte-identical before and after, but for `syscalls`, which
     changed on purpose, and `sequences`, which lost a dead function.

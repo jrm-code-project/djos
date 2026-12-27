@@ -52,7 +52,6 @@
   (is (= +first-object-base+ (+ +card-table-base+ (card-index +dynamic-space-size+))))
   (is (>= +region-base+ (expt 2 39)))
   (is (<= (+ +region-base+ +region-window-bytes+) +phys-map-base+))
-  (is (= +per-cpu-block-bytes+ (* 20 1024)))
   (is (< +thread-header-bytes+ +thread-block-bytes+)))
 
 (defun plist-split (plist)

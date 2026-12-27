@@ -26,13 +26,7 @@
                                      :environment (cons "DJOS_BUILD_HEAP=1" (sb-ext:posix-environ)))))
       (sb-ext:exit :code (sb-ext:process-exit-code child) :abort t))))
 
-(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
-
-(defparameter cl-user::*djos-directory*
-  (make-pathname :name nil :type nil :version nil :defaults *load-truename*))
-
-(dolist (dir (list (merge-pathnames "../lap/" cl-user::*djos-directory*) cl-user::*djos-directory*))
-  (pushnew (truename dir) asdf:*central-registry* :test #'equal))
+(load (merge-pathnames "script-setup.lisp" *load-truename*))
 
 (ql:quickload "djos-kernel" :silent t)
 ;; the keyboard layout the disks' console kernels start in (D84): the environment variable

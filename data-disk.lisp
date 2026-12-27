@@ -17,19 +17,21 @@ octets."
   (size 0 :type integer :read-only t)
   (blocks (make-hash-table) :type hash-table :read-only t))
 
-(defconstant +block-bytes+ (* 1024 1024))
+(defconstant +block-bytes+ (* 1024 1024) "The size of a SPARSE-DISK's blocks.")
 
 (defun sparse-block (disk b)
   "The octets of DISK's block number B, made zero when nothing was written there yet."
   (or (gethash b (sparse-disk/blocks disk))
       (setf (gethash b (sparse-disk/blocks disk))
-            (make-array +block-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))))
+            (make-octets +block-bytes+))))
 
 (defun sparse-put-octets (disk offset octets)
   "Write OCTETS at OFFSET of DISK."
-  (dotimes (i (length octets))
-    (let ((o (+ offset i)))
-      (setf (aref (sparse-block disk (floor o +block-bytes+)) (mod o +block-bytes+)) (aref octets i)))))
+  (do ((start 0))
+      ((>= start (length octets)))
+    (multiple-value-bind (b o) (floor (+ offset start) +block-bytes+)
+      (replace (sparse-block disk b) octets :start1 o :start2 start)
+      (incf start (- +block-bytes+ o)))))
 
 (defun sparse-put-integer (disk offset value bytes)
   "Write VALUE little-endian in BYTES octets at OFFSET of DISK."
@@ -39,7 +41,7 @@ octets."
 
 (defun sparse-octets (disk)
   "The whole disk as one octet vector (for small disks and the tests)."
-  (let ((v (make-array (sparse-disk/size disk) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((v (make-octets (sparse-disk/size disk))))
     (maphash (lambda (b octets) (replace v octets :start1 (* b +block-bytes+))) (sparse-disk/blocks disk))
     v))
 
@@ -47,7 +49,7 @@ octets."
   "Writes DISK as a raw image of its full size; returns PATHNAME."
   (ensure-directories-exist pathname)
   (with-open-file (stream pathname :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
-    (let ((zeros (make-array +block-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
+    (let ((zeros (make-octets +block-bytes+)))
       (dotimes (b (ceiling (sparse-disk/size disk) +block-bytes+))
         (write-sequence (or (gethash b (sparse-disk/blocks disk)) zeros) stream))))
   pathname)
@@ -78,51 +80,6 @@ so the data region starts on a 1 MiB boundary of the disk (DATA-DISK.md 2.1)."
     (list :first-lba first-lba :sectors sectors :sectors-per-cluster spc :reserved reserved
           :fat-sectors fat-sectors :clusters clusters :last-usable last-usable)))
 
-(defun put-gpt (disk total partitions disk-guid)
-  "A protective MBR and both GPTs on the sparse DISK of TOTAL sectors, for PARTITIONS, a list of
-(type-guid partition-guid first-lba last-lba name)."
-  (let ((mbr (make-array +sector-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))
-        (entries (make-array (* +gpt-entries+ +gpt-entry-bytes+) :element-type '(unsigned-byte 8)
-                                                                 :initial-element 0)))
-    (put-octets mbr 446 #(#x00 #x00 #x02 #x00 #xEE #xFF #xFF #xFF))
-    (put-integer mbr 454 1 4)
-    (put-integer mbr 458 (min (1- total) #xFFFFFFFF) 4)
-    (put-octets mbr 510 #(#x55 #xAA))
-    (sparse-put-octets disk 0 mbr)
-    (do ((tail partitions (cdr tail))
-         (e 0 (+ e +gpt-entry-bytes+)))
-        ((endp tail))
-      (destructuring-bind (type guid first last name) (car tail)
-        (put-octets entries e (guid-octets type))
-        (put-octets entries (+ e 16) (guid-octets guid))
-        (put-integer entries (+ e 32) first 8)
-        (put-integer entries (+ e 40) last 8)
-        (dotimes (i (length name))
-          (put-integer entries (+ e 56 (* 2 i)) (char-code (char name i)) 2))))
-    (let ((entries-crc (crc32 entries)))
-      (sparse-put-octets disk (* 2 +sector-bytes+) entries)
-      (sparse-put-octets disk (* (- total 1 +gpt-entry-sectors+) +sector-bytes+) entries)
-      (flet ((header (my-lba alternate-lba entries-lba)
-               (let ((h (make-array 92 :element-type '(unsigned-byte 8) :initial-element 0)))
-                 (put-ascii h 0 "EFI PART")
-                 (put-integer h 8 #x00010000 4)
-                 (put-integer h 12 92 4)
-                 (put-integer h 24 my-lba 8)
-                 (put-integer h 32 alternate-lba 8)
-                 (put-integer h 40 (+ 2 +gpt-entry-sectors+) 8)
-                 (put-integer h 48 (- total 2 +gpt-entry-sectors+) 8)
-                 (put-octets h 56 (guid-octets disk-guid))
-                 (put-integer h 72 entries-lba 8)
-                 (put-integer h 80 +gpt-entries+ 4)
-                 (put-integer h 84 +gpt-entry-bytes+ 4)
-                 (put-integer h 88 entries-crc 4)
-                 (put-integer h 16 (crc32 h) 4)
-                 (sparse-put-octets disk (* my-lba +sector-bytes+) h))))
-        (header 1 (1- total) 2)
-        (header (1- total) 1 (- total 1 +gpt-entry-sectors+))))))
-
-;;; Long names (DATA-DISK.md 6.3): SHORT-NAME?, ALIAS-SHORT-NAME and LFN-ENTRIES are in DISK-IMAGE.LISP.
-
 (defun make-data-disk (&key (size-mib 1024) (cluster-bytes 4096) (label "DJOSDATA") files)
   "A SPARSE-DISK holding an empty DJOS data volume (see the file header) of SIZE-MIB MiB, or one
 with FILES, a list of (\"name\" . octets), in its root directory (for the tests).  A name that is
@@ -136,19 +93,11 @@ not an upper-case 8.3 name is stored as a long name with an 8.3 alias.  The volu
          (clusters (getf g :clusters))
          (fat (list #x0FFFFFF8 +fat32-eoc+ +fat32-eoc+))   ; media, clean and no-error bits, root
          (next 3)
-         (root (make-array cluster-bytes :element-type '(unsigned-byte 8) :initial-element 0)))
+         (root (make-octets cluster-bytes)))
     (flet ((cluster-offset (c) (+ base (* (+ reserved (* +fat-count+ fat-sectors)) +sector-bytes+)
                                   (* (- c 2) cluster-bytes)))
-           (entry (offset name attributes cluster size)
-             (put-ascii root offset name)
-             (setf (aref root (+ offset +fat-attr-offset+)) attributes)
-             (destructuring-bind (year month day hour minute second) *timestamp*
-               (dolist (field '(14 22)) (put-integer root (+ offset field) (fat-time hour minute second) 2))
-               (dolist (field '(16 18 24)) (put-integer root (+ offset field) (fat-date year month day) 2)))
-             (put-integer root (+ offset 20) (ldb (byte 16 16) cluster) 2)
-             (put-integer root (+ offset 26) (ldb (byte 16 0) cluster) 2)
-             (put-integer root (+ offset 28) size 4)))
-      (entry 0 (format nil "~11A" label) #x08 0 0)
+           (put (offset octets) (sparse-put-octets disk offset octets)))
+      (put-dirent root 0 (format nil "~11A" label) #x08 0 0)
       (let ((offset +fat-dirent-bytes+) (aliases 0))
         (dolist (file files)
           (let* ((name (car file))
@@ -159,7 +108,7 @@ not an upper-case 8.3 name is stored as a long name with an 8.3 alias.  The volu
             (when (> (+ offset (* +fat-dirent-bytes+ (1+ (length long)))) cluster-bytes)
               (error "Too many files for one root cluster."))
             (dolist (e long) (put-octets root offset e) (incf offset +fat-dirent-bytes+))
-            (entry offset name11 #x20 (if (plusp count) next 0) (length octets))
+            (put-dirent root offset name11 #x20 (if (plusp count) next 0) (length octets))
             (incf offset +fat-dirent-bytes+)
             (when (plusp count)
               (sparse-put-octets disk (cluster-offset next) octets)
@@ -175,46 +124,13 @@ not an upper-case 8.3 name is stored as a long name with an 8.3 alias.  The volu
              (i 0 (1+ i)))
             ((endp tail))
           (sparse-put-integer disk (+ base (* (+ reserved (* copy fat-sectors)) +sector-bytes+) (* 4 i))
-                              (car tail) 4))))
-    ;; boot sector and FSInfo, each with its backup at sector 6 / 7
-    (dolist (sector '(0 6))
-      (let ((b (make-array +sector-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
-        (put-octets b 0 #(#xEB #x58 #x90))
-        (put-ascii b 3 "MSWIN4.1")
-        (put-integer b 11 +sector-bytes+ 2)
-        (setf (aref b 13) (getf g :sectors-per-cluster))
-        (put-integer b 14 reserved 2)
-        (setf (aref b 16) +fat-count+)
-        (setf (aref b 21) #xF8)
-        (put-integer b 24 63 2)
-        (put-integer b 26 255 2)
-        (put-integer b 28 (getf g :first-lba) 4)
-        (put-integer b 32 (getf g :sectors) 4)
-        (put-integer b 36 fat-sectors 4)
-        (put-integer b 44 2 4)                          ; root directory cluster
-        (put-integer b 48 1 2)                          ; FSInfo sector
-        (put-integer b 50 6 2)                          ; backup boot sector
-        (setf (aref b 64) #x80 (aref b 66) #x29)
-        (put-integer b 67 *data-volume-serial* 4)
-        (put-ascii b 71 (format nil "~11A" label))
-        (put-ascii b 82 "FAT32   ")
-        (put-octets b 90 #(#xFA #xF4 #xEB #xFD))
-        (put-octets b 510 #(#x55 #xAA))
-        (sparse-put-octets disk (+ base (* sector +sector-bytes+)) b)))
-    (let ((used (+ 1 (fold-left (lambda (sum file) (+ sum (ceiling (length (cdr file)) cluster-bytes)))
-                                   0 files))))
-      (dolist (sector '(1 7))
-        (let ((f (make-array +sector-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
-          (put-integer f 0 #x41615252 4)
-          (put-integer f 484 #x61417272 4)
-          (put-integer f 488 (- clusters used) 4)
-          (put-integer f 492 (+ 2 used) 4)
-          (put-integer f 508 #xAA550000 4)
-          (sparse-put-octets disk (+ base (* sector +sector-bytes+)) f))))
-    (put-gpt disk total
-             (list (list *basic-data-type-guid* *data-partition-guid* (getf g :first-lba)
-                         (+ (getf g :first-lba) (getf g :sectors) -1) "DJOS-DATA"))
-             *data-disk-guid*)
+                              (car tail) 4)))
+      (put-volume-sectors #'put g :oem "MSWIN4.1" :serial *data-volume-serial* :label label
+                          :free (- (+ clusters 2) next) :next next)
+      (put-gpt #'put total
+               (list (list *basic-data-type-guid* *data-partition-guid* (getf g :first-lba)
+                           (+ (getf g :first-lba) (getf g :sectors) -1) "DJOS-DATA"))
+               *data-disk-guid*))
     disk))
 
 (defun write-data-disk (pathname &rest options &key size-mib cluster-bytes label files)

@@ -41,7 +41,11 @@
 (defparameter *timestamp* '(2026 1 1 0 0 0)
   "Fixed modification time of every file, so builds are reproducible.")
 
-;;; Little-endian fields
+;;; Octet vectors and their little-endian fields
+
+(defun make-octets (n)
+  "A vector of N zero octets."
+  (make-array n :element-type '(unsigned-byte 8) :initial-element 0))
 
 (defun put-integer (vector offset value bytes)
   "Write VALUE little-endian in BYTES octets at OFFSET of VECTOR."
@@ -55,6 +59,10 @@
 (defun put-ascii (vector offset string)
   "Write STRING's character codes at OFFSET of VECTOR."
   (dotimes (i (length string)) (setf (aref vector (+ offset i)) (char-code (char string i)))))
+
+(defun put-utf16 (vector offset string)
+  "Write STRING's characters at OFFSET of VECTOR as UTF-16 (below U+10000 only)."
+  (dotimes (i (length string)) (put-integer vector (+ offset (* 2 i)) (char-code (char string i)) 2)))
 
 (defun put-octets (vector offset octets)
   "Write OCTETS at OFFSET of VECTOR."
@@ -79,14 +87,26 @@
       (setf (aref octets (+ 8 i)) (funcall field (+ 16 (* 2 i)) (+ 18 (* 2 i)))))
     octets))
 
+(defun crc-table (polynomial)
+  "The remainders of the 256 octets for the reflected CRC-32 POLYNOMIAL."
+  (let ((table (make-array 256 :element-type '(unsigned-byte 32))))
+    (dotimes (n 256 table)
+      (let ((c n))
+        (dotimes (k 8) (setf c (if (logtest c 1) (logxor (ash c -1) polynomial) (ash c -1))))
+        (setf (aref table n) c)))))
+
+(defun table-crc (table vector start end)
+  "The CRC-32 of VECTOR from START to END, with the CRC-TABLE of its polynomial."
+  (let ((crc #xFFFFFFFF))
+    (do ((i start (1+ i))) ((>= i end) (logxor crc #xFFFFFFFF))
+      (setf crc (logxor (aref table (logand (logxor crc (aref vector i)) #xFF)) (ash crc -8))))))
+
+(defparameter *crc32-table* (crc-table #xEDB88320)
+  "The CRC-TABLE of CRC-32.")
+
 (defun crc32 (vector &optional (start 0) (end (length vector)))
   "CRC-32 (reflected, polynomial #xEDB88320), as GPT requires."
-  (let ((crc #xFFFFFFFF))
-    (do ((i start (1+ i))) ((>= i end))
-      (setf crc (logxor crc (aref vector i)))
-      (dotimes (k 8)
-        (setf crc (if (logtest crc 1) (logxor (ash crc -1) #xEDB88320) (ash crc -1)))))
-    (logxor crc #xFFFFFFFF)))
+  (table-crc *crc32-table* vector start end))
 
 ;;; FAT names, dates and the file tree
 
@@ -126,6 +146,9 @@
   (fold-left (lambda (sum c) (ldb (byte 8 0) (+ (ash (logand sum 1) 7) (ash sum -1) (char-code c))))
              0 (coerce name11 'list)))
 
+(defparameter *lfn-positions* '(1 3 5 7 9 14 16 18 20 22 24 28 30)
+  "The offsets of a long-name entry's +LFN-UNITS+ characters.")
+
 (defun lfn-entries (name name11)
   "The 32-byte long-name entries for NAME, in the order they precede the 8.3 entry NAME11 on disk."
   (let* ((count (ceiling (length name) +lfn-units+))
@@ -135,12 +158,12 @@
          (sum (lfn-checksum name11)))
     (let ((entries '()))
       (do ((ordinal count (1- ordinal))) ((< ordinal 1) (nreverse entries))
-        (let ((e (make-array +fat-dirent-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)))
+        (let ((e (make-octets +fat-dirent-bytes+)))
           (setf (aref e 0) (if (= ordinal count) (logior ordinal #x40) ordinal)
                 (aref e +fat-attr-offset+) +lfn-attr+
                 (aref e +lfn-checksum-offset+) sum)
           (mapc (lambda (position unit) (put-integer e position unit 2))
-                '(1 3 5 7 9 14 16 18 20 22 24 28 30)
+                *lfn-positions*
                 (nthcdr (* +lfn-units+ (1- ordinal)) units))
           (push e entries))))))
 
@@ -159,8 +182,7 @@
   (directory? nil :read-only t)
   (contents nil :read-only t)            ; octets of a file
   (children '())                         ; of a directory, in insertion order
-  (cluster 0)
-  (clusters 0))
+  (cluster 0))
 
 (defun build-tree (files)
   "The root directory node for FILES, a list of (\"DIR/SUB/NAME.EXT\" . octets)."
@@ -211,8 +233,8 @@ volume label in the root or the . and .. entries elsewhere."
 ;;; Geometry
 
 (defun esp-geometry (total-sectors)
-  "Plist describing the FAT32 ESP of a disk of TOTAL-SECTORS: :first-lba :sectors :fat-sectors
-:data-sector (relative to the partition) :clusters."
+  "Plist describing the FAT32 ESP of a disk of TOTAL-SECTORS: :first-lba :sectors :sectors-per-cluster :reserved
+:fat-sectors :data-sector (relative to the partition) :clusters :last-usable."
   (let* ((last-usable (- total-sectors 1 1 +gpt-entry-sectors+))
          (sectors (1+ (- last-usable +esp-first-lba+)))
          ;; Microsoft FAT specification, FAT32 FATSz computation with one sector per cluster
@@ -222,8 +244,110 @@ volume label in the root or the . and .. entries elsewhere."
          (clusters (- sectors data-sector)))
     (when (< clusters +fat32-minimum-clusters+)
       (error "A ~D-sector disk is too small for FAT32 (~D clusters)." total-sectors clusters))
-    (list :first-lba +esp-first-lba+ :sectors sectors :fat-sectors fat-sectors
+    (list :first-lba +esp-first-lba+ :sectors sectors :sectors-per-cluster 1 :reserved +fat-reserved-sectors+
+          :fat-sectors fat-sectors
           :data-sector data-sector :clusters clusters :last-usable last-usable)))
+
+;;; The structures of a disk, which the data disk (data-disk.lisp) shares.  A writer PUT takes an offset on the disk and
+;;; octets.
+
+(defun put-dirent (vector offset name11 attributes cluster size)
+  "Write the directory entry of a file or directory, with the 11-byte NAME11, at OFFSET of VECTOR."
+  (put-ascii vector offset name11)
+  (setf (aref vector (+ offset +fat-attr-offset+)) attributes)
+  (destructuring-bind (year month day hour minute second) *timestamp*
+    (dolist (field '(14 22)) (put-integer vector (+ offset field) (fat-time hour minute second) 2))
+    (dolist (field '(16 18 24)) (put-integer vector (+ offset field) (fat-date year month day) 2)))
+  (put-integer vector (+ offset 20) (ldb (byte 16 16) cluster) 2)
+  (put-integer vector (+ offset 26) (ldb (byte 16 0) cluster) 2)
+  (put-integer vector (+ offset 28) size 4))
+
+(defun boot-sector (geometry oem serial label)
+  "The FAT32 boot sector of the partition GEOMETRY describes, with the volume's SERIAL number and LABEL."
+  (let ((b (make-octets +sector-bytes+)))
+    (put-octets b 0 #(#xEB #x58 #x90))
+    (put-ascii b 3 (format nil "~8A" oem))
+    (put-integer b 11 +sector-bytes+ 2)
+    (setf (aref b 13) (getf geometry :sectors-per-cluster))
+    (put-integer b 14 (getf geometry :reserved) 2)
+    (setf (aref b 16) +fat-count+)
+    (setf (aref b 21) #xF8)                          ; fixed disk
+    (put-integer b 24 63 2)
+    (put-integer b 26 255 2)
+    (put-integer b 28 (getf geometry :first-lba) 4)  ; hidden sectors
+    (put-integer b 32 (getf geometry :sectors) 4)
+    (put-integer b 36 (getf geometry :fat-sectors) 4)
+    (put-integer b 44 2 4)                           ; root directory cluster
+    (put-integer b 48 1 2)                           ; FSInfo sector
+    (put-integer b 50 6 2)                           ; backup boot sector
+    (setf (aref b 64) #x80 (aref b 66) #x29)
+    (put-integer b 67 serial 4)
+    (put-ascii b 71 (format nil "~11A" label))
+    (put-ascii b 82 "FAT32   ")
+    (put-octets b 90 #(#xFA #xF4 #xEB #xFD))         ; not BIOS-bootable: cli; hlt; jmp $-1
+    (put-octets b 510 #(#x55 #xAA))
+    b))
+
+(defun fsinfo-sector (free next)
+  "The FSInfo sector of a volume with FREE free clusters, the first of them NEXT."
+  (let ((f (make-octets +sector-bytes+)))
+    (put-integer f 0 #x41615252 4)
+    (put-integer f 484 #x61417272 4)
+    (put-integer f 488 free 4)
+    (put-integer f 492 next 4)
+    (put-integer f 508 #xAA550000 4)
+    f))
+
+(defun put-volume-sectors (put geometry &key oem serial label free next)
+  "Write with PUT the BOOT-SECTOR and FSINFO-SECTOR of the partition GEOMETRY describes, each with its backup six
+sectors on."
+  (let ((boot (boot-sector geometry oem serial label)) (info (fsinfo-sector free next)))
+    (dolist (sector '(0 6))
+      (let ((lba (+ (getf geometry :first-lba) sector)))
+        (funcall put (* lba +sector-bytes+) boot)
+        (funcall put (* (1+ lba) +sector-bytes+) info)))))
+
+(defun put-gpt (put total partitions disk-guid)
+  "Write with PUT a protective MBR and both GPTs of a disk of TOTAL sectors, for PARTITIONS, a list of
+(type-guid partition-guid first-lba last-lba name)."
+  (let ((mbr (make-octets +sector-bytes+))
+        (entries (make-octets (* +gpt-entries+ +gpt-entry-bytes+)))
+        (backup-entries-lba (- total 1 +gpt-entry-sectors+)))
+    (put-octets mbr 446 #(#x00 #x00 #x02 #x00 #xEE #xFF #xFF #xFF))
+    (put-integer mbr 454 1 4)
+    (put-integer mbr 458 (min (1- total) #xFFFFFFFF) 4)
+    (put-octets mbr 510 #(#x55 #xAA))
+    (funcall put 0 mbr)
+    (do ((tail partitions (cdr tail))
+         (e 0 (+ e +gpt-entry-bytes+)))
+        ((endp tail))
+      (destructuring-bind (type guid first last name) (car tail)
+        (put-octets entries e (guid-octets type))
+        (put-octets entries (+ e 16) (guid-octets guid))
+        (put-integer entries (+ e 32) first 8)
+        (put-integer entries (+ e 40) last 8)
+        (put-utf16 entries (+ e 56) name)))
+    (let ((entries-crc (crc32 entries)))
+      ;; the partition array: after the primary header, before the backup
+      (flet ((header (my-lba alternate-lba entries-lba)
+               (let ((h (make-octets 92)))
+                 (put-ascii h 0 "EFI PART")
+                 (put-integer h 8 #x00010000 4)
+                 (put-integer h 12 92 4)
+                 (put-integer h 24 my-lba 8)
+                 (put-integer h 32 alternate-lba 8)
+                 (put-integer h 40 (+ 2 +gpt-entry-sectors+) 8)
+                 (put-integer h 48 (1- backup-entries-lba) 8)
+                 (put-octets h 56 (guid-octets disk-guid))
+                 (put-integer h 72 entries-lba 8)
+                 (put-integer h 80 +gpt-entries+ 4)
+                 (put-integer h 84 +gpt-entry-bytes+ 4)
+                 (put-integer h 88 entries-crc 4)
+                 (put-integer h 16 (crc32 h) 4)
+                 (funcall put (* entries-lba +sector-bytes+) entries)
+                 (funcall put (* my-lba +sector-bytes+) h))))
+        (header 1 (1- total) 2)
+        (header (1- total) 1 backup-entries-lba)))))
 
 ;;; The writer
 
@@ -238,15 +362,15 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
          (fat-sectors (getf geometry :fat-sectors))
          (data-sector (getf geometry :data-sector))
          (cluster-count (getf geometry :clusters))
-         (disk (make-array (* total +sector-bytes+) :element-type '(unsigned-byte 8) :initial-element 0))
+         (disk (make-octets (* total +sector-bytes+)))
          (base (* first-lba +sector-bytes+))
          (root (build-tree files))
          (next-cluster 2)
          (fat (make-array (+ cluster-count 2) :element-type '(unsigned-byte 32) :initial-element 0)))
-    (labels ((allocate (node bytes)
+    (labels ((put (offset octets) (put-octets disk offset octets))
+             (allocate (node bytes)
                (let ((count (max 1 (ceiling bytes +sector-bytes+))))
-                 (setf (node/cluster node) next-cluster
-                       (node/clusters node) count)
+                 (setf (node/cluster node) next-cluster)
                  (when (> (+ next-cluster count) (+ cluster-count 2))
                    (error "The files do not fit in a ~D MiB image." size-mib))
                  (do ((c next-cluster (1+ c))) ((>= c (+ next-cluster count -1)))
@@ -263,22 +387,13 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                  (when (node/directory? child) (allocate-tree child nil))))
              (cluster-offset (cluster)
                (+ base (* (+ data-sector (- cluster 2)) +sector-bytes+)))
-             (put-entry (offset name attributes cluster size)
-               (put-ascii disk offset name)
-               (setf (aref disk (+ offset +fat-attr-offset+)) attributes)
-               (destructuring-bind (year month day hour minute second) *timestamp*
-                 (dolist (field '(14 22)) (put-integer disk (+ offset field) (fat-time hour minute second) 2))
-                 (dolist (field '(16 18 24)) (put-integer disk (+ offset field) (fat-date year month day) 2)))
-               (put-integer disk (+ offset 20) (ldb (byte 16 16) cluster) 2)
-               (put-integer disk (+ offset 26) (ldb (byte 16 0) cluster) 2)
-               (put-integer disk (+ offset 28) size 4))
              (write-tree (node parent-cluster root?)
                (let ((offset (cluster-offset (node/cluster node))))
                  (if root?
-                     (progn (put-entry offset (format nil "~11A" label) #x08 0 0)
+                     (progn (put-dirent disk offset (format nil "~11A" label) #x08 0 0)
                             (incf offset +fat-dirent-bytes+))
-                     (progn (put-entry offset ".          " #x10 (node/cluster node) 0)
-                            (put-entry (+ offset +fat-dirent-bytes+) "..         " #x10 parent-cluster 0)
+                     (progn (put-dirent disk offset ".          " #x10 (node/cluster node) 0)
+                            (put-dirent disk (+ offset +fat-dirent-bytes+) "..         " #x10 parent-cluster 0)
                             (incf offset 64)))
                  (do ((children (node/children node) (cdr children))
                       (names (child-names node) (cdr names)))
@@ -286,8 +401,8 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
                    (let ((child (car children)) (name11 (car (car names))) (long (cdr (car names))))
                      (dolist (entry long) (put-octets disk offset entry) (incf offset +fat-dirent-bytes+))
                      (if (node/directory? child)
-                         (put-entry offset name11 #x10 (node/cluster child) 0)
-                         (progn (put-entry offset name11 #x20 (node/cluster child)
+                         (put-dirent disk offset name11 #x10 (node/cluster child) 0)
+                         (progn (put-dirent disk offset name11 #x20 (node/cluster child)
                                            (length (node/contents child)))
                                 (put-octets disk (cluster-offset (node/cluster child)) (node/contents child))))
                      (incf offset +fat-dirent-bytes+)))
@@ -303,84 +418,25 @@ name, such as warm.bundle, is stored as a long name with an 8.3 alias (BASE~N.EX
         (let ((start (+ base (* (+ +fat-reserved-sectors+ (* copy fat-sectors)) +sector-bytes+))))
           (dotimes (i next-cluster)
             (put-integer disk (+ start (* 4 i)) (aref fat i) 4))))
-      ;; boot sector and FSInfo, each with its backup at sector 6 / 7
-      (dolist (sector '(0 6))
-        (let ((o (+ base (* sector +sector-bytes+))))
-          (put-octets disk o #(#xEB #x58 #x90))
-          (put-ascii disk (+ o 3) "DJOS    ")
-          (put-integer disk (+ o 11) +sector-bytes+ 2)
-          (setf (aref disk (+ o 13)) 1)                        ; sectors per cluster
-          (put-integer disk (+ o 14) +fat-reserved-sectors+ 2)
-          (setf (aref disk (+ o 16)) +fat-count+)
-          (setf (aref disk (+ o 21)) #xF8)                     ; fixed disk
-          (put-integer disk (+ o 24) 63 2)
-          (put-integer disk (+ o 26) 255 2)
-          (put-integer disk (+ o 28) first-lba 4)              ; hidden sectors
-          (put-integer disk (+ o 32) partition-sectors 4)
-          (put-integer disk (+ o 36) fat-sectors 4)
-          (put-integer disk (+ o 44) 2 4)                      ; root directory cluster
-          (put-integer disk (+ o 48) 1 2)                      ; FSInfo sector
-          (put-integer disk (+ o 50) 6 2)                      ; backup boot sector
-          (setf (aref disk (+ o 64)) #x80 (aref disk (+ o 66)) #x29)
-          (put-integer disk (+ o 67) *volume-serial* 4)
-          (put-ascii disk (+ o 71) (format nil "~11A" label))
-          (put-ascii disk (+ o 82) "FAT32   ")
-          (put-octets disk (+ o 90) #(#xFA #xF4 #xEB #xFD))    ; not BIOS-bootable: cli; hlt; jmp $-1
-          (put-octets disk (+ o 510) #(#x55 #xAA))))
-      (dolist (sector '(1 7))
-        (let ((o (+ base (* sector +sector-bytes+))))
-          (put-integer disk o #x41615252 4)
-          (put-integer disk (+ o 484) #x61417272 4)
-          (put-integer disk (+ o 488) (- (+ cluster-count 2) next-cluster) 4)
-          (put-integer disk (+ o 492) next-cluster 4)
-          (put-integer disk (+ o 508) #xAA550000 4))))
-    ;; protective MBR
-    (put-octets disk 446 #(#x00 #x00 #x02 #x00 #xEE #xFF #xFF #xFF))
-    (put-integer disk 454 1 4)
-    (put-integer disk 458 (min (1- total) #xFFFFFFFF) 4)
-    (put-octets disk 510 #(#x55 #xAA))
-    ;; GPT: the partition array (primary after the header, backup before the backup header)
-    (let ((entries (make-array (* +gpt-entries+ +gpt-entry-bytes+) :element-type '(unsigned-byte 8)
-                                                                   :initial-element 0)))
-      (put-octets entries 0 (guid-octets *esp-type-guid*))
-      (put-octets entries 16 (guid-octets *partition-guid*))
-      (put-integer entries 32 first-lba 8)
-      (put-integer entries 40 (+ first-lba partition-sectors -1) 8)
-      (let ((name "EFI System Partition"))
-        (dotimes (i (length name))
-          (put-integer entries (+ 56 (* 2 i)) (char-code (char name i)) 2)))
-      (let ((entries-crc (crc32 entries)))
-        (put-octets disk (* 2 +sector-bytes+) entries)
-        (put-octets disk (* (- total 1 +gpt-entry-sectors+) +sector-bytes+) entries)
-        (flet ((header (my-lba alternate-lba entries-lba)
-                 (let ((h (make-array 92 :element-type '(unsigned-byte 8) :initial-element 0)))
-                   (put-ascii h 0 "EFI PART")
-                   (put-integer h 8 #x00010000 4)
-                   (put-integer h 12 92 4)
-                   (put-integer h 24 my-lba 8)
-                   (put-integer h 32 alternate-lba 8)
-                   (put-integer h 40 (+ 2 +gpt-entry-sectors+) 8)
-                   (put-integer h 48 (getf geometry :last-usable) 8)
-                   (put-octets h 56 (guid-octets *disk-guid*))
-                   (put-integer h 72 entries-lba 8)
-                   (put-integer h 80 +gpt-entries+ 4)
-                   (put-integer h 84 +gpt-entry-bytes+ 4)
-                   (put-integer h 88 entries-crc 4)
-                   (put-integer h 16 (crc32 h) 4)
-                   (put-octets disk (* my-lba +sector-bytes+) h))))
-          (header 1 (1- total) 2)
-          (header (1- total) 1 (- total 1 +gpt-entry-sectors+)))))
+      (put-volume-sectors #'put geometry :oem "DJOS" :serial *volume-serial* :label label
+                          :free (- (+ cluster-count 2) next-cluster) :next next-cluster)
+      (put-gpt #'put total
+               (list (list *esp-type-guid* *partition-guid* first-lba (+ first-lba partition-sectors -1)
+                           "EFI System Partition"))
+               *disk-guid*))
     disk))
+
+(defun write-octets (pathname octets)
+  "Writes OCTETS as the file PATHNAME, in a directory made if it is missing; returns PATHNAME."
+  (ensure-directories-exist pathname)
+  (with-open-file (stream pathname :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
+    (write-sequence octets stream))
+  pathname)
 
 (defun write-disk-image (pathname files &rest options &key size-mib label)
   "Writes MAKE-DISK-IMAGE of FILES to PATHNAME; returns PATHNAME."
   (declare (ignore size-mib label))
-  (let ((disk (apply #'make-disk-image files options)))
-    (ensure-directories-exist pathname)
-    (with-open-file (stream pathname :direction :output :if-exists :supersede
-                                     :element-type '(unsigned-byte 8))
-      (write-sequence disk stream))
-    pathname))
+  (write-octets pathname (apply #'make-disk-image files options)))
 
 ;;; The reader
 
@@ -429,8 +485,7 @@ DISK, or NIL if it is absent."
                        (vector-push-extend (aref disk i) out))))))
              (long-name-part (directory o)
                ;; the 13 characters of long-name entry O, up to a terminating NUL
-               (let ((units (mapcar (lambda (p) (get-integer directory (+ o p) 2))
-                                    '(1 3 5 7 9 14 16 18 20 22 24 28 30))))
+               (let ((units (mapcar (lambda (p) (get-integer directory (+ o p) 2)) *lfn-positions*)))
                  (map 'string #'code-char (subseq units 0 (or (position 0 units) +lfn-units+)))))
              (find-entry (directory name)
                ;; NAME is an 8.3 name compared with the stored one, or a long name compared without

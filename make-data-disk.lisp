@@ -8,13 +8,7 @@
 ;;; existing file is never overwritten.
 ;;; RUN-QEMU.PS1, RUN-QEMU.SH and RUN-HYPERV.PS1 run this when the disk is missing.
 
-(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
-
-(defparameter cl-user::*djos-directory*
-  (make-pathname :name nil :type nil :version nil :defaults *load-truename*))
-
-(dolist (dir (list (merge-pathnames "../lap/" cl-user::*djos-directory*) cl-user::*djos-directory*))
-  (pushnew (truename dir) asdf:*central-registry* :test #'equal))
+(load (merge-pathnames "script-setup.lisp" *load-truename*))
 
 (ql:quickload "djos-disk" :silent t)
 

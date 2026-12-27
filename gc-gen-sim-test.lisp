@@ -10,10 +10,6 @@
 (def-suite gc-gen-sim :description "Generational collector simulation (STRATEGY.md M4 steps 2-3)")
 (in-suite gc-gen-sim)
 
-(defun fixnum-of (n)
-  "The descriptor of the fixnum N."
-  (* 2 n))
-
 (defun read-list (heap descriptor)
   "The integers in the simulated list DESCRIPTOR of HEAP."
   (let next ((numbers '()) (descriptor descriptor))
@@ -26,7 +22,7 @@
   (gen-with-gc! heap
                 (lambda ()
                   (gen-set-root! heap root
-                                 (gen-allocate-cons! heap (fixnum-of n) (gen-root heap root))))))
+                                 (gen-allocate-cons! heap (fixnum-descriptor n) (gen-root heap root))))))
 
 (defun make-vector-root! (heap root n)
   "Put a new vector of N elements, all NIL, in HEAP's root number ROOT."
@@ -35,7 +31,7 @@
 
 (defun read-string (heap descriptor)
   "The simulated string DESCRIPTOR of HEAP as a Lisp string."
-  (let ((string (make-string (gen-string-length heap descriptor))))
+  (let ((string (make-string (gen-vector-length heap descriptor))))
     (dotimes (i (length string) string)
       (setf (char string i) (code-char (gen-schar heap descriptor i))))))
 
@@ -55,7 +51,7 @@
   (let ((heap (make-gen-heap)))
     (push-number! heap 0 1)
     (gen-collect! heap)
-    (let ((young (gen-allocate-cons! heap (fixnum-of 99) +nil-descriptor+)))
+    (let ((young (gen-allocate-cons! heap (fixnum-descriptor 99) +nil-descriptor+)))
       (gen-rplacd! heap (gen-root heap 0) young)
       (is (= 1 (gen-dirty-card-count heap)))
       (is (zerop (gen-verify heap)))
@@ -69,7 +65,7 @@
     (push-number! heap 0 1)
     (gen-collect! heap)
     (gen-raw-rplaca! heap (gen-root heap 0)
-                     (gen-allocate-cons! heap (fixnum-of 5) +nil-descriptor+))
+                     (gen-allocate-cons! heap (fixnum-descriptor 5) +nil-descriptor+))
     (is (< 0 (gen-verify heap)))))
 
 (test vectors-and-strings-survive
@@ -78,7 +74,7 @@
     (gen-with-gc! heap (lambda () (gen-set-root! heap 1 (gen-allocate-string! heap 20))))
     (dotimes (i 20) (gen-string-set! heap (gen-root heap 1) i (+ 65 i)))
     (dotimes (i 5)
-      (gen-svset! heap (gen-root heap 0) i (fixnum-of (* i i))))
+      (gen-svset! heap (gen-root heap 0) i (fixnum-descriptor (* i i))))
     (dotimes (g 4) (gen-collect! heap g))
     (is (= 3 (gen-generation-of heap (gen-root heap 0))))
     (is (equal '(0 1 4 9 16)
@@ -183,7 +179,7 @@ the cascade's copies fit (COLLECT-GENERATION! asserts it)."
                               (n (random 1000 state))
                               (cell (gen-root heap root)))
                          (dotimes (i k) (setf cell (gen-cdr heap cell)))
-                         (gen-rplaca! heap cell (fixnum-of n))
+                         (gen-rplaca! heap cell (fixnum-descriptor n))
                          (setf (car (nthcdr k (aref model root))) n)))))
             (8 (let ((slot (random 8 state)))
                  (gen-svset! heap (gen-root heap 4) slot (gen-root heap root))

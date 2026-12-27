@@ -18,7 +18,7 @@
 
 (in-package "DJOS-DISK-IMAGE")
 
-(defconstant +vhdx-block-bytes+ (* 1024 1024))
+(defconstant +vhdx-block-bytes+ +block-bytes+ "The size of a payload block: a SPARSE-DISK's block is one.")
 (defconstant +vhdx-physical-sector-bytes+ 4096)
 
 (defparameter *vhdx-bat-guid* "2DC27766-F623-4200-9D64-115E9BFD4A08")
@@ -42,20 +42,12 @@
 (defconstant +vhdx-bat+ (* 3 +mib+))
 (defconstant +vhdx-payload+ (* 4 +mib+))
 
-(defparameter *crc32c-table*
-  (let ((table (make-array 256 :element-type '(unsigned-byte 32))))
-    (dotimes (n 256 table)
-      (let ((c n))
-        (dotimes (k 8) (setf c (if (logtest c 1) (logxor (ash c -1) #x82F63B78) (ash c -1))))
-        (setf (aref table n) c))))
-  "The CRC-32C (Castagnoli) remainders of the 256 octets.")
+(defparameter *crc32c-table* (crc-table #x82F63B78)
+  "The CRC-TABLE of CRC-32C.")
 
 (defun crc32c (vector &optional (start 0) (end (length vector)))
   "CRC-32C (Castagnoli, reflected polynomial #x82F63B78), the checksum of VHDX headers and tables."
-  (let ((crc #xFFFFFFFF) (table *crc32c-table*))
-    (do ((i start (1+ i))) ((>= i end))
-      (setf crc (logxor (aref table (logand (logxor crc (aref vector i)) #xFF)) (ash crc -8))))
-    (logxor crc #xFFFFFFFF)))
+  (table-crc *crc32c-table* vector start end))
 
 (defun vhdx-checksum (file start length)
   "The CRC-32C of FILE[START, START+LENGTH) with the checksum field at START+4 taken as zero."
@@ -74,109 +66,97 @@ blocks."
 
 (defun make-vhdx (disk)
   "The octets of a dynamic VHDX whose virtual disk is DISK (a whole number of 1 MiB blocks)."
-  (let ((size (length disk)))
-    (unless (and (plusp size) (zerop (mod size +vhdx-block-bytes+)))
-      (error "A ~D-byte disk is not a whole number of ~D-byte blocks." size +vhdx-block-bytes+))
-    (make-vhdx-from-blocks
-     size
-     (lambda (b)
-       (let ((start (* b +vhdx-block-bytes+)))
-         (and (position-if #'plusp disk :start start :end (+ start +vhdx-block-bytes+))
-              (subseq disk start (+ start +vhdx-block-bytes+))))))))
+  (make-vhdx-from-blocks
+   (length disk)
+   (lambda (b)
+     (let ((start (* b +vhdx-block-bytes+)))
+       (and (position-if #'plusp disk :start start :end (+ start +vhdx-block-bytes+))
+            (subseq disk start (+ start +vhdx-block-bytes+)))))))
 
 (defun make-vhdx-from-blocks (size block)
   "The octets of a dynamic VHDX of a SIZE-byte virtual disk (a whole number of 1 MiB blocks) whose
 block B holds (FUNCALL BLOCK B): its 1 MiB of octets, or NIL for a block of zeros.  The disk itself
 need not exist as one vector, so this also writes disks larger than the Lisp heap."
-  (progn
-    (unless (and (plusp size) (zerop (mod size +vhdx-block-bytes+)))
-      (error "A ~D-byte disk is not a whole number of ~D-byte blocks." size +vhdx-block-bytes+))
-    (let* ((blocks (/ size +vhdx-block-bytes+))
-           (contents (let ((collected '()))
-                       (dotimes (b blocks (nreverse collected)) (push (funcall block b) collected))))
-           (present (mapcar (lambda (c) (and c t)) contents))
-           (chunk-ratio (vhdx-chunk-ratio +sector-bytes+ +vhdx-block-bytes+))
-           (file (make-array (+ +vhdx-payload+ (* +vhdx-block-bytes+ (count t present)))
-                             :element-type '(unsigned-byte 8) :initial-element 0)))
-      (when (> (* 8 (vhdx-bat-index blocks chunk-ratio)) +mib+)
-        (error "A ~D-byte disk needs a BAT larger than 1 MiB." size))
-      ;; file type identifier: signature and a UTF-16 creator string
-      (put-ascii file 0 "vhdxfile")
-      (let ((creator "DJOS disk-image"))
-        (dotimes (i (length creator))
-          (put-integer file (+ 8 (* 2 i)) (char-code (char creator i)) 2)))
-      ;; two headers, identical but for the sequence number; the higher one is current
-      (dolist (header `((,+vhdx-header-1+ 1) (,+vhdx-header-2+ 2)))
-        (destructuring-bind (offset sequence) header
-          (put-ascii file offset "head")
-          (put-integer file (+ offset 8) sequence 8)
-          (put-octets file (+ offset 16) (guid-octets *vhdx-file-write-guid*))
-          (put-octets file (+ offset 32) (guid-octets *vhdx-data-write-guid*))
-          ;; LogGuid (offset 48) zero: no log entries to replay
-          (put-integer file (+ offset 64) 0 2)             ; LogVersion
-          (put-integer file (+ offset 66) 1 2)             ; Version
-          (put-integer file (+ offset 68) +mib+ 4)         ; LogLength
-          (put-integer file (+ offset 72) +vhdx-log+ 8)    ; LogOffset
-          (put-integer file (+ offset 4) (vhdx-checksum file offset 4096) 4)))
-      ;; two identical region tables: the BAT and the metadata region, both required
-      (dolist (offset (list +vhdx-region-table-1+ +vhdx-region-table-2+))
-        (put-ascii file offset "regi")
-        (put-integer file (+ offset 8) 2 4)
-        (do ((regions `((,*vhdx-bat-guid* ,+vhdx-bat+) (,*vhdx-metadata-guid* ,+vhdx-metadata+))
-                      (cdr regions))
-             (entry (+ offset 16) (+ entry 32)))
-            ((endp regions))
-          (destructuring-bind (guid region) (car regions)
-            (put-octets file entry (guid-octets guid))
-            (put-integer file (+ entry 16) region 8)
-            (put-integer file (+ entry 24) +mib+ 4)
-            (put-integer file (+ entry 28) 1 4)))         ; Required
-        (put-integer file (+ offset 4) (vhdx-checksum file offset (* 64 1024)) 4))
-      ;; metadata: the table at the start of the region, the items from 64 KiB on
-      (let ((items `((,*vhdx-file-parameters-guid* 8 #b100 ,+vhdx-block-bytes+ 4) ; flags word stays 0
-                     (,*vhdx-disk-size-guid* 8 #b110 ,size 8)
-                     (,*vhdx-disk-id-guid* 16 #b110 ,(guid-octets *vhdx-disk-id*) 16)
-                     (,*vhdx-logical-sector-guid* 4 #b110 ,+sector-bytes+ 4)
-                     (,*vhdx-physical-sector-guid* 4 #b110 ,+vhdx-physical-sector-bytes+ 4))))
-        (put-ascii file +vhdx-metadata+ "metadata")
-        (put-integer file (+ +vhdx-metadata+ 10) (length items) 2)
-        (do ((tail items (cdr tail))
-             (entry (+ +vhdx-metadata+ 32) (+ entry 32))
-             (item (* 64 1024) (+ item 64)))
-            ((endp tail))
-          (destructuring-bind (guid length flags value value-bytes) (car tail)
-            (put-octets file entry (guid-octets guid))
-            (put-integer file (+ entry 16) item 4)
-            (put-integer file (+ entry 20) length 4)
-            (put-integer file (+ entry 24) flags 4)        ; IsUser 1, IsVirtualDisk 2, IsRequired 4
-            (if (integerp value)
-                (put-integer file (+ +vhdx-metadata+ item) value value-bytes)
-                (put-octets file (+ +vhdx-metadata+ item) value)))))
-      ;; BAT and payload; sector-bitmap entries (only in differencing disks) stay NOT_PRESENT
-      (let ((next +vhdx-payload+))
-        (do ((b 0 (1+ b))
-             (tail contents (cdr tail)))
-            ((or (>= b blocks) (endp tail)))
-          (let ((octets (car tail)))
-            (when octets
-              (replace file octets :start1 next)
-              (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
-                           (logior 6 (ash (/ next +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
-              (incf next +vhdx-block-bytes+)))))
-      file)))
+  (unless (and (plusp size) (zerop (mod size +vhdx-block-bytes+)))
+    (error "A ~D-byte disk is not a whole number of ~D-byte blocks." size +vhdx-block-bytes+))
+  (let* ((blocks (/ size +vhdx-block-bytes+))
+         (contents (let ((collected '()))
+                     (dotimes (b blocks (nreverse collected)) (push (funcall block b) collected))))
+         (chunk-ratio (vhdx-chunk-ratio +sector-bytes+ +vhdx-block-bytes+))
+         (file (make-octets (+ +vhdx-payload+ (* +vhdx-block-bytes+ (count-if #'identity contents))))))
+    (when (> (* 8 (vhdx-bat-index blocks chunk-ratio)) +mib+)
+      (error "A ~D-byte disk needs a BAT larger than 1 MiB." size))
+    ;; file type identifier: signature and a UTF-16 creator string
+    (put-ascii file 0 "vhdxfile")
+    (put-utf16 file 8 "DJOS disk-image")
+    ;; two headers, identical but for the sequence number; the higher one is current
+    (dolist (header `((,+vhdx-header-1+ 1) (,+vhdx-header-2+ 2)))
+      (destructuring-bind (offset sequence) header
+        (put-ascii file offset "head")
+        (put-integer file (+ offset 8) sequence 8)
+        (put-octets file (+ offset 16) (guid-octets *vhdx-file-write-guid*))
+        (put-octets file (+ offset 32) (guid-octets *vhdx-data-write-guid*))
+        ;; LogGuid (offset 48) zero: no log entries to replay
+        (put-integer file (+ offset 64) 0 2)             ; LogVersion
+        (put-integer file (+ offset 66) 1 2)             ; Version
+        (put-integer file (+ offset 68) +mib+ 4)         ; LogLength
+        (put-integer file (+ offset 72) +vhdx-log+ 8)    ; LogOffset
+        (put-integer file (+ offset 4) (vhdx-checksum file offset 4096) 4)))
+    ;; two identical region tables: the BAT and the metadata region, both required
+    (dolist (offset (list +vhdx-region-table-1+ +vhdx-region-table-2+))
+      (put-ascii file offset "regi")
+      (put-integer file (+ offset 8) 2 4)
+      (do ((regions `((,*vhdx-bat-guid* ,+vhdx-bat+) (,*vhdx-metadata-guid* ,+vhdx-metadata+))
+                    (cdr regions))
+           (entry (+ offset 16) (+ entry 32)))
+          ((endp regions))
+        (destructuring-bind (guid region) (car regions)
+          (put-octets file entry (guid-octets guid))
+          (put-integer file (+ entry 16) region 8)
+          (put-integer file (+ entry 24) +mib+ 4)
+          (put-integer file (+ entry 28) 1 4)))         ; Required
+      (put-integer file (+ offset 4) (vhdx-checksum file offset (* 64 1024)) 4))
+    ;; metadata: the table at the start of the region, the items from 64 KiB on
+    (let ((items `((,*vhdx-file-parameters-guid* 8 #b100 ,+vhdx-block-bytes+ 4) ; flags word stays 0
+                   (,*vhdx-disk-size-guid* 8 #b110 ,size 8)
+                   (,*vhdx-disk-id-guid* 16 #b110 ,(guid-octets *vhdx-disk-id*) 16)
+                   (,*vhdx-logical-sector-guid* 4 #b110 ,+sector-bytes+ 4)
+                   (,*vhdx-physical-sector-guid* 4 #b110 ,+vhdx-physical-sector-bytes+ 4))))
+      (put-ascii file +vhdx-metadata+ "metadata")
+      (put-integer file (+ +vhdx-metadata+ 10) (length items) 2)
+      (do ((tail items (cdr tail))
+           (entry (+ +vhdx-metadata+ 32) (+ entry 32))
+           (item (* 64 1024) (+ item 64)))
+          ((endp tail))
+        (destructuring-bind (guid length flags value value-bytes) (car tail)
+          (put-octets file entry (guid-octets guid))
+          (put-integer file (+ entry 16) item 4)
+          (put-integer file (+ entry 20) length 4)
+          (put-integer file (+ entry 24) flags 4)        ; IsUser 1, IsVirtualDisk 2, IsRequired 4
+          (if (integerp value)
+              (put-integer file (+ +vhdx-metadata+ item) value value-bytes)
+              (put-octets file (+ +vhdx-metadata+ item) value)))))
+    ;; BAT and payload; sector-bitmap entries (only in differencing disks) stay NOT_PRESENT
+    (let ((next +vhdx-payload+))
+      (do ((b 0 (1+ b))
+           (tail contents (cdr tail)))
+          ((or (>= b blocks) (endp tail)))
+        (let ((octets (car tail)))
+          (when octets
+            (replace file octets :start1 next)
+            (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
+                         (logior 6 (ash (/ next +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
+            (incf next +vhdx-block-bytes+)))))
+    file))
 
 (defun write-vhdx (pathname disk)
   "Writes MAKE-VHDX of the raw DISK octets to PATHNAME; returns PATHNAME.  DISK may also be a
 SPARSE-DISK (DATA-DISK.LISP's MAKE-DATA-DISK)."
-  (let ((file (if (sparse-disk? disk)
-                  (make-vhdx-from-blocks (sparse-disk/size disk)
-                                         (lambda (b) (gethash b (sparse-disk/blocks disk))))
-                  (make-vhdx disk))))
-    (ensure-directories-exist pathname)
-    (with-open-file (stream pathname :direction :output :if-exists :supersede
-                                     :element-type '(unsigned-byte 8))
-      (write-sequence file stream))
-    pathname))
+  (write-octets pathname
+                (if (sparse-disk? disk)
+                    (make-vhdx-from-blocks (sparse-disk/size disk)
+                                           (lambda (b) (gethash b (sparse-disk/blocks disk))))
+                    (make-vhdx disk))))
 
 (defun read-vhdx (file)
   "The raw virtual disk held by the dynamic VHDX octets FILE.  Signals an error if the identifier,
@@ -210,7 +190,7 @@ the current header, the region table or the metadata is malformed or fails its c
         (let* ((block-bytes (item *vhdx-file-parameters-guid* 4))
                (size (item *vhdx-disk-size-guid* 8))
                (chunk-ratio (vhdx-chunk-ratio (item *vhdx-logical-sector-guid* 4) block-bytes))
-               (disk (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+               (disk (make-octets size)))
           (dotimes (b (ceiling size block-bytes) disk)
             (let* ((entry (get-integer file (+ bat (* 8 (vhdx-bat-index b chunk-ratio))) 8))
                    (start (* b block-bytes)))

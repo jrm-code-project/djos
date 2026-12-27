@@ -11,7 +11,7 @@
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
-  (:export "+WORD-BYTES+" "+OBJECT-ALIGNMENT+" "+FIXNUM-TAG-BITS+"
+  (:export "+WORD-BYTES+" "+FIXNUM-TAG-BITS+"
            "+LOWTAG-BITS+" "+LOWTAG-MASK+"
            "+INSTANCE-LOWTAG+" "+LIST-LOWTAG+" "+FUN-LOWTAG+" "+OTHER-LOWTAG+"
            "+OTHER-IMMEDIATE-0-LOWTAG+" "+OTHER-IMMEDIATE-1-LOWTAG+"
@@ -33,8 +33,6 @@
            "+HW-PAGE-SHIFT+" "+HW-PAGE-BYTES+" "+HW-PAGE-MASK+" "+HW-PAGE-WORDS+"
            "+PT-INDEX-BITS+" "+PT-ENTRIES+" "+PT-INDEX-MASK+" "+USER-PML4-ENTRIES+"
            "+LARGE-PAGE-SHIFT+" "+LARGE-PAGE-BYTES+" "+LARGE-PAGE-MASK+" "+PDPT-SHIFT+" "+PML4-SHIFT+"
-           "+GENERATION-COUNT+" "+GEN-IMMOBILE+" "+GEN-SCRATCH+" "+GEN-PSEUDO-STATIC+"
-           "+SAVED-HEAP-GENERATION+"
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
            "+IMMOBILE-SPACE-START+" "+IMMOBILE-SPACE-SIZE+" "+DYNAMIC-SPACE-START+"
            "+DYNAMIC-SPACE-SIZE+" "+CARD-TABLE-BASE+" "+FIRST-OBJECT-BASE+"
@@ -49,9 +47,6 @@
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
            "+TCB-INTERRUPT-QUEUE-OFFSET+" "+TCB-INTERRUPTED-STATE-OFFSET+"
-           "+PER-CPU-STRUCT-BYTES+" "+INTERRUPT-STACK-BYTES+" "+PER-CPU-BLOCK-BYTES+"
-           "+ALIEN-STACK-BYTES+" "+DMA-POOL-DEFAULT+" "+NT-POOL-DEFAULT+"
-           "+RESERVE-PAGES+" "+SECTION-NAME-MAX+"
            "TAG-OF" "POINTER-DESCRIPTOR?" "FIXNUM-DESCRIPTOR"
            "CARD-INDEX" "BIASED-CARD-TABLE-BASE"
            ;; the layouts the kernel, the compilers and the runtime share
@@ -66,7 +61,7 @@
 
 (in-package "DJOS-CONSTANTS")
 
-;;; D100: the 16 bytes before a listener kernel's image section descriptor (kernel.lisp :PE-CORE): a
+;;; D100: the 16 bytes before a listener kernel's image section descriptor (kernel-boot.lisp :PE-CORE): a
 ;;; delta from the descriptor to the image's bytes in the loaded kernel, then their length, both 0
 ;;; in a plain kernel.  SAVE-LISP-AND-DIE :EXECUTABLE T fills them in.
 (defparameter +pe-core-magic+ "DJOS-PE-CORE-V1."
@@ -113,8 +108,6 @@ use.")
 (defconstant +vkbd-data-bytes+ (* (1- +vkbd-ring-pages+) +hw-page-bytes+)
   "The Hyper-V keyboard's data bytes per direction: its ring without the control page.")
 
-(defconstant +object-alignment+ 16
-  "The alignment of heap objects in bytes, which leaves four bits for the lowtag.")
 (defconstant +fixnum-tag-bits+ 1
   "Low bits of a fixnum that are its tag, always 0: the value is shifted left by this.")
 (defconstant +lowtag-bits+ 4 "Low bits of a descriptor that are its lowtag.")
@@ -165,12 +158,6 @@ use.")
   "Bytes of the heap that one byte of the card table stands for: 512.")
 (defconstant +card-dirty+ 0 "The card table's byte for a card that was stored to.")
 (defconstant +card-clean+ 1 "The card table's byte for a card without stores since it was last cleaned.")
-(defconstant +generation-count+ 6 "The specification's number of normal generations, 0 to 5 (GC.md 5.1).")
-(defconstant +gen-immobile+ #xFD "The specification's generation number of immobile space (GC.md 5.1).")
-(defconstant +gen-scratch+ #xFE "The specification's generation number of scratch pages (GC.md 5.1).")
-(defconstant +gen-pseudo-static+ #xFF "The specification's generation number of static space (GC.md 5.1).")
-(defconstant +saved-heap-generation+ 5
-  "The specification's generation for the objects of a saved heap (BOOT.md).")
 (defconstant +arena-base+ #x10000000 "Where the arena starts, just above static space.")
 (defconstant +sls-base+ +arena-base+ "The address the single-level store's window starts at.")
 (defconstant +sls-total-bytes+ (* 500 1024 1024 1024) "The most a single-level store holds: 500 GiB.")
@@ -301,22 +288,7 @@ registers in between.")
 (defconstant +tcb-interrupted-state-offset+ #x118
   "Offset in the thread block of the flag that an interrupt ended the thread's last wait.")
 (defconstant +thread-header-bytes+ #x180 "The size of the thread block's header; the TLS cells follow it.")
-(defconstant +per-cpu-struct-bytes+ 4096
-  "The specification's size of a CPU's structure; the kernel's blocks are +CPU-BLOCK-BYTES+ long.")
-(defconstant +interrupt-stack-bytes+ (* 16 1024) "The specification's size of a CPU's interrupt stack.")
-(defconstant +per-cpu-block-bytes+ (+ +per-cpu-struct-bytes+ +interrupt-stack-bytes+)
-  "The specification's size of a CPU's structure and its interrupt stack.")
-(defconstant +alien-stack-bytes+ (* 1024 1024)
-  "The specification's size of a thread's stack for foreign calls (BOOT.md).")
 
-;;; BOOT.md 12; WINDRV.md 6.1; RUNTIME.md 4; COFF.md 1
-(defconstant +dma-pool-default+ (* 16 1024 1024)
-  "The specification's default size of the pool of physically contiguous memory (BOOT.md 12).")
-(defconstant +nt-pool-default+ (* 32 1024 1024)
-  "The specification's default size of the NT drivers' memory pool (WINDRV.md 6.1).")
-(defconstant +reserve-pages+ 64
-  "The specification's GC pages kept for handling an exhausted heap (RUNTIME.md 4).")
-(defconstant +section-name-max+ 8 "The most characters in a section name of an object file (COFF.md 1).")
 
 ;;; Tagging helpers shared by the compiler, the runtime and the tests.
 (defun tag-of (descriptor)
@@ -605,7 +577,7 @@ which is counted like a device's but never handed out.")
   "The end of ring 3's addresses: the lower half's canonical limit (D85).")
 (defconstant +pte-copy-on-write+ #x800
   "Software bit 11 of a ring-3 page-table entry (D89): the frame is shared with another address
-space, so the entry is read-only until GENERIC-USER-UNSHARE gives the page a frame of its own.")
+space, so the entry is read-only until %USER-UNSHARE gives the page a frame of its own.")
 (defconstant +pte-owned+ #x200
   "Software bit 9 of a region page's entry (D70): its frame came from the frame pool and goes back to
 it when the page is unmapped.")
@@ -727,7 +699,7 @@ there has not run yet; :STEP-CALLED is 1 if a call led to where the thread stops
   "Byte offsets in the frame :IRQ-COMMON builds on an interrupt (and :ISR-COMMON on an exception,
 and :SYSCALL-ENTRY on a system call, in the same shape): the registers as THREADS.md 9's context
 record has them, the vector, then the CPU's frame.  A ring-3 thread's entry leaves it at the top of
-its kernel stack (kernel.lisp +USER-FRAME-BYTES+), and the runtime's system-call function reads and
+its kernel stack (+FRAME-BYTES+), and the runtime's system-call function reads and
 sets it (processes.lisp %FRAME-WORD).")
 
 (defconstant +frame-bytes+ 176 "The size of a frame laid out as *FRAME-FIELDS*.")

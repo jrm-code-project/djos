@@ -31,11 +31,7 @@
                                      :environment (cons "DJOS_TESTS_HEAP=1" (sb-ext:posix-environ)))))
       (sb-ext:exit :code (sb-ext:process-exit-code child) :abort t))))
 
-(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
-
-(let ((root (uiop:pathname-directory-pathname *load-truename*)))
-  (dolist (dir (list (merge-pathnames "../lap/" root) root))
-    (push (truename dir) asdf:*central-registry*)))
+(load (merge-pathnames "script-setup.lisp" *load-truename*))
 
 (defvar *failed* nil
   "The systems with a failed suite so far.")
@@ -258,10 +254,10 @@ line by line with the group's first suite as prefix.  Records a group that fails
 
 ;; NTFS volumes DJOS changed, checked by chkdsk (D71): needs an elevated shell and Hyper-V's
 ;; PowerShell module, for Mount-VHD
-(when (member "--windows" sb-ext:*posix-argv* :test #'string=)
+(when (option? "--windows")
   (run-suite "djos-clc/test" "DJOS-CLC-TEST" "CLC-WINDOWS"))
 
-(when (member "--lap" sb-ext:*posix-argv* :test #'string=)
+(when (option? "--lap")
   (asdf:find-system "lap")
   (ql:quickload "lap-test" :silent t)
   (unless (fiveam:run! (find-symbol "LAP-SUITE" "LAP")) (push "lap-test" *failed*)))

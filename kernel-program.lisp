@@ -19,7 +19,7 @@ called with the fixnum 0 (CLC's genesis unit, or a test's runtime unit).  With W
 stage reads \\warm.bundle from the boot volume into loader-data pages before ExitBootServices and
 records it in the boot information block (*BOOT-INFO*); the kernel calls no warm entry itself: the
 genesis unit loads it (D43).  With CONSOLE the kernel is the bootable OS image: before
-ExitBootServices it records the GOP framebuffer; afterwards the console stack of CONSOLE-ROUTINES
+ExitBootServices it records the GOP framebuffer; afterwards the console stack
 (UART if present, framebuffer text grid; the i8042 probe for the runtime's input) replaces the bare
 serial port.  Lisp runs on a boot-heap stack of STACK-BYTES above an unmapped 2 MiB guard.  DMA-POOL-BYTES is the size of the DMA pool (where
 DMA-ALLOCATE also places code linked at run time).  With INTERRUPTS (the default) the kernel enables
@@ -39,11 +39,9 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(boot-stamp :firmware-setup)
       ,@(when image-file (pe-core-routine))
       ,@(when (eq warm :esp) (append (esp-stage-routine image-file) (boot-stamp :stage-initrd)))
-      ,@(when image-file (image-search-routine))
-      ,@(when image-file (boot-stamp :find-file-image))
-      ,@(when image-file (sls-image-routine))
-      ,@(when image-file '((:label :pe-core-found)))
-      ,@(when image-file (image-kernel-routine))
+      ,@(when image-file
+          (append (image-search-routine) (boot-stamp :find-file-image) (sls-image-routine)
+                  '((:label :pe-core-found)) (image-kernel-routine)))
       ,@(boot-services-exit)
       ,@(boot-state-setup)
       ,@(memory-map-scan)
