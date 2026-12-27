@@ -9,24 +9,6 @@
 
 (in-package "DJOS-SYSTEM")
 
-(defun %acpi-u8 (a)
-  "Read the unsigned byte at ACPI table address A."
-  (%mem-ref8 a))
-(defun %acpi-u16 (a)
-  "Decode a little-endian 16-bit ACPI field at byte address A, without assuming alignment."
-  (+ (%mem-ref8 a) (ash (%mem-ref8 (+ a 1)) 8)))
-(defun %acpi-u32 (a)
-  "Read an unsigned little-endian doubleword at A as two ACPI halfwords."
-  (+ (%acpi-u16 a) (ash (%acpi-u16 (+ a 2)) 16)))
-(defun %acpi-u64 (a)
-  "Combine the low and high doublewords at A into an unsigned 64-bit ACPI value."
-  (+ (%acpi-u32 a) (ash (%acpi-u32 (+ a 4)) 32)))
-
-(defun %acpi-string (a n)
-  "Copy N bytes from A into a string, one character per byte, retaining any padding."
-  (let ((s (make-string n)))
-    (dotimes (i n s) (setf (char s i) (code-char (%mem-ref8 (+ a i)))))))
-
 (defun %acpi-checksum? (a n)
   "Return true if the N bytes at A sum to zero modulo 256."
   (zerop (logand (let ((sum 0)) (dotimes (i n sum) (setq sum (+ sum (%mem-ref8 (+ a i)))))) 255)))
@@ -39,10 +21,10 @@
 (defun acpi-rsdp ()
   "The address of the RSDP, if the kernel found a valid one, else NIL."
   (let ((info (boot-info-address)))
-    (when (= (%acpi-u64 info) #x544F4F42534F4A44)            ; "DJOSBOOT"
-      (let ((rsdp (%acpi-u64 (+ info 48))))
+    (when (= (%word info) #x544F4F42534F4A44)            ; "DJOSBOOT"
+      (let ((rsdp (%word (+ info 48))))
         (and (acpi-mapped? rsdp 36)
-             (string= (%acpi-string rsdp 8) "RSD PTR ")
+             (string= (%memory-string rsdp 8) "RSD PTR ")
              (%acpi-checksum? rsdp 20)
              rsdp)))))
 
@@ -51,24 +33,24 @@
   (let ((rsdp (acpi-rsdp)))
     (when rsdp
       (multiple-value-bind (root width)
-          (if (and (>= (%acpi-u8 (+ rsdp 15)) 2) (plusp (%acpi-u64 (+ rsdp 24))))
-              (values (%acpi-u64 (+ rsdp 24)) 8)
-              (values (%acpi-u32 (+ rsdp 16)) 4))
-        (when (and (acpi-mapped? root 36) (%acpi-checksum? root (%acpi-u32 (+ root 4))))
-          (let ((end (+ root (%acpi-u32 (+ root 4)))) (tables '()))
+          (if (and (>= (%mem-ref8 (+ rsdp 15)) 2) (plusp (%word (+ rsdp 24))))
+              (values (%word (+ rsdp 24)) 8)
+              (values (%mem-ref32 (+ rsdp 16)) 4))
+        (when (and (acpi-mapped? root 36) (%acpi-checksum? root (%mem-ref32 (+ root 4))))
+          (let ((end (+ root (%mem-ref32 (+ root 4)))) (tables '()))
             (do ((p (+ root 36) (+ p width))) ((>= p end) (nreverse tables))
-              (let ((table (if (= width 8) (%acpi-u64 p) (%acpi-u32 p))))
-                (when (and (acpi-mapped? table 36) (acpi-mapped? table (%acpi-u32 (+ table 4)))
-                           (%acpi-checksum? table (%acpi-u32 (+ table 4))))
+              (let ((table (if (= width 8) (%word p) (%mem-ref32 p))))
+                (when (and (acpi-mapped? table 36) (acpi-mapped? table (%mem-ref32 (+ table 4)))
+                           (%acpi-checksum? table (%mem-ref32 (+ table 4))))
                   (push table tables))))))))))
 
 (defun acpi-tables ()
   "The signatures of the ACPI tables the firmware lists (\"FACP\", \"APIC\", ...)."
-  (mapcar (lambda (table) (%acpi-string table 4)) (acpi-table-addresses)))
+  (mapcar (lambda (table) (%memory-string table 4)) (acpi-table-addresses)))
 
 (defun acpi-table (signature)
   "Find the address of the first valid table with the four-character SIGNATURE, or return NIL."
-  (find signature (acpi-table-addresses) :key (lambda (table) (%acpi-string table 4)) :test #'string=))
+  (find signature (acpi-table-addresses) :key (lambda (table) (%memory-string table 4)) :test #'string=))
 
 ;;; ---- the MADT (ACPI 6.5, 5.2.12)
 
@@ -97,37 +79,37 @@ pin count read from hardware. ISA overrides map legacy IRQs to global system int
   "Decode the MADT at TABLE into local APIC settings, CPU and I/O APIC lists, interrupt overrides
 and NMI records."
   (let ((cpus '()) (io-apics '()) (overrides '()) (nmis '())
-        (local (%acpi-u32 (+ table 36))) (end (+ table (%acpi-u32 (+ table 4)))))
+        (local (%mem-ref32 (+ table 36))) (end (+ table (%mem-ref32 (+ table 4)))))
     (do ((p (+ table 44)))
         ((>= (+ p 2) end))
-      (let ((type (%acpi-u8 p)) (length (%acpi-u8 (+ p 1))))
+      (let ((type (%mem-ref8 p)) (length (%mem-ref8 (+ p 1))))
         (when (< length 2) (return))
         (case type
-          (0 (let ((flags (%acpi-u32 (+ p 4))))
-               (push (list (%acpi-u8 (+ p 3)) :acpi-id (%acpi-u8 (+ p 2))
+          (0 (let ((flags (%mem-ref32 (+ p 4))))
+               (push (list (%mem-ref8 (+ p 3)) :acpi-id (%mem-ref8 (+ p 2))
                            :enabled (logbitp 0 flags) :online-capable (logbitp 1 flags))
                      cpus)))
-          (9 (let ((flags (%acpi-u32 (+ p 8))))
-               (push (list (%acpi-u32 (+ p 4)) :acpi-id (%acpi-u32 (+ p 12))
+          (9 (let ((flags (%mem-ref32 (+ p 8))))
+               (push (list (%mem-ref32 (+ p 4)) :acpi-id (%mem-ref32 (+ p 12))
                            :enabled (logbitp 0 flags) :online-capable (logbitp 1 flags))
                      cpus)))
-          (1 (let ((address (%acpi-u32 (+ p 4))))
-               (push (list (%acpi-u8 (+ p 2)) address (%acpi-u32 (+ p 8)) (io-apic-entries address))
+          (1 (let ((address (%mem-ref32 (+ p 4))))
+               (push (list (%mem-ref8 (+ p 2)) address (%mem-ref32 (+ p 8)) (io-apic-entries address))
                      io-apics)))
-          (2 (multiple-value-bind (polarity trigger) (mps-flags (%acpi-u16 (+ p 8)))
-               (when (zerop (%acpi-u8 (+ p 2)))                ; bus 0: ISA
-                 (push (list (%acpi-u8 (+ p 3)) (%acpi-u32 (+ p 4)) polarity trigger) overrides))))
-          (4 (multiple-value-bind (polarity trigger) (mps-flags (%acpi-u16 (+ p 3)))
-               (push (list (if (= (%acpi-u8 (+ p 2)) #xFF) :all (%acpi-u8 (+ p 2))) (%acpi-u8 (+ p 5))
+          (2 (multiple-value-bind (polarity trigger) (mps-flags (%mem-ref16 (+ p 8)))
+               (when (zerop (%mem-ref8 (+ p 2)))                ; bus 0: ISA
+                 (push (list (%mem-ref8 (+ p 3)) (%mem-ref32 (+ p 4)) polarity trigger) overrides))))
+          (4 (multiple-value-bind (polarity trigger) (mps-flags (%mem-ref16 (+ p 3)))
+               (push (list (if (= (%mem-ref8 (+ p 2)) #xFF) :all (%mem-ref8 (+ p 2))) (%mem-ref8 (+ p 5))
                            polarity trigger)
                      nmis)))
-          (5 (setq local (%acpi-u64 (+ p 4))))
-          (10 (multiple-value-bind (polarity trigger) (mps-flags (%acpi-u16 (+ p 2)))
-                (push (list (if (= (%acpi-u32 (+ p 4)) #xFFFFFFFF) :all (%acpi-u32 (+ p 4))) (%acpi-u8 (+ p 8))
+          (5 (setq local (%word (+ p 4))))
+          (10 (multiple-value-bind (polarity trigger) (mps-flags (%mem-ref16 (+ p 2)))
+                (push (list (if (= (%mem-ref32 (+ p 4)) #xFFFFFFFF) :all (%mem-ref32 (+ p 4))) (%mem-ref8 (+ p 8))
                             polarity trigger)
                       nmis))))
         (setq p (+ p length))))
-    (make-madt :local-apic-address local :pc-at-compatible (logbitp 0 (%acpi-u32 (+ table 40)))
+    (make-madt :local-apic-address local :pc-at-compatible (logbitp 0 (%mem-ref32 (+ table 40)))
                 :cpus (nreverse cpus) :io-apics (nreverse io-apics) :overrides (nreverse overrides)
                 :nmis (nreverse nmis))))
 
@@ -194,7 +176,7 @@ level mask reads; entered there the first time."
     (%with-kernel-lock
       (dotimes (k 8 (error "More than 8 I/O APICs carry level-triggered lines"))
         (let* ((slot (+ base (* 8 k)))
-               (w (+ (%mem-ref32 slot) (ash (%mem-ref32 (+ slot 4)) 32))))
+               (w (%word slot)))
           (cond ((= w window) (return k))
                 ((zerop w)
                  (%mem-set32 slot (logand window #xFFFFFFFF))
@@ -244,7 +226,7 @@ vector without a level route."
   (let ((route (%mem-ref32 (level-route-address vector))))
     (when (logbitp 31 route)
       (let* ((slot (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :io-apics) (* 8 (ldb (byte 3 24) route))))
-             (window (+ (%mem-ref32 slot) (ash (%mem-ref32 (+ slot 4)) 32))))
+             (window (%word slot)))
         (%io-apic-write window (+ #x10 (* 2 (ldb (byte 8 16) route)))
                         (redirection-low vector (if (logbitp 13 route) :low :high) :level nil))
         t))))

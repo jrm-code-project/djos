@@ -204,7 +204,7 @@ images given; a TVS_CHECKBOXES tree view's item starts unchecked (D160)."
                                           (t (w-text-at (u64 b 40) wide?)))
                                     (if (logtest mask 4) (u64 b 64) 0)
                                     (if (logtest mask 8) (logand (little-endian-u32 b 32) (little-endian-u32 b 36) (lognot 2)) 0)
-                                    (and (logtest mask #x40) (w-s32 (little-endian-u32 b 60)))))
+                                    (and (logtest mask #x40) (int32 (little-endian-u32 b 60)))))
                (siblings (if parent (w-tvitem/children parent) (w-tree/roots tree)))
                (k (cond ((= after +w-tvi-first+) 0)
                         ((= after +w-tvi-sort+)
@@ -213,8 +213,8 @@ images given; a TVS_CHECKBOXES tree view's item starts unchecked (D160)."
                                                        (if j (1+ j) (length siblings))))
                         (t (length siblings))))
                (new (append (subseq siblings 0 k) (list item) (nthcdr k siblings))))
-          (when (logtest mask 2) (setf (w-tvitem/image item) (w-s32 (little-endian-u32 b 52))))
-          (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (w-s32 (little-endian-u32 b 56))))
+          (when (logtest mask 2) (setf (w-tvitem/image item) (int32 (little-endian-u32 b 52))))
+          (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (int32 (little-endian-u32 b 56))))
           (when (and (w-style? control +w-tvs-checkboxes+) (zerop (ldb (byte 4 12) (w-tvitem/state item))))
             (setf (w-tvitem/state item) (logior (w-tvitem/state item) #x1000)))
           (if parent (setf (w-tvitem/children parent) new) (setf (w-tree/roots tree) new))
@@ -263,7 +263,7 @@ NEXTVISIBLE 6, PREVIOUSVISIBLE 7, CARET 9, LASTVISIBLE 10), or NIL."
   "Fill in the TVITEM at ADDRESS for its item as its mask asks: text, state, lParam, cChildren, images."
   (let* ((b (w-read address 56)) (mask (little-endian-u32 b 0)) (item (w-tree-item control (u64 b 8))))
     (when item
-      (when (logtest mask 1) (w-control-text-out (w-tvitem-label item) (u64 b 24) (w-s32 (little-endian-u32 b 32)) wide?))
+      (when (logtest mask 1) (w-control-text-out (w-tvitem-label item) (u64 b 24) (int32 (little-endian-u32 b 32)) wide?))
       (when (logtest mask 8) (w-put-u32 (+ address 16) (logand (w-tvitem/state item) (little-endian-u32 b 20))))
       (when (logtest mask 4) (w-put-u64 (+ address 48) (w-tvitem/param item)))
       (when (logtest mask #x40) (w-put-u32 (+ address 44) (if (w-tvitem-button? item) 1 0)))
@@ -282,9 +282,9 @@ selection), lParam, cChildren, images."
         (let ((state-mask (logandc2 (little-endian-u32 b 20) 2)))
           (setf (w-tvitem/state item) (logior (logandc2 (w-tvitem/state item) state-mask) (logand (little-endian-u32 b 16) state-mask)))))
       (when (logtest mask 4) (setf (w-tvitem/param item) (u64 b 48)))
-      (when (logtest mask #x40) (setf (w-tvitem/children-flag item) (w-s32 (little-endian-u32 b 44))))
-      (when (logtest mask 2) (setf (w-tvitem/image item) (w-s32 (little-endian-u32 b 36))))
-      (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (w-s32 (little-endian-u32 b 40))))
+      (when (logtest mask #x40) (setf (w-tvitem/children-flag item) (int32 (little-endian-u32 b 44))))
+      (when (logtest mask 2) (setf (w-tvitem/image item) (int32 (little-endian-u32 b 36))))
+      (when (logtest mask #x20) (setf (w-tvitem/selected-image item) (int32 (little-endian-u32 b 40))))
       (w-redraw-control control)
       1)))
 
@@ -340,7 +340,7 @@ selection), lParam, cChildren, images."
         (#x1116 (w-label-edit-end control (zerop wparam) t) 1)                        ; ENDEDITLABELNOW
         (#x1110 (w-tree-rows control))                                                ; GETVISIBLECOUNT
         (#x1111 (let ((b (w-read lparam 24)))                                         ; HITTEST
-                  (multiple-value-bind (item button? part) (w-tree-at control (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4)))
+                  (multiple-value-bind (item button? part) (w-tree-at control (int32 (little-endian-u32 b 0)) (int32 (little-endian-u32 b 4)))
                     (w-put-u32 (+ lparam 8) (cond (button? #x10) ((eq part :state) #x40) ((eq part :image) 2) (item 4) (t 1)))
                     (w-put-u64 (+ lparam 16) (handle-of item))
                     (handle-of item))))
@@ -405,7 +405,7 @@ the text, the image and the selected image."
                                   (w-put-u64 (+ block 72) (w-tvitem/param item)))
                                 (lambda (block)
                                   (when want-image?
-                                    (setq image (w-s32 (w-u32 (+ block 60))) selected (w-s32 (w-u32 (+ block 64)))))))
+                                    (setq image (int32 (w-u32 (+ block 60))) selected (int32 (w-u32 (+ block 64)))))))
             image selected)))
 
 (defun w-tvitem-shown (control item selected?)

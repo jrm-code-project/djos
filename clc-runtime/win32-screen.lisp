@@ -137,14 +137,17 @@ the controls it or they are inside (D160)."
   (list (w-window/x window) (w-window/y window)
         (+ (w-window/x window) (w-window/width window)) (+ (w-window/y window) (w-window/height window))))
 
+(defun w-clean-rects (rects)
+  "RECTS without the empty ones."
+  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r)))) rects))
+
 (defun w-subtract (rect cut)
   "The parts of RECT outside CUT, as up to four rectangles."
   (destructuring-bind (x1 y1 x2 y2) rect
     (destructuring-bind (c1 d1 c2 d2) cut
       (if (or (>= c1 x2) (>= x1 c2) (>= d1 y2) (>= y1 d2))
           (list rect)
-          (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                         (list (list x1 y1 x2 d1)                                  ; above
+          (w-clean-rects (list (list x1 y1 x2 d1)                                  ; above
                                (list x1 d2 x2 y2)                                  ; below
                                (list x1 (max y1 d1) c1 (min y2 d2))                ; left
                                (list c2 (max y1 d1) x2 (min y2 d2))))))))          ; right
@@ -178,8 +181,7 @@ surfaces of their own."
 
 (defun w-pieces-without (rect cuts)
   "RECT without the rectangles CUTS, as a list of rectangles."
-  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                 (fold-left (lambda (pieces cut) (mapcan (lambda (piece) (w-subtract piece cut)) pieces))
+  (w-clean-rects (fold-left (lambda (pieces cut) (mapcan (lambda (piece) (w-subtract piece cut)) pieces))
                             (list rect) cuts)))
 
 (defun w-frame-pieces (window)
@@ -193,8 +195,7 @@ without the siblings above it that it or an ancestor clips by WS_CLIPSIBLINGS."
 
 (defun w-region-intersect (left right)
   "The rectangles where the rectangle lists LEFT and RIGHT overlap."
-  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r))))
-                 (mapcan (lambda (l) (mapcar (lambda (r) (w-intersection l r)) right)) left)))
+  (w-clean-rects (mapcan (lambda (l) (mapcar (lambda (r) (w-intersection l r)) right)) left)))
 
 (defun w-region-subtract (left right)
   "The rectangle list LEFT without the rectangles RIGHT."
@@ -283,7 +284,7 @@ and else left alone."
               (close-x (- (+ left inner) 18)))
           (fill-rectangle canvas left top inner +w-caption+ navy)
           ;; the title, on 8-pixel columns
-          (let* ((tx (* 8 (ceiling (+ left 3) 8)))
+          (let* ((tx (round-up (+ left 3) 8))
                  (room (max 0 (floor (- close-x 2 tx) 8)))
                  (title (w-window/title window)))
             (draw-string canvas tx top (subseq title 0 (min (length title) room)) :foreground white :background navy))

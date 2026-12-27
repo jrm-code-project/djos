@@ -185,7 +185,7 @@ is ready.  An animated cursor (D162) shows its next frame meanwhile.  WM_QUIT co
 (defun w-write-message (gui address m &optional (wide? t))
   "Write the message M, (hwnd message wparam lparam), at ADDRESS as a MSG, with the time and GUI's pointer; without
 WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
-  (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 48)))
     (put-u64 b 0 (first m))
     (put-u32 b 8 (second m))
     (put-u64 b 16 (ldb (byte 64 0) (if (or wide? (not (member (second m) '(#x102 #x106)))) (third m) (w-narrow-char (third m)))))
@@ -200,19 +200,17 @@ WIDE?, for GetMessageA and PeekMessageA, a WM_CHAR's character is narrow."
 one otherwise.  Without WIDE? the call is GetMessageA, a WM_CHAR's character narrow.  What other threads sent comes first,
 as on Windows: a program hears that it has the keyboard before its first key (D200)."
   ;; GetMessageW (msg, window, first, last): waits for a message
-  (let ((gui (current-w-gui)) (process *w-process*) (address (%w-arg 0)))
+  (let ((gui (current-w-gui)) (address (%w-arg 0)))
     (let next ()
       (w-serve-requests gui)                                              ; D164: other programs' sent messages
       (let ((m (w-next-message gui)))
         (cond (m
                (w-write-message gui address m wide?)
                (if (= (second m) #x12) 0 1))
-              ((or (process/exit-code process) (process/signal process)
-                   (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
+              ((w-program-ended?)
                0)
               (t
-               (unless (w-serve-requests gui)
-                 (w-unlocked (lambda () (sleep 1/100))))
+               (w-pump-idle gui)
                (next)))))))
 
 (defun w-translate-key (gui handle message vk)

@@ -16,28 +16,6 @@
 
 (defparameter +cfb-signature+ '(#xD0 #xCF #x11 #xE0 #xA1 #xB1 #x1A #xE1) "A compound file's first eight bytes.")
 
-(defun cfb-u16 (octets at)
-  "The little-endian 16-bit number at AT of OCTETS."
-  (logior (aref octets at) (ash (aref octets (1+ at)) 8)))
-
-(defun cfb-u32 (octets at)
-  "The little-endian 32-bit number at AT of OCTETS."
-  (logior (cfb-u16 octets at) (ash (cfb-u16 octets (+ at 2)) 16)))
-
-(defun cfb-put-u16 (octets at value)
-  "Store VALUE's low 16 bits little-endian at AT of OCTETS."
-  (setf (aref octets at) (ldb (byte 8 0) value) (aref octets (1+ at)) (ldb (byte 8 8) value)))
-
-(defun cfb-put-u32 (octets at value)
-  "Store VALUE's low 32 bits little-endian at AT of OCTETS."
-  (cfb-put-u16 octets at (ldb (byte 16 0) value))
-  (cfb-put-u16 octets (+ at 2) (ldb (byte 16 16) value)))
-
-(defun cfb-put-u64 (octets at value)
-  "Store VALUE's low 64 bits little-endian at AT of OCTETS."
-  (cfb-put-u32 octets at (ldb (byte 32 0) value))
-  (cfb-put-u32 octets (+ at 4) (ldb (byte 32 32) value)))
-
 (defun cfb-octets? (octets)
   "Whether OCTETS begin as a compound file does."
   (and (>= (length octets) 512)
@@ -117,7 +95,7 @@ stream, the mini FAT, the directory, the FAT and any DIFAT sectors."
              (fat-start next)
              (difat-start (+ fat-start fat-count))
              (total (+ difat-start difat-count))
-             (out (make-array (* 512 (1+ total)) :element-type '(unsigned-byte 8) :initial-element 0))
+             (out (zero-octets (* 512 (1+ total))))
              (fat (make-array (* 128 fat-count) :initial-element +cfb-free-sector+)))
         (when mini-start (setf (cfb-entry/start root) mini-start (cfb-entry/size root) (* mini 64)))
         (dolist (run chains)
@@ -128,13 +106,13 @@ stream, the mini FAT, the directory, the FAT and any DIFAT sectors."
         (flet ((sector (k) (* 512 (1+ k))))
           ;; header
           (replace out +cfb-signature+)
-          (cfb-put-u16 out 24 #x3E) (cfb-put-u16 out 26 3) (cfb-put-u16 out 28 #xFFFE)
-          (cfb-put-u16 out 30 9) (cfb-put-u16 out 32 6)
-          (cfb-put-u32 out 44 fat-count) (cfb-put-u32 out 48 directory-start)
-          (cfb-put-u32 out 56 +cfb-mini-cutoff+)
-          (cfb-put-u32 out 60 (or mini-fat-start +cfb-end-of-chain+)) (cfb-put-u32 out 64 (if mini-start mini-fat-count 0))
-          (cfb-put-u32 out 68 (if (plusp difat-count) difat-start +cfb-end-of-chain+)) (cfb-put-u32 out 72 difat-count)
-          (dotimes (k 109) (cfb-put-u32 out (+ 76 (* 4 k)) (if (< k fat-count) (+ fat-start k) +cfb-free-sector+)))
+          (put-u16 out 24 #x3E) (put-u16 out 26 3) (put-u16 out 28 #xFFFE)
+          (put-u16 out 30 9) (put-u16 out 32 6)
+          (put-u32 out 44 fat-count) (put-u32 out 48 directory-start)
+          (put-u32 out 56 +cfb-mini-cutoff+)
+          (put-u32 out 60 (or mini-fat-start +cfb-end-of-chain+)) (put-u32 out 64 (if mini-start mini-fat-count 0))
+          (put-u32 out 68 (if (plusp difat-count) difat-start +cfb-end-of-chain+)) (put-u32 out 72 difat-count)
+          (dotimes (k 109) (put-u32 out (+ 76 (* 4 k)) (if (< k fat-count) (+ fat-start k) +cfb-free-sector+)))
           ;; streams' bytes, and the mini FAT
           (let ((mini-fat (make-array (* 128 mini-fat-count) :initial-element +cfb-free-sector+)))
             (map nil (lambda (entry)
@@ -148,34 +126,34 @@ stream, the mini FAT, the directory, the FAT and any DIFAT sectors."
                                (dotimes (k count)
                                  (setf (aref mini-fat (+ start k)) (if (= k (1- count)) +cfb-end-of-chain+ (+ start k 1)))))))))
                  entries)
-            (dotimes (k (length mini-fat)) (cfb-put-u32 out (+ (sector mini-fat-start) (* 4 k)) (aref mini-fat k))))
+            (dotimes (k (length mini-fat)) (put-u32 out (+ (sector mini-fat-start) (* 4 k)) (aref mini-fat k))))
           ;; the directory, unused entries' links NOSTREAM
           (dotimes (k (* 4 directory-count))
             (let ((at (+ (sector directory-start) (* 128 k))))
               (if (>= k (length entries))
-                  (progn (cfb-put-u32 out (+ at 68) +cfb-free-sector+) (cfb-put-u32 out (+ at 72) +cfb-free-sector+)
-                         (cfb-put-u32 out (+ at 76) +cfb-free-sector+))
+                  (progn (put-u32 out (+ at 68) +cfb-free-sector+) (put-u32 out (+ at 72) +cfb-free-sector+)
+                         (put-u32 out (+ at 76) +cfb-free-sector+))
                   (let* ((entry (aref entries k)) (name (cfb-entry/name entry)) (contents (cfb-entry/contents entry)))
-                    (dotimes (c (length name)) (cfb-put-u16 out (+ at (* 2 c)) (char-code (char name c))))
-                    (cfb-put-u16 out (+ at 64) (* 2 (1+ (length name))))
+                    (dotimes (c (length name)) (put-u16 out (+ at (* 2 c)) (char-code (char name c))))
+                    (put-u16 out (+ at 64) (* 2 (1+ (length name))))
                     (setf (aref out (+ at 66)) (cfb-entry/type entry) (aref out (+ at 67)) (cfb-entry/color entry))
-                    (cfb-put-u32 out (+ at 68) (cfb-entry/left entry)) (cfb-put-u32 out (+ at 72) (cfb-entry/right entry))
-                    (cfb-put-u32 out (+ at 76) (cfb-entry/child entry))
+                    (put-u32 out (+ at 68) (cfb-entry/left entry)) (put-u32 out (+ at 72) (cfb-entry/right entry))
+                    (put-u32 out (+ at 76) (cfb-entry/child entry))
                     (when (w-storage-node-p contents)
                       (replace out (w-storage-node/clsid contents) :start1 (+ at 80))
-                      (cfb-put-u32 out (+ at 96) (w-storage-node/state-bits contents))
-                      (cfb-put-u64 out (+ at 100) (w-storage-node/ctime contents))
-                      (cfb-put-u64 out (+ at 108) (w-storage-node/mtime contents)))
-                    (cfb-put-u32 out (+ at 116) (if (= (cfb-entry/type entry) 1) 0 (cfb-entry/start entry)))
-                    (cfb-put-u32 out (+ at 120) (cfb-entry/size entry))))))
+                      (put-u32 out (+ at 96) (w-storage-node/state-bits contents))
+                      (put-u64 out (+ at 100) (w-storage-node/ctime contents))
+                      (put-u64 out (+ at 108) (w-storage-node/mtime contents)))
+                    (put-u32 out (+ at 116) (if (= (cfb-entry/type entry) 1) 0 (cfb-entry/start entry)))
+                    (put-u32 out (+ at 120) (cfb-entry/size entry))))))
           ;; the FAT, and the DIFAT beyond the header's 109
-          (dotimes (k (length fat)) (cfb-put-u32 out (+ (sector fat-start) (* 4 k)) (aref fat k)))
+          (dotimes (k (length fat)) (put-u32 out (+ (sector fat-start) (* 4 k)) (aref fat k)))
           (dotimes (d difat-count)
             (let ((at (sector (+ difat-start d))))
               (dotimes (k 127)
                 (let ((index (+ 109 (* 127 d) k)))
-                  (cfb-put-u32 out (+ at (* 4 k)) (if (< index fat-count) (+ fat-start index) +cfb-free-sector+))))
-              (cfb-put-u32 out (+ at 508) (if (< (1+ d) difat-count) (+ difat-start d 1) +cfb-end-of-chain+)))))
+                  (put-u32 out (+ at (* 4 k)) (if (< index fat-count) (+ fat-start index) +cfb-free-sector+))))
+              (put-u32 out (+ at 508) (if (< (1+ d) difat-count) (+ difat-start d 1) +cfb-end-of-chain+)))))
         out))))
 
 (defstruct (cfb-file (:conc-name cfb-file/) (:constructor make-cfb-file (octets size major cutoff)) (:copier nil))
@@ -188,8 +166,8 @@ DIRECTORY's bytes, the MINI-FAT and the MINI-STREAM's bytes, and which entries w
   "The storage a compound file's OCTETS hold, as a W-STORAGE-NODE tree (version 3 or 4), or NIL when they are not
 one or are damaged (chains past the file or in a loop, a directory tree that is not one)."
   (and (cfb-octets? octets)
-       (member (cfb-u16 octets 30) '(9 12))
-       (handler-case (cfb-read (make-cfb-file octets (ash 1 (cfb-u16 octets 30)) (cfb-u16 octets 26) (cfb-u32 octets 56)))
+       (member (u16 octets 30) '(9 12))
+       (handler-case (cfb-read (make-cfb-file octets (ash 1 (u16 octets 30)) (u16 octets 26) (little-endian-u32 octets 56)))
          (error () nil))))
 
 (defun cfb-sector (file k)
@@ -201,13 +179,13 @@ one or are damaged (chains past the file or in a loop, a directory tree that is 
 (defun cfb-sector-words (file k receiver)
   "Call RECEIVER with each 32-bit number of FILE's sector K, in order."
   (let ((octets (cfb-file/octets file)) (at (cfb-sector file k)))
-    (dotimes (j (floor (cfb-file/size file) 4)) (funcall receiver (cfb-u32 octets (+ at (* 4 j)))))))
+    (dotimes (j (floor (cfb-file/size file) 4)) (funcall receiver (little-endian-u32 octets (+ at (* 4 j)))))))
 
 (defun cfb-fat-sectors (file)
   "The sectors of FILE's FAT: the header's 109, then the DIFAT chain's (each sector's last number the next one)."
   (let* ((octets (cfb-file/octets file)) (per (floor (cfb-file/size file) 4))
-         (sectors (remove +cfb-free-sector+ (map-range 0 109 (lambda (k) (cfb-u32 octets (+ 76 (* 4 k))))))))
-    (let next ((difat (cfb-u32 octets 68)) (count (cfb-u32 octets 72)) (sectors sectors))
+         (sectors (remove +cfb-free-sector+ (map-range 0 109 (lambda (k) (little-endian-u32 octets (+ 76 (* 4 k))))))))
+    (let next ((difat (little-endian-u32 octets 68)) (count (little-endian-u32 octets 72)) (sectors sectors))
       (if (or (zerop count) (>= difat +cfb-difat-sector+))
           sectors
           (let ((words '()))
@@ -250,14 +228,14 @@ one or are damaged (chains past the file or in a loop, a directory tree that is 
 
 (defun cfb-entry-u32 (file index at)
   "The 32-bit field AT of FILE's directory entry INDEX."
-  (cfb-u32 (cfb-file/directory file) (cfb-field index at)))
+  (little-endian-u32 (cfb-file/directory file) (cfb-field index at)))
 
 (defun cfb-entry-name (file index)
   "The name of FILE's directory entry INDEX."
   (let* ((directory (cfb-file/directory file))
-         (length (max 0 (1- (floor (min 64 (cfb-u16 directory (cfb-field index 64))) 2))))
+         (length (max 0 (1- (floor (min 64 (u16 directory (cfb-field index 64))) 2))))
          (name (make-string length)))
-    (dotimes (k length name) (setf (char name k) (code-char (cfb-u16 directory (cfb-field index (* 2 k))))))))
+    (dotimes (k length name) (setf (char name k) (code-char (u16 directory (cfb-field index (* 2 k))))))))
 
 (defun cfb-stream-bytes (file index)
   "The bytes of FILE's stream entry INDEX: from the mini stream below the cutoff, else from its own chain (a
@@ -304,8 +282,8 @@ version 3 file's size being its low 32 bits)."
   "CFB-NODE's work on the CFB-FILE FILE: its tables read, then its root's tree; an error where it is not sound."
   (let ((octets (cfb-file/octets file)))
     (setf (cfb-file/fat file) (cfb-table file (cfb-fat-sectors file)))
-    (setf (cfb-file/directory file) (cfb-chain-bytes file (cfb-u32 octets 48)))
-    (let ((mini-start (cfb-u32 octets 60)))
+    (setf (cfb-file/directory file) (cfb-chain-bytes file (little-endian-u32 octets 48)))
+    (let ((mini-start (little-endian-u32 octets 60)))
       (setf (cfb-file/mini-fat file)
             (if (>= mini-start +cfb-difat-sector+) #() (cfb-table file (cfb-chain (cfb-file/fat file) mini-start)))))
     (unless (= (aref (cfb-file/directory file) 66) 5) (error "no root entry"))
@@ -333,7 +311,7 @@ version 3 file's size being its low 32 bits)."
   "The contents of the ILockBytes BYTES: a DJOS one's own, any other's read through Stat and ReadAt (in a callback)."
   (let ((com (w-com-of bytes)))
     (if (and com (eq (w-com/kind com) :lock-bytes))
-        (let ((store (w-com/state com))) (subseq (w-stream-store/bytes store) 0 (w-stream-store/size store)))
+        (w-store-octets (w-com/state com))
         (let ((cells (w-allocate 96 t)))
           (unwind-protect
                (if (logbitp 31 (w-com-call bytes 9 cells 1))                          ; Stat, STATFLAG_NONAME
@@ -349,9 +327,8 @@ version 3 file's size being its low 32 bits)."
 which only a callback can call.  Whether it was done."
   (let ((com (w-com-of bytes)))
     (cond ((and com (eq (w-com/kind com) :lock-bytes))
-           (let ((store (w-com/state com)))
-             (setf (w-stream-store/bytes store) (copy-seq octets) (w-stream-store/size store) (length octets))
-             t))
+           (w-store-replace (w-com/state com) octets)
+           t)
           ((null *w-invokes*) nil)
           (t (let ((buffer (w-allocate (max (length octets) 1))) (done (w-allocate 8 t)))
                (w-write buffer octets)

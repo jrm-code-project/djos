@@ -125,7 +125,7 @@ end, and the owners of its mutexes are gone."
 DUPLICATE_CLOSE_SOURCE."
   (let* ((object (w-handle-object handle)) (process (w-handle-object to)) (w (and (process? process) (process/win32 process))))
     (cond ((null object) (w-fail 6))
-          ((or (null w) (and (not (eq process *w-process*)) (or (process/exit-code process) (process/signal process)))) (w-fail 6))
+          ((or (null w) (and (not (eq process *w-process*)) (process-ended? process))) (w-fail 6))
           (t (let ((new (if (eq w *w*)
                             (w-add-handle object)
                             (w-unlocked (lambda () (call-with-w-lock w (lambda () (let ((*w* w)) (w-add-handle object)))))))))
@@ -279,7 +279,7 @@ position's low half."
   (let ((file (w-handle-file handle)))
     (if (null file)
         #xFFFFFFFF
-        (let* ((distance (if (= high 0) low (+ (ash (w-s32 (w-u32 high)) 32) (ldb (byte 32 0) low))))
+        (let* ((distance (if (= high 0) low (+ (ash (int32 (w-u32 high)) 32) (ldb (byte 32 0) low))))
                (to (w-file-seek file distance method)))
           (cond ((< to 0) (w-fail 131 #xFFFFFFFF))
                 (t (w-put-when high (ash to -32)) (setf (w-thread/last-error *w-thread*) 0) (ldb (byte 32 0) to)))))))
@@ -308,7 +308,7 @@ position's low half."
   (let ((file (w-handle-file handle)))
     (cond ((null file) 0)
           ((not (w-file/writable file)) (w-fail 5))
-          (t (let ((v (make-array (w-file/position file) :element-type '(unsigned-byte 8) :initial-element 0)))
+          (t (let ((v (zero-octets (w-file/position file))))
                (replace v (w-file/data file))
                (setf (w-file/data file) (octet-buffer v) (w-file/dirty file) t)
                1)))))
@@ -353,7 +353,7 @@ WIN32_FILE_ATTRIBUTE_DATA is."
   "Store a file's attributes, times and size."
   (multiple-value-bind (key directory) (w-find-path name)
     (cond ((null key) (w-fail 2))
-          (t (let ((b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0)))
+          (t (let ((b (zero-octets 36)))
                (w-put-file-data b 0 key directory)
                (w-write result b)
                1)))))
@@ -366,7 +366,7 @@ WIN32_FILE_ATTRIBUTE_DATA is."
   "Store a file's attributes, times, size and identity."
   (let ((file (w-handle-file handle)))
     (cond ((null file) 0)
-          (t (let ((b (make-array 52 :element-type '(unsigned-byte 8) :initial-element 0))
+          (t (let ((b (zero-octets 52))
                    (directory (eq (w-file/console file) :directory)))
                (put-u32 b 0 (if directory +w-attribute-directory+ +w-attribute-archive+))
                (when (w-file/key file)
@@ -509,7 +509,7 @@ is not the root; NIL with the last error set when nothing does."
 (defun w-put-find-data (address entry wide)
   "Write WIN32_FIND_DATAW (or A) for ENTRY at ADDRESS."
   (destructuring-bind (name key directory) entry
-    (let ((b (make-array (if wide 592 320) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (let ((b (zero-octets (if wide 592 320))))
       (w-put-file-data b 0 key directory)
       (replace b (if wide (w-wide-octets name) (w-units-octets name))
                :start1 44 :end1 (if wide 562 303))
@@ -790,7 +790,7 @@ output is redirected."
   "The terminal's size; its cursor is not known and is said to be at the top left."
   (let ((terminal (w-terminal-of (w-handle-file handle))))
     (cond ((null terminal) (w-fail 6))
-          (t (let ((b (make-array 22 :element-type '(unsigned-byte 8) :initial-element 0))
+          (t (let ((b (zero-octets 22))
                    (columns (tty/columns terminal)) (rows (tty/rows terminal)))
                (mapc (lambda (o v) (put-u16 b o v))
                      '(0 2 8 14 16 18 20)
@@ -855,7 +855,7 @@ output is redirected."
   "Wait for one key and give it as a KEY_EVENT record."
   (let* ((file (w-handle-file handle)) (key (if file (w-read-key file) -1)))
     (cond ((null file) 0)
-          (t (let ((b (make-array 20 :element-type '(unsigned-byte 8) :initial-element 0)))
+          (t (let ((b (zero-octets 20)))
                (put-u16 b 0 1)
                (put-u32 b 4 1)
                (put-u16 b 8 1)
@@ -1029,9 +1029,7 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   "Store the base of a loaded module, by its name or an address in it."
   (let ((m (cond ((= name 0) (w-exe))
                  ((logtest flags 4)
-                  (find-if (lambda (m) (and (not (w-module/system m))
-                                            (<= (w-module/base m) name) (< name (+ (w-module/base m) (w-module/size m)))))
-                           (win32/modules *w*)))
+                  (w-module-containing name))
                  (t (w-module-named (w-wstring name))))))
     (w-put-u64 result (if m (w-module/base m) 0))
     (if m 1 (w-fail 126))))
@@ -1060,8 +1058,8 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
        (w-with-memory
         (lambda ()
           (if (or (= address 0) (logtest type #x2000))
-              (let* ((bytes (* 65536 (ceiling size 65536)))
-                     (start (if (= address 0) (* 65536 (ceiling (process/map-next process) 65536)) (logandc2 address 65535))))
+              (let* ((bytes (round-up size 65536))
+                     (start (if (= address 0) (round-up (process/map-next process) 65536) (logandc2 address 65535))))
                 (cond ((or (overlapping-mapping (process/maps process) start (+ start bytes)) (>= (+ start bytes) (ash 1 47)))
                        (w-fail 487))
                       (t (when (= address 0) (setf (process/map-next process) (+ start bytes 65536)))
@@ -1133,7 +1131,7 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   (w-truth (member feature '(3 6 8 9 10 12 14))))
 (define-win32 w-get-system-info ("kernel32.dll" "GetSystemInfo" "GetNativeSystemInfo") (result)
   "The page size, the address range and the processors."
-  (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 48)))
     (put-u16 b 0 9)
     (put-u32 b 4 4096)
     (put-u64 b 8 #x10000)

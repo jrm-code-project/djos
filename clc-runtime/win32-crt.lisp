@@ -72,7 +72,7 @@ argument of type :TEXT is a :NARROW (:UTF-8 for USER32 and GDI32) or a :WIDE str
 
 (define-win32 w-get-cp-info ("kernel32.dll" "GetCPInfo") (nil result)
   "UTF-8's: four bytes at most, no lead byte ranges."
-  (let ((b (make-array 20 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 20)))
     (put-u32 b 0 4) (setf (aref b 4) 63)
     (w-write result b)
     1))
@@ -95,7 +95,7 @@ punctuation 16, control 32, blank 64, hexadecimal 128, alphabetic #x100."
 
 (define-win32 w-get-string-type ("kernel32.dll" "GetStringTypeW") ((kind :uint) source (count :int) result)
   "Store each character's CT_CTYPE1 bits; zeros for the other kinds."
-  (let* ((s (w-counted-units source count)) (b (make-array (* 2 (length s)) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let* ((s (w-counted-units source count)) (b (zero-octets (* 2 (length s)))))
     (when (= kind 1) (dotimes (k (length s)) (put-u16 b (* 2 k) (w-character-type (char-code (char s k))))))
     (when (> (length b) 0) (w-write result b))
     1))

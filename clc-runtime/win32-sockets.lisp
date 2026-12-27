@@ -110,7 +110,7 @@ is the IPv4 one."
 
 (defun w-sockaddr (family address port)
   "The octets of the SOCKADDR of FAMILY with ADDRESS, in IPv6's form if it is IPv4's, and PORT."
-  (let ((b (make-array (if (= family 2) 16 28) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets (if (= family 2) 16 28))))
     (put-u16 b 0 family)
     (put-be16 b 2 port)
     (if (= family 2)
@@ -266,7 +266,7 @@ WSAEFAULT's failure."
 ;;; ---- starting, making and closing
 
 (define-win32 w-startup ("ws2_32.dll" "WSAStartup") ((version :uint) result) "Say that WinSock is version 2.2."
-  (let ((b (make-array 408 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 408)))
     (put-u16 b 0 (min version #x202)) (put-u16 b 2 #x202)
     (replace b (w-octets "WinSock 2.0") :start1 16)
     (replace b (w-octets "Running") :start1 273)
@@ -533,12 +533,10 @@ SOCKET_ERROR."
   (map-range 0 count (lambda (k) (let ((at (+ address (* 16 k)))) (cons (w-u64 (+ at 8)) (w-u32 at))))))
 (defun w-buffers-octets (parts)
   "The octets of PARTS, one after another."
-  (apply #'concatenate '(vector (unsigned-byte 8)) (mapcan (lambda (entry)
-                                                             (destructuring-bind (address . size) entry
-                                                               (if (> size 0)
-                                                                   (list (w-read address size))
-                                                                   '())))
-                                                           parts)))
+  (apply #'concat-octets (mapcan (lambda (entry)
+                                   (destructuring-bind (address . size) entry
+                                     (if (> size 0) (list (w-read address size)) '())))
+                                 parts)))
 
 (define-win32 w-send-call ("ws2_32.dll" "send") (handle buffer (count :uint)) "Send on a connected socket."
   (let ((socket (w-socket-of handle)))
@@ -579,7 +577,7 @@ SOCKET_ERROR."
   (let* ((sets (mapcar #'w-read-set (list readers writers failed)))
          (sockets (mapcar (lambda (set) (mapcar #'w-handle-object set)) sets))
          (all (apply #'append sockets)) (ready '())
-         (milliseconds (and (/= limit 0) (+ (* 1000 (w-s32 (w-u32 limit))) (ceiling (w-s32 (w-u32 (+ limit 4))) 1000)))))
+         (milliseconds (and (/= limit 0) (+ (* 1000 (int32 (w-u32 limit))) (ceiling (int32 (w-u32 (+ limit 4))) 1000)))))
     (flet ((look ()
              (setq ready (mapcar (lambda (set objects ready?)
                                    (mapcan (lambda (handle s)
@@ -668,7 +666,7 @@ SOCKET_ERROR."
                (push socket (fourth object)))
              0))))
 (define-win32 w-network-events ("ws2_32.dll" "WSAEnumNetworkEvents") (handle event result) "Store what happened to a socket, and reset its event."
-  (let ((socket (w-socket-of handle)) (b (make-array 44 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((socket (w-socket-of handle)) (b (zero-octets 44)))
     (cond ((null socket) +w-socket-error+)
           (t (when (w-socket/event socket) (w-note-events socket))
              (when (/= event 0) (let ((object (w-object-of event :event))) (when object (setf (second object) nil))))

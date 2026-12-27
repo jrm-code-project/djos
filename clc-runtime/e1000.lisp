@@ -171,8 +171,7 @@ the device), or NIL."
              (start (+ (e1000/rx-buffers e) (* i +e1000-buffer+)))
              (frame (if (or (plusp errors) (not (logbitp 1 status)))    ; an error, or not EOP: dropped
                         (make-array 0 :element-type '(unsigned-byte 8))
-                        (let ((f (make-array length :element-type '(unsigned-byte 8))))
-                          (dotimes (k length f) (setf (aref f k) (%mem-ref8 (+ start k))))))))
+                        (%memory-bytes start length))))
         (%mem-set64 (+ d 8) 0)
         (setf (e1000/rx-next e) (mod (+ i 1) +e1000-rx-count+))
         (%e1000-set e +e1000-rdt+ i)
@@ -199,7 +198,7 @@ a second."
     (let ((deadline (+ (get-internal-real-time) 1000)))
       (do () ((logbitp 0 (%mem-ref8 (+ d 12))))
         (when (> (get-internal-real-time) deadline) (return-from e1000-send nil))))
-    (dotimes (k length) (%mem-set8 (+ buffer k) (aref frame k)))
+    (%copy-unit-bytes frame 0 length buffer)
     ;; length; command EOP, IFCS, RS; status cleared
     (%mem-set64 (+ d 8) (logior length (ash (logior 1 2 8) 24)))
     (mfence)

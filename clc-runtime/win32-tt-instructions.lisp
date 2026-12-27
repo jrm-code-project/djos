@@ -133,18 +133,18 @@ as GDI measures it (D165: an IP's or MIRP's distance a 64th off otherwise)."
         (tt-dual-project e (- (aref (tt-zone/org-x zone-a) a) (aref (tt-zone/org-x zone-b) b))
                          (- (aref (tt-zone/org-y zone-a) a) (aref (tt-zone/org-y zone-b) b))))))
 
-(defun tt-move! (e zone p distance &optional (touch t))
+(defun tt-move! (e zone p distance)
   "Move point P of ZONE along the freedom vector so that it goes DISTANCE further along the projection vector,
-touching it in the axes it moves along unless TOUCH is false."
+touching it in the axes it moves along."
   (let* ((fx (tt-exec/fv-x e)) (fy (tt-exec/fv-y e))
          (dot (+ (* fx (tt-exec/pv-x e)) (* fy (tt-exec/pv-y e)))))
     (when (< (abs dot) 0.0001) (setq dot 1.0))
     (unless (zerop fx)
       (setf (aref (tt-zone/cur-x zone) p) (round (+ (aref (tt-zone/cur-x zone) p) (/ (* distance fx) dot))))
-      (when touch (setf (aref (tt-zone/touch zone) p) (logior (aref (tt-zone/touch zone) p) 1))))
+      (setf (aref (tt-zone/touch zone) p) (logior (aref (tt-zone/touch zone) p) 1)))
     (unless (zerop fy)
       (setf (aref (tt-zone/cur-y zone) p) (round (+ (aref (tt-zone/cur-y zone) p) (/ (* distance fy) dot))))
-      (when touch (setf (aref (tt-zone/touch zone) p) (logior (aref (tt-zone/touch zone) p) 2))))))
+      (setf (aref (tt-zone/touch zone) p) (logior (aref (tt-zone/touch zone) p) 2)))))
 
 (defun tt-shift! (zone p dx dy touch)
   "Move point P of ZONE by DX, DY; with TOUCH (an exec, else NIL) touch it in the axes of TOUCH's freedom vector,
@@ -336,7 +336,7 @@ their ENDF), or END."
            (#x62 (binary (if (zerop b) (tt-fail "DIV by zero") (truncate (* a 64) b))))
            (#x63 (binary (let ((v (* a b))) (if (minusp v) (- (floor (+ (- v) 32) 64)) (floor (+ v 32) 64)))))
            (#x64 (push! (abs (pop!)))) (#x65 (push! (- (pop!))))
-           (#x66 (push! (* 64 (floor (pop!) 64)))) (#x67 (push! (* 64 (ceiling (pop!) 64))))
+           (#x66 (push! (* 64 (floor (pop!) 64)))) (#x67 (push! (round-up (pop!) 64)))
            ((#x68 #x69 #x6A #x6B) (push! (tt-round e (pop!))))
            ((#x6C #x6D #x6E #x6F) nil)
            (#x8B (binary (max a b))) (#x8C (binary (min a b)))
@@ -616,16 +616,16 @@ by their font-unit places between them, or shift with the nearer one outside the
 (defun tt-face-programs (face)
   "Where FACE's fpgm, prep and cvt tables are and their lengths, and maxp's twilight points, storage and stack:
 (fpgm fpgm-length prep prep-length cvt cvt-length twilight storage), or NIL when it has no prep and no fpgm."
-  (let* ((data (tt-face/data face)) (count (tt-u16 data 4)))
+  (let* ((data (tt-face/data face)) (count (be16 data 4)))
     (flet ((table (name)
              (dotimes (k count nil)
                (let ((at (+ 12 (* 16 k))))
                  (when (string= name (map 'string #'code-char (subseq data at (+ at 4))))
-                   (return (cons (tt-u32 data (+ at 8)) (tt-u32 data (+ at 12)))))))))
+                   (return (cons (be32 data (+ at 8)) (be32 data (+ at 12)))))))))
       (let ((fpgm (table "fpgm")) (prep (table "prep")) (cvt (table "cvt ")) (maxp (table "maxp")))
         (when (and (or fpgm prep) maxp (>= (cdr maxp) 32))
           (list (car fpgm) (or (cdr fpgm) 0) (car prep) (or (cdr prep) 0) (car cvt) (or (cdr cvt) 0)
-                (tt-u16 data (+ (car maxp) 16)) (tt-u16 data (+ (car maxp) 18))))))))
+                (be16 data (+ (car maxp) 16)) (be16 data (+ (car maxp) 18))))))))
 
 (defun tt-size-exec (face ppem)
   "FACE's programs run at PPEM pixels to the em: the fpgm, then the scaled control values and the prep.  A list of the
@@ -670,7 +670,7 @@ long, and its xMin; NIL for a composite or empty glyph."
           (let* ((contours (tt-simple-contours data at count))
                  (points (apply #'append contours))
                  (ends (let ((n -1)) (map 'vector (lambda (c) (incf n (length c))) contours)))
-                 (instructions (tt-u16 data (+ at 10 (* 2 count)))))
+                 (instructions (be16 data (+ at 10 (* 2 count)))))
             (multiple-value-bind (xs ys) (if (tt-face/coordinates face)
                                              (tt-vary-points face glyph (map 'vector #'first points) (map 'vector #'second points) ends)
                                              (values (map 'vector #'first points) (map 'vector #'second points)))
@@ -699,14 +699,8 @@ when the programs turned dropout control on (SCANCTRL), else NIL (D163)."
   (let ((data (tt-face/data face)) (scale (/ ppem (float (tt-face/units face)))) (contours '()) (component 0) (dropout nil))
     (multiple-value-bind (shift-x shift-y) (tt-component-shifts face glyph p)
       (if (let next ()                        ; whether every component is there
-            (let* ((flags (tt-u16 data p)) (glyph (tt-u16 data (+ p 2))) (q (+ p 4)) (dx 0) (dy 0))
-              (if (logtest flags 1)
-                  (progn (setq dx (tt-s16 data q) dy (tt-s16 data (+ q 2))) (incf q 4))
-                  (progn (setq dx (let ((v (aref data q))) (if (> v 127) (- v 256) v))
-                               dy (let ((v (aref data (1+ q)))) (if (> v 127) (- v 256) v)))
-                         (incf q 2)))
+            (multiple-value-bind (flags glyph dx dy q) (tt-component data p shift-x shift-y component)
               (when (and (logtest flags 2) (not (logtest flags #xC8)))
-                (when shift-x (incf dx (aref shift-x component)) (incf dy (aref shift-y component)))
                 (incf component)
                 (let* ((x (* dx scale)) (y (* dy scale))
                        (x (if (logtest flags 4) (round x) x)) (y (if (logtest flags 4) (round y) y))
@@ -733,17 +727,17 @@ when the programs turned dropout control on (SCANCTRL), else NIL (D163)."
 (defun tt-gasp-hint? (face ppem mode)
   "Whether FACE's gasp table lets its programs hint at PPEM in MODE (:GRAY :MONO :SUBPIXEL): GASP_GRIDFIT, or for
 ClearType GASP_SYMMETRIC_GRIDFIT too; with no gasp table, yes."
-  (let* ((data (tt-face/data face)) (count (tt-u16 data 4))
+  (let* ((data (tt-face/data face)) (count (be16 data 4))
          (gasp (dotimes (k count nil)
                  (let ((at (+ 12 (* 16 k))))
-                   (when (string= "gasp" (map 'string #'code-char (subseq data at (+ at 4)))) (return (tt-u32 data (+ at 8))))))))
+                   (when (string= "gasp" (map 'string #'code-char (subseq data at (+ at 4)))) (return (be32 data (+ at 8))))))))
     (if (null gasp)
         t
-        (let ((ranges (tt-u16 data (+ gasp 2))))
+        (let ((ranges (be16 data (+ gasp 2))))
           (dotimes (k ranges t)
             (let ((at (+ gasp 4 (* 4 k))))
-              (when (<= ppem (tt-u16 data at))
-                (let ((behavior (tt-u16 data (+ at 2))))
+              (when (<= ppem (be16 data at))
+                (let ((behavior (be16 data (+ at 2))))
                   (return (logtest behavior (if (eq mode :subpixel) 5 1)))))))))))
 
 (defun tt-round-half (x)

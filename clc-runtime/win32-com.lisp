@@ -186,7 +186,7 @@ to its file or ILockBytes, D166)."
 (defun w-put-formatetc (address format &optional tymed)
   "Write a FORMATETC of FORMAT at ADDRESS: the content, every index, in TYMED's media (by default an HGLOBAL, an
 HBITMAP for CF_BITMAP)."
-  (w-write address (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0))
+  (w-write address (zero-octets 32))
   (w-put-u16 address format)
   (w-put-u32 (+ address 16) 1)                                                    ; DVASPECT_CONTENT
   (w-put-u32 (+ address 20) #xFFFFFFFF)                                           ; lindex -1
@@ -412,12 +412,37 @@ one on an HGLOBAL) and the MODE it was opened with; D166: the ROOT W-STORAGE it 
         (replace more bytes :end2 (w-stream-store/size store))
         (setf (w-stream-store/bytes store) more)))))
 
+(defun w-store-octets (store)
+  "The bytes of the W-STREAM-STORE STORE."
+  (subseq (w-stream-store/bytes store) 0 (w-stream-store/size store)))
+
+(defun w-store-replace (store octets)
+  "Make OCTETS the bytes of the W-STREAM-STORE STORE."
+  (setf (w-stream-store/bytes store) (copy-seq octets) (w-stream-store/size store) (length octets)))
+
+(defun w-store-set-size (store size)
+  "Make the W-STREAM-STORE STORE SIZE bytes long, zeros added."
+  (w-stream-ensure store size)
+  (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
+  (setf (w-stream-store/size store) size))
+
+(defun w-store-hglobal (store)
+  "An HGLOBAL with the bytes of the W-STREAM-STORE STORE now: the one it was made on while it holds them, else a new one
+it keeps."
+  (let ((size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
+    (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
+      (setq hglobal (w-allocate (max size 1)))
+      (setf (w-stream-store/hglobal store) hglobal))
+    (w-write hglobal (w-stream-store/bytes store) 0 size)
+    (setf (gethash hglobal (win32/global-sizes *w*)) size)
+    hglobal))
+
 (defun w-stream-octets (stream)
   "The bytes of the IStream STREAM, from its start: a DJOS stream's own, else read through its methods (Stat for
 the size, Seek to the start, Read)."
   (let ((mine (w-stream-of stream)))
     (if mine
-        (let ((store (w-stream/store mine))) (subseq (w-stream-store/bytes store) 0 (w-stream-store/size store)))
+        (w-store-octets (w-stream/store mine))
         (let ((cells (w-allocate 96 t)))
           (unwind-protect
                (if (logbitp 31 (w-com-call stream 12 cells 1))                       ; Stat(STATFLAG_NONAME)
@@ -444,14 +469,7 @@ it holds them, else a new one it keeps (DJOS keeps a stream's bytes in Lisp).  S
   (let ((mine (w-stream-of stream)))
     (if (or (null mine) (zerop out))
         +w-e-invalid-argument+
-        (let* ((store (w-stream/store mine)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
-          (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
-            (setq hglobal (w-allocate (max size 1)))
-            (setf (w-stream-store/hglobal store) hglobal))
-          (w-write hglobal (subseq (w-stream-store/bytes store) 0 size))
-          (setf (gethash hglobal (win32/global-sizes *w*)) size)
-          (w-put-u64 out hglobal)
-          0))))
+        (progn (w-put-u64 out (w-store-hglobal (w-stream/store mine))) 0))))
 
 (define-win32 w-stream-read ("ole32.dll" "DjosStreamRead") (this buffer (count :uint) done)
   "ISequentialStream::Read: up to COUNT bytes from the position into BUFFER, how many at DONE: S_OK."
@@ -503,9 +521,7 @@ at OUT; STG_E_INVALIDFUNCTION before the start or for another origin."
 opened to read (D166)."
   (let ((store (w-stream/store (w-stream-of this))))
     (when (w-stream-read-only? (w-stream-of this)) (return-from w-stream-set-size +w-stg-e-access-denied+))
-    (w-stream-ensure store size)
-    (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
-    (setf (w-stream-store/size store) size)
+    (w-store-set-size store size)
     0))
 
 (define-win32 w-stream-copy-to ("ole32.dll" :callback "DjosStreamCopyTo") (this target count read written)

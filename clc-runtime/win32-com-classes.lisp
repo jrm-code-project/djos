@@ -175,8 +175,8 @@ drag image of the IDataObject DATA."
   (let ((bitmap (w-object (w-u64 (+ shdragimage 16)))))
     (if (not (w-bitmap? bitmap))
         +w-e-invalid-argument+
-        (progn (w-set-drag-image data (w-bitmap-drag-image bitmap (w-s32 (w-u32 (+ shdragimage 8)))
-                                                           (w-s32 (w-u32 (+ shdragimage 12))) (w-u32 (+ shdragimage 24))))
+        (progn (w-set-drag-image data (w-bitmap-drag-image bitmap (int32 (w-u32 (+ shdragimage 8)))
+                                                           (int32 (w-u32 (+ shdragimage 12))) (w-u32 (+ shdragimage 24))))
                (remhash (w-u64 (+ shdragimage 16)) (w-gui/handles (current-w-gui)))
                0))))
 
@@ -196,7 +196,7 @@ image (NULL: its middle).  E_FAIL when there is none."
                (declare (ignore more))
                (if (zerop point)
                    (list width height pixels alpha (floor width 2) (floor height 2))
-                   (list width height pixels alpha (w-s32 (w-u32 point)) (w-s32 (w-u32 (+ point 4))))))))
+                   (list width height pixels alpha (int32 (w-u32 point)) (int32 (w-u32 (+ point 4))))))))
       (cond ((and control (eq (w-control/kind control) :listview) (w-listview-selected control))
              (let* ((handle (w-listview-drag-image control (first (w-listview-selected control)) 0))
                     (list (w-image-list-of handle)) (icon (aref (w-image-list/images list) 0)))
@@ -231,7 +231,7 @@ has."
 (defun w-drop-helper-move (point)
   "Move the drop target helper's image to the screen POINT (a POINT's address) and show it unless hidden."
   (let ((state (w-drop-helper-state)))
-    (setf (second state) (w-s32 (w-u32 point)) (third state) (w-s32 (w-u32 (+ point 4))))
+    (setf (second state) (int32 (w-u32 point)) (third state) (int32 (w-u32 (+ point 4))))
     (w-drop-helper-show (and (fourth state) (first state)) (second state) (third state))
     0))
 

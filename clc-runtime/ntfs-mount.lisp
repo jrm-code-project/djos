@@ -62,14 +62,11 @@ or when it cannot be changed; the mount point."
                     ((block-device/read-only d) "the device is read-only")
                     ((partition/backup p) "the GPT was read from its backup")
                     (t (ntfs-write-problem fs))))
-         (point (if at
-                    (let ((s (namestring (pathname at))))
-                      (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
-                    (mount-point-for (ntfs-volume-label fs))))
+         (point (mount-directory at (ntfs-volume-label fs)))
          (m (make-ntfs-mount fs p point why)))
     (when why (setf (ntfs-volume/write fs) nil))
     (push m *ntfs-mounts*)
-    (setq *mounts* (sort (cons (cons point (ntfs-handler m)) *mounts*) #'> :key (lambda (x) (length (car x)))))
+    (add-mount point (ntfs-handler m))
     (format t "~&DJOS: mounted ~A (NTFS ~A ~S, ~D MiB) at ~A~@[, read-only: ~A~]~%"
             (block-device/name d) (ntfs-volume-version fs) (ntfs-volume-label fs)
             (floor (ntfs-volume-bytes fs) (* 1024 1024)) point why)

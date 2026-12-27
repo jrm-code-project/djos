@@ -407,7 +407,7 @@ Returns the stack pointer, 16-byte aligned."
         (error "No memory left for the program's stack."))))
   (let ((top stack-top))
     (flet ((put-string (string)
-             (let ((b (make-array (1+ (length string)) :element-type '(unsigned-byte 8) :initial-element 0)))
+             (let ((b (zero-octets (1+ (length string)))))
                (dotimes (k (length string)) (setf (aref b k) (logand (char-code (char string k)) 255)))
                (setq top (- top (length b)))
                (user-write space top b)

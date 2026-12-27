@@ -103,7 +103,7 @@ none."
 (defun lay-out-pe (octets pe)
   "The image of the file OCTETS, whose headers are PE: an octet vector with the headers and each section at its
 RVA, and zeros elsewhere."
-  (let ((image (make-array (pe/size pe) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((image (zero-octets (pe/size pe))))
     (replace image octets :end2 (min (length octets) (pe/headers-size pe)))
     (dolist (section (pe/sections pe) image)
       (check-file-segment section octets (length image) "the image")

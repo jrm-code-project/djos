@@ -159,7 +159,7 @@ packet, or else the largest, but none above +CAMERA-PACKET-LIMIT+; NIL if all ar
   "Agrees with DEVICE on MODE (probe and commit); the most bytes it will then send in a payload."
   (let* ((version (camera-mode/version mode)) (interface (camera-mode/interface mode))
          (size (cond ((< version #x110) 26) ((< version #x150) 34) (t 48)))
-         (wish (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+         (wish (zero-octets size)))
     (setf (aref wish 0) 1                                                ; bmHint: keep the interval
           (aref wish 2) (camera-mode/format mode) (aref wish 3) (camera-mode/frame mode))
     (put-u32 wish 4 (camera-mode/interval mode))

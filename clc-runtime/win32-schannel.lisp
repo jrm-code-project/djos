@@ -372,7 +372,7 @@ server's certificate (a CERT_CONTEXT the program frees) and the cipher's informa
                     (let* ((store (w-add-handle (make-w-cert-store :certificates (copy-list certificates)))))
                       (w-put-u64 buffer (w-certificate-context (first certificates) store))
                       +sec-e-ok+))))
-             (#x64 (w-write buffer (make-array 556 :element-type '(unsigned-byte 8) :initial-element 0))   ; SecPkgContext_CipherInfo
+             (#x64 (w-write buffer (zero-octets 556))   ; SecPkgContext_CipherInfo
                    (w-put-u32 buffer 1) (w-put-u32 (+ buffer 4) (if (eq (tls/version tls) :tls13) #x304 #x303))
                    (w-put-u32 (+ buffer 8) (first (tls/suite tls)))
                    (w-put-wstring (+ buffer 16) (tls-suite-name tls))
@@ -663,7 +663,7 @@ in the CERT_CHAIN_POLICY_STATUS."
                                          (not (certificate-names-host? leaf (tls-host-identity server))))
                                     #x800B010F)                ; CERT_E_CN_NO_MATCH
                                    (t 0))))))))
-    (w-put-u32 (+ status 4) error) (w-put-u32 (+ status 8) (if (= error 0) 0 0)) (w-put-u32 (+ status 12) 0)
+    (w-put-u32 (+ status 4) error) (w-put-u32 (+ status 8) 0) (w-put-u32 (+ status 12) 0)
     1))
 
 (define-win32-both w-crypt-string-to-binary ("crypt32.dll" ("CryptStringToBinaryA") ("CryptStringToBinaryW"))

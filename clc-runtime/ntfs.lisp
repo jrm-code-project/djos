@@ -269,7 +269,7 @@ left as they are: zeros), at most 256 clusters a device read."
         ((and (logtest (ntfs-attr/flags a) #x0001) (plusp (ntfs-attr/compression-unit a)))
          (let* ((cb (ntfs-volume/cluster-bytes fs)) (size (ntfs-attr/data-size a))
                 (unit (ash 1 (ntfs-attr/compression-unit a))) (unit-bytes (* unit cb))
-                (out (zero-octets (* unit-bytes (ceiling size unit-bytes)))))
+                (out (zero-octets (round-up size unit-bytes))))
            (let ((clusters (floor (length out) cb)))
              (do ((vcn 0 (+ vcn unit))) ((>= vcn clusters))
                (let ((start (* vcn cb))

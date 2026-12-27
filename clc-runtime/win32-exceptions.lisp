@@ -20,7 +20,7 @@
 
 (defun w-frame-context (frame block)
   "The CONTEXT of the program's thread whose registers are in the kernel's FRAME and the save area of BLOCK."
-  (let ((c (make-array +w-context-bytes+ :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((c (zero-octets +w-context-bytes+))
         (image (- block #.djos-constants:+user-fxsave-bytes+)))
     (flet ((word (register) (ldb (byte 64 0) (%frame-word frame register))))
       (put-u32 c #x30 #x10000F)
@@ -69,7 +69,7 @@ left, with the Lisp that waits in it."
 (defun w-ring3-unwind-octets ()
   "The RUNTIME_FUNCTIONs of the ring-3 code (START, _initterm, qsort, CALLBACK-ENTRY), each followed later by its
 UNWIND_INFO: the prologue's size, then for each push and stack allocation where it ends and its opcode."
-  (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((b (zero-octets 256))
         (info (* 16 +w-ring3-function-count+))
         (starts (mapcar (lambda (name) (cdr (assoc name +w-ring3-entries+))) '(:start :initterm :qsort :callback-entry))))
     (mapc (lambda (k start end unwind)
@@ -101,8 +101,7 @@ UNWIND_INFO: the prologue's size, then for each push and stack allocation where 
   "Where the functions round RIP are described: the image base, a function (rva count) that gives octets of the
 image, the table's RVA and its number of entries; NIL for code nobody described."
   (flet ((memory (base) (lambda (rva count) (w-read (+ base rva) count))))
-    (let ((module (find-if (lambda (m) (and (not (w-module/system m)) (<= (w-module/base m) rip (+ (w-module/base m) (w-module/size m) -1))))
-                           (win32/modules *w*))))
+    (let ((module (w-module-containing rip)))
       (cond (module
              (let ((image (w-module/image module)))
                (multiple-value-bind (rva size) (pe-directory (w-module/pe module) +pe-exception-directory+)
@@ -236,11 +235,11 @@ exception in it is looked for handlers on from there, from the scope that the DI
 says if an unwinding makes the call."
   (let ((rsp (- (or *w-low* (w-area 0)) 8)))
     ;; the call may come back to this one, below which its own records then go
-    (w-s32 (let ((*w-low* nil)) (%w-call-back function a b c d (list rsp context dispatcher))))))
+    (int32 (let ((*w-low* nil)) (%w-call-back function a b c d (list rsp context dispatcher))))))
 
 (defun w-put-dispatcher (address place context-address target)
   "Write PLACE's DISPATCHER_CONTEXT at ADDRESS, with the CONTEXT at CONTEXT-ADDRESS and unwinding's TARGET RIP."
-  (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 80)))
     (for-each-from 0 8 (list (u64 (w-place/context place) +w-context-rip+) (w-place/base place) (w-place/entry place)
                              (w-place/establisher place) target context-address (w-place/handler place)
                              (w-place/data place) 0 (w-place/scope place))
@@ -249,7 +248,7 @@ says if an unwinding makes the call."
 
 (defun w-exception-record (code flags address information)
   "An EXCEPTION_RECORD's 160 octets."
-  (let ((b (make-array 160 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 160)))
     (put-u32 b 0 code) (put-u32 b 4 flags) (put-u64 b 16 address)
     (put-u32 b 24 (min 15 (length information)))
     (mapc (lambda (at word) (put-u64 b at (ldb (byte 64 0) word)))
@@ -426,7 +425,7 @@ the jump buffer."
 (define-win32 w-unwind-call ("kernel32.dll" :callback "RtlUnwind") (target rip record value) "RtlUnwindEx, the older."
   (w-unwind target rip record value (w-caller-context)))
 (define-win32 w-pc-to-header ("kernel32.dll" "RtlPcToFileHeader") (pc result) "The base of the image an address is in, or zero."
-  (let* ((module (find-if (lambda (m) (and (not (w-module/system m)) (<= (w-module/base m) pc (+ (w-module/base m) (w-module/size m) -1)))) (win32/modules *w*)))
+  (let* ((module (w-module-containing pc))
          (base (if module (w-module/base module) 0)))
     (w-put-u64 result base)
     base))
@@ -489,7 +488,7 @@ for __except(1), the target 0 for a __finally."
     (replace context b :start1 (+ +w-context-xmm+ 96) :start2 #x60)))
 (define-win32 w-setjmp ("ucrtbase.dll" "_setjmp" "_setjmpex" "setjmp" "__intrinsic_setjmp" "__intrinsic_setjmpex") (buffer frame)
   "Keep the caller's registers and place; zero."
-  (let ((context (w-return! (w-frame-context *w-frame* *w-block*))) (b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((context (w-return! (w-frame-context *w-frame* *w-block*))) (b (zero-octets 256)))
     (put-u64 b 0 frame)
     (mapc (lambda (entry)
             (destructuring-bind (at . register) entry

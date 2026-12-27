@@ -98,6 +98,14 @@
   "Look up THREAD in the process registry, returning its ring-3 task or NIL."
   (call-with-mutex *process-lock* (lambda () (cdr (assoc thread *processes*)))))
 
+(defun register-task (task)
+  "Enter TASK in the process registry, before its thread runs: its first system call looks for it."
+  (call-with-mutex *process-lock* (lambda () (push (cons (process-task/thread task) task) *processes*))))
+
+(defun unregister-thread (thread)
+  "Take THREAD, which could not be started, out of the process registry."
+  (call-with-mutex *process-lock* (lambda () (setq *processes* (remove thread *processes* :key #'car)))))
+
 ;;; Linux's numbers
 
 (defmacro constant-case (key &body clauses)

@@ -82,7 +82,7 @@ zero."
   "Copy exactly the specified byte count, padding a shorter C string with zeros but not terminating
 a full buffer."
   (let* ((n (%w-arg 2)) (b (w-cbytes (%w-arg 1)))
-         (v (make-array n :element-type '(unsigned-byte 8) :initial-element 0)))
+         (v (zero-octets n)))
     (replace v b)
     (when (> n 0) (w-write (%w-arg 0) v))
     (%w-arg 0)))
@@ -153,7 +153,7 @@ its address."
   (let ((time (if (eql (%w-arg 0) 0) (w-unix-time) (w-u64 (%w-arg 0))))
         (a (w-tm-address)))
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time (+ time 2208988800) 0)
-      (let ((b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0))
+      (let ((b (zero-octets 36))
             (yday (- (floor (- (+ time 2208988800) (encode-universal-time 0 0 0 1 1 year 0)) 86400) 0)))
         (for-each-from 0 1 (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7) yday 0)
           (lambda (k v) (put-u32 b (* 4 k) v)))
@@ -244,11 +244,8 @@ addresses."
 (defun w-getenv ()
   "Look up an environment name without regard to case and return a heap copy of its value, or zero
 if absent."
-  (let* ((name (w-string (%w-arg 0)))
-         (entry (find-if (lambda (e) (and (> (length e) (length name)) (char= (char e (length name)) #\=)
-                                          (string-equal name e :end2 (length name))))
-                         (win32/environment *w*))))
-    (if entry (w-allocate-string (subseq entry (1+ (length name)))) 0)))
+  (let ((value (w-environment-value (w-string (%w-arg 0)))))
+    (if value (w-allocate-string value) 0)))
 
 (defun w-errno-address ()
   "Return the program address of the CRT's errno cell."

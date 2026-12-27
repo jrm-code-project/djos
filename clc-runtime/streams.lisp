@@ -916,7 +916,7 @@ octets; else NIL."
 (defun binary-stream? (s)
   "Test whether S transfers integer elements rather than characters."
   (let ((type (stream-element-type s)))
-    (and type (not (eq type 'character)) (not (eq type t)) (subtypep type 'integer))))
+    (and type (not (eq type 'character)) (not (eq type t)) (or (equal type '(unsigned-byte 8)) (subtypep type 'integer)))))
 
 (defun file-stream-bulk? (s direction)
   "Whether a sequence transfer on S can go straight to its data: a binary file stream open for
@@ -1060,7 +1060,10 @@ DIRECTION (:INPUT or :OUTPUT)."
       (if (binary-stream? s)
           (if (and (vectorp sequence) (file-stream-bulk? s :output))
               (file-stream-write s sequence start end)
-              (do ((i start (+ i 1))) ((>= i end)) (write-byte (elt sequence i) s)))
+              (do ((i start (+ i 1))) ((>= i end))
+                (let ((byte (elt sequence i)))
+                  (unless (integerp byte) (error 'type-error :datum byte :expected-type 'integer))
+                  (stream-write-char s byte))))
           (do ((i start (+ i 1))) ((>= i end)) (stream-write-char s (check-char (elt sequence i)))))))
   sequence)
 

@@ -278,7 +278,7 @@ system, the first set's class, the count, each (FMTID, offset), then the section
 (defun w-ps-read-element (octets at type codepage)
   "One value of the VARTYPE TYPE (not a vector) at AT of OCTETS: its data, and where the next begins (padded but
 for a fixed size)."
-  (flet ((padded (n) (* 4 (ceiling n 4))))
+  (flet ((padded (n) (round-up n 4)))
     (case type
       ((8 30 66 67 68 69) (let ((size (little-endian-u32 octets at)))
                 (values (w-units-from-codepage (subseq octets (+ at 4) (+ at 4 size)) codepage) (+ at 4 (padded size)))))
@@ -312,7 +312,7 @@ for a fixed size)."
     (cond ((logtest type +w-vt-vector+)
            (multiple-value-bind (elements after)
                (w-ps-read-elements octets (+ at 8) (logand type #xFFF) (little-endian-u32 octets (+ at 4)) codepage)
-             (values (cons type elements) (* 4 (ceiling after 4)))))
+             (values (cons type elements) (round-up after 4))))
           ((logtest type +w-vt-array+)
            (let* ((dimensions (little-endian-u32 octets (+ at 8)))
                   (bounds (let collect ((k 0) (bounds '()))
@@ -325,9 +325,9 @@ for a fixed size)."
              (multiple-value-bind (elements after)
                  (w-ps-read-elements octets (+ at 12 (* 8 dimensions)) (logand type #xFFF)
                                      (fold-left #'* 1 (mapcar #'car bounds)) codepage)
-               (values (cons type (cons bounds elements)) (* 4 (ceiling after 4))))))
+               (values (cons type (cons bounds elements)) (round-up after 4)))))
           (t (multiple-value-bind (data after) (w-ps-read-element octets (+ at 4) type codepage)
-               (values (cons type data) (* 4 (ceiling after 4))))))))
+               (values (cons type data) (round-up after 4)))))))
 
 (defun w-property-section-read (octets fmtid clsid start)
   "The property set whose section begins at START of OCTETS, with FMTID and CLSID."
@@ -363,7 +363,7 @@ for a fixed size)."
           (nreverse names)
           (let ((id (little-endian-u32 octets where)) (length (little-endian-u32 octets (+ where 4))))
             (if (= codepage +w-property-unicode+)
-                (next (+ k 1) (+ where 8 (* 4 (ceiling (* 2 length) 4)))
+                (next (+ k 1) (+ where 8 (round-up (* 2 length) 4))
                       (cons (cons id (w-units-from-codepage (subseq octets (+ where 8) (+ where 8 (* 2 length))) codepage)) names))
                 (next (+ k 1) (+ where 8 length)
                       (cons (cons id (w-units-from-codepage (subseq octets (+ where 8) (+ where 8 length)) codepage)) names))))))))
@@ -546,14 +546,6 @@ CONTENTS stream (NIL if it has none)."
       (let ((element (w-storage-element contents "CONTENTS")))
         (and element (not (w-storage-node-p (cdr element))) (cdr element)))
       contents))
-
-(defun w-store-octets (store)
-  "The bytes of the W-STREAM-STORE STORE."
-  (subseq (w-stream-store/bytes store) 0 (w-stream-store/size store)))
-
-(defun w-store-replace (store octets)
-  "Make OCTETS the bytes of the W-STREAM-STORE STORE."
-  (setf (w-stream-store/bytes store) (copy-seq octets) (w-stream-store/size store) (length octets)))
 
 (defun w-store-property-set (store fmtid)
   "The property set FMTID kept in the stream STORE, or NIL."

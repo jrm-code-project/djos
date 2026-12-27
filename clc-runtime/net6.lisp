@@ -196,7 +196,7 @@ Neighbor discovery messages go with HOP-LIMIT 255, which receivers check to know
                    (and next (ip6-neighbor-resolve interface next 3))))))
     (when mac
       (let* ((length (length payload))
-             (p (make-array (+ 40 length) :element-type '(unsigned-byte 8) :initial-element 0)))
+             (p (zero-octets (+ 40 length))))
         (setf (aref p 0) #x60)
         (put-be16 p 4 length)
         (setf (aref p 6) protocol (aref p 7) hop-limit)
@@ -281,7 +281,7 @@ from START; stops at a malformed one."
   "Asks, with a neighbor solicitation from SOURCE, for the MAC address of TARGET.  From the unspecified
 address (duplicate address detection) it carries no link-layer address."
   (let* ((unspecified (zerop (ipv6-bits source)))
-         (message (make-array (if unspecified 24 32) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (message (zero-octets (if unspecified 24 32))))
     (setf (aref message 0) 135)
     (put-be128 message 8 target)
     (unless unspecified
@@ -291,7 +291,7 @@ address (duplicate address detection) it carries no link-layer address."
 
 (defun %ndp-advertise (interface target destination solicited)
   "Sends a neighbor advertisement for our address TARGET to DESTINATION, flagged as an answer when SOLICITED."
-  (let ((message (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((message (zero-octets 32)))
     (setf (aref message 0) 136
           (aref message 4) (if solicited #x60 #x20)                ; solicited and override, or override only
           (aref message 24) 2 (aref message 25) 1)
@@ -301,7 +301,7 @@ address (duplicate address detection) it carries no link-layer address."
 
 (defun %ndp-router-solicit (interface)
   "Asks the routers on the link to advertise themselves now."
-  (let ((message (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((message (zero-octets 16)))
     (setf (aref message 0) 133 (aref message 8) 1 (aref message 9) 1)
     (put-be48 message 10 (network-interface/mac interface))
     (%ndp-send interface (ipv6-all-routers) (network-interface/ip6-link-local interface) message)))

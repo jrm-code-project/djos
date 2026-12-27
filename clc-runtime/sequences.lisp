@@ -411,7 +411,12 @@ count, or up to LIMIT matching indices in ascending order for a forward editing 
           (when (< i end)
             (rplaca tail item)
             (next (cdr tail) (1+ i))))
-        (dotimes (i (- end start)) (setf (row-major-aref sequence (+ start i)) item)))
+        (let ((octets (%octet-data sequence)))
+          (dotimes (i (- end start))
+            ;; of octets, the first store checks ITEM for the others
+            (if (and octets (> i 0))
+                (%octet-set octets (+ start i) item)
+                (setf (row-major-aref sequence (+ start i)) item)))))
     sequence))
 
 (defun replace (target source &key (start1 0) end1 (start2 0) end2)

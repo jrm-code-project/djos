@@ -149,8 +149,8 @@ tool or a button goes down.  A tracking tip stays."
   "The tool the TOOLINFO at ADDRESS describes."
   (let* ((b (w-read address 64)) (text (u64 b 48)))
     (make-w-tool (u64 b 8) (u64 b 16) (little-endian-u32 b 4)
-                 (list (w-s32 (little-endian-u32 b 24)) (w-s32 (little-endian-u32 b 28))
-                       (w-s32 (little-endian-u32 b 32)) (w-s32 (little-endian-u32 b 36)))
+                 (list (int32 (little-endian-u32 b 24)) (int32 (little-endian-u32 b 28))
+                       (int32 (little-endian-u32 b 32)) (int32 (little-endian-u32 b 36)))
                  (cond ((= text #xFFFFFFFFFFFFFFFF) :callback)
                        ((< text #x10000) "")
                        (t (w-text-at text wide?)))
@@ -194,7 +194,7 @@ tool or a button goes down.  A tracking tip stays."
                0)
         (#x415 (case wparam (1 (w-tips/reshow tips)) (2 (w-tips/autopop tips)) (t (w-tips/initial tips)))) ; GETDELAYTIME
         (#x418 (prog1 (ldb (byte 32 0) (w-tips/max-width tips))                        ; SETMAXTIPWIDTH
-                 (setf (w-tips/max-width tips) (w-s32 (ldb (byte 32 0) lparam)))))
+                 (setf (w-tips/max-width tips) (int32 (ldb (byte 32 0) lparam)))))
         (#x419 (ldb (byte 32 0) (w-tips/max-width tips)))                              ; GETMAXTIPWIDTH
         ((#x420 #x421) (setf (w-tips/icon tips) wparam                                 ; SETTITLE
                              (w-tips/title tips) (w-text-at lparam wide?))
@@ -559,7 +559,7 @@ one boxed while it has the focus."
 
 (defun w-put-litem (control address)
   "Fill in the LITEM at ADDRESS for its link (iLink) as its mask asks: state, ID and URL; whether it is one."
-  (let* ((b (w-read address 16)) (mask (little-endian-u32 b 0)) (k (w-s32 (little-endian-u32 b 4)))
+  (let* ((b (w-read address 16)) (mask (little-endian-u32 b 0)) (k (int32 (little-endian-u32 b 4)))
          (l (and (>= k 0) (nth k (w-link/links (w-link-of control))))))
     (when l
       (destructuring-bind (start end id url) l
@@ -573,7 +573,7 @@ one boxed while it has the focus."
   "MESSAGE sent to the SysLink CONTROL (LM_*): its result, or NIL."
   (declare (ignore wparam))
   (case message
-    (#x700 (let ((k (w-link-index-at control (w-s32 (w-u32 lparam)))))            ; LM_HITTEST
+    (#x700 (let ((k (w-link-index-at control (int32 (w-u32 lparam)))))            ; LM_HITTEST
              (if k
                  (progn (w-put-u32 (+ lparam 8) 1) (w-put-u32 (+ lparam 12) k) (w-put-litem control (+ lparam 8)) 1)
                  0)))

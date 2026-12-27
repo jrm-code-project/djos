@@ -88,7 +88,7 @@ report identifies key transitions, which go to the keyboards' decoder as scan co
   (endpoint nil :read-only t)              ; the interrupt-IN endpoint's DCI
   (ring nil :read-only t)                  ; its transfer ring
   (reports nil :read-only t)               ; a DMA page: 8 bytes per TRB of the ring
-  (last (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
+  (last (zero-octets 8))
   (keys 0))             ; reports taken
 
 ;;; ---- rings
@@ -210,8 +210,7 @@ request (an octet vector), else T.  An error if it fails."
           (error "~A: control request ~D on port ~D failed (~A)." (xhci/name x) request
                  (usb-device/port device) (if entry (second entry) "no answer")))
         (if (and in (plusp length))
-            (let ((bytes (make-array length :element-type '(unsigned-byte 8))))
-              (dotimes (i length bytes) (setf (aref bytes i) (%mem-ref8 (+ buffer i)))))
+            (%memory-bytes buffer length)
             t)))))
 
 ;;; ---- contexts (xHCI 6.2)

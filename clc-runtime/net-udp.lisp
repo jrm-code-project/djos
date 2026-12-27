@@ -7,25 +7,18 @@
 
 (defconstant +ip-udp+ 17 "Protocol number for UDP in the IPv4 header and checksum pseudo-header.")
 
+(defun words-sum (n)
+  "The sum of the 16-bit words of the non-negative integer N."
+  (let next ((n n) (sum 0))
+    (if (zerop n) sum (next (ash n -16) (+ sum (logand n #xFFFF))))))
+
 (defun pseudo-checksum (source destination protocol segment &optional (length (length segment)))
-  "The Internet checksum over the IPv4 pseudo-header (SOURCE, DESTINATION, PROTOCOL, LENGTH) and the
-first LENGTH bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 if they are right)."
-  (if (ipv6-address? source)
-      ;; the IPv6 pseudo-header (RFC 8200, 8.1): both addresses, a 32-bit length, the next header
-      (let ((bytes (make-array (+ 40 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
-        (put-be128 bytes 0 source)
-        (put-be128 bytes 16 destination)
-        (put-be32 bytes 32 length)
-        (setf (aref bytes 39) protocol)
-        (replace bytes segment :start1 40 :end2 length)
-        (internet-checksum bytes))
-      (let ((bytes (make-array (+ 12 length (logand length 1)) :element-type '(unsigned-byte 8) :initial-element 0)))
-        (put-be32 bytes 0 source)
-        (put-be32 bytes 4 destination)
-        (setf (aref bytes 9) protocol)
-        (put-be16 bytes 10 length)
-        (replace bytes segment :start1 12 :end2 length)
-        (internet-checksum bytes))))
+  "The Internet checksum over the pseudo-header (SOURCE, DESTINATION, PROTOCOL, LENGTH) and the first LENGTH
+bytes of SEGMENT: what UDP and TCP put in their checksum fields (0 if they are right)."
+  ;; IPv6's pseudo-header (RFC 8200, 8.1) has IPv4's fields, only wider and in another order, so the sum is made alike
+  (let ((address (if (ipv6-address? source) (byte 128 0) (byte 32 0))))
+    (internet-checksum segment 0 length (+ (words-sum (ldb address source)) (words-sum (ldb address destination))
+                                           protocol (words-sum length)))))
 
 (defun udp-checksum (source destination segment)
   "The UDP checksum of SEGMENT (header and data) between SOURCE and DESTINATION; 0 becomes #xFFFF."
@@ -62,7 +55,7 @@ when the next hop does not answer ARP."
   (call-with-net (current-interface) (lambda ()
     (let* ((interface (current-interface)) (destination (host-address destination))
            (length (+ 8 (length data)))
-           (segment (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
+           (segment (zero-octets length)))
       (when (> length (if (ipv6-address? destination) 1452 1480)) (error "UDP datagram of ~D bytes is too long." (length data)))
       (put-be16 segment 0 (or source-port (+ 49152 (mod (get-internal-real-time) 16384))))
       (put-be16 segment 2 destination-port)
@@ -106,7 +99,7 @@ optional requested address and server identifier."
                           (when server (list* 54 4 (mapcar (lambda (s) (ldb (byte 8 s) server)) '(24 16 8 0))))
                           (list 55 4 1 3 6 51            ; ask for netmask, router, DNS server, lease time
                                 255)))
-         (m (make-array (+ 240 (length options)) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (m (zero-octets (+ 240 (length options)))))
     (setf (aref m 0) 1 (aref m 1) 1 (aref m 2) 6)        ; BOOTREQUEST, Ethernet
     (put-be32 m 4 xid)
     (put-be16 m 10 #x8000)                                  ; broadcast the reply: we have no address
@@ -179,7 +172,7 @@ labels longer than 63 characters."
   (let ((labels (remove "" (split-string name #\.) :test #'string=)))
     (when (some (lambda (l) (> (length l) 63)) labels) (error "DNS label too long in ~A" name))
     (let* ((length (fold-left (lambda (size label) (+ size 1 (length label))) (+ 12 1 4) labels))
-           (q (make-array length :element-type '(unsigned-byte 8) :initial-element 0))
+           (q (zero-octets length))
            (i 12))
       (put-be16 q 0 id)
       (put-be16 q 2 #x0100)                                 ; a standard query, recursion desired

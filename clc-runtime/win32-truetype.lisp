@@ -7,27 +7,17 @@
 
 ;;; ---- TrueType files
 
-(defun tt-u16 (data at)
-  "The big-endian 16-bit word at AT of DATA."
-  (logior (ash (aref data at) 8) (aref data (1+ at))))
-
 (defun tt-s16 (data at)
   "The big-endian signed 16-bit word at AT of DATA."
-  (let ((v (tt-u16 data at))) (if (logbitp 15 v) (- v #x10000) v)))
+  (w-s16 (be16 data at)))
 
-(defun tt-u32 (data at)
-  "The big-endian 32-bit word at AT of DATA."
-  (logior (ash (tt-u16 data at) 16) (tt-u16 data (+ at 2))))
-
-(defstruct (tt-face (:conc-name tt-face/) (:constructor make-tt-face (key data)) (:copier nil))
-  "A TrueType font file KEY's face: its DATA, names, style, metrics in font units, where its tables are, and the
-glyphs made from it, a raster by key (W-GLYPH-KEY)."
-  (key nil :read-only t) (data nil :read-only t)
+(defstruct (tt-face (:conc-name tt-face/) (:constructor make-tt-face (data)) (:copier nil))
+  "A TrueType font file's face: its DATA, names, style, metrics in font units and where its tables are."
+  (data nil :read-only t)
   (family "") (subfamily "") (weight 400) (italic nil)
   (units 2048) (ascent 0) (descent 0) (average 0) (widest 0)
   (glyph-count 0) (metric-count 0) (hmtx 0) (loca 0) (long-loca nil) (glyf 0)
   (cmap-format nil) (cmap 0)
-  (glyphs (make-hash-table) :read-only t)
   ;; D161: the outlines' KIND (:TRUETYPE, :CFF or :BITMAP), what drawing CFF outlines takes (CFF-READ), a bitmap
   ;; font's sizes (W-STRIKEs), the x-height and cap height (font units, NIL when the OS/2 table has none), the kern
   ;; table's pairs (where they start and how many) and, once asked for, the pairs by character (TT-KERNING-PAIRS)
@@ -40,20 +30,20 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
 
 (defun tt-tables (data)
   "The tables of the TrueType file DATA: an alist of (tag . offset)."
-  (let ((count (tt-u16 data 4)))
+  (let ((count (be16 data 4)))
     (let next ((k 0) (tables '()))
       (if (>= k count)
           tables
           (let ((at (+ 12 (* 16 k))))
-            (next (1+ k) (cons (cons (map 'string #'code-char (subseq data at (+ at 4))) (tt-u32 data (+ at 8))) tables)))))))
+            (next (1+ k) (cons (cons (map 'string #'code-char (subseq data at (+ at 4))) (be32 data (+ at 8))) tables)))))))
 
 (defun tt-name (data name-table id)
   "The name record ID (1 family, 2 subfamily) of the name table at NAME-TABLE in DATA, Windows' UTF-16 first."
-  (let* ((count (tt-u16 data (+ name-table 2))) (strings (+ name-table (tt-u16 data (+ name-table 4))))
+  (let* ((count (be16 data (+ name-table 2))) (strings (+ name-table (be16 data (+ name-table 4))))
          (records (map-range 0 count
                     (lambda (k)
                       (let ((at (+ name-table 6 (* 12 k))))
-                        (list (tt-u16 data at) (tt-u16 data (+ at 6)) (tt-u16 data (+ at 8)) (tt-u16 data (+ at 10)))))))
+                        (list (be16 data at) (be16 data (+ at 6)) (be16 data (+ at 8)) (be16 data (+ at 10)))))))
          (record (or (find-if (lambda (r) (and (= (first r) 3) (= (second r) id))) records)
                      (find-if (lambda (r) (and (= (first r) 1) (= (second r) id))) records))))
     (if (null record)
@@ -63,64 +53,64 @@ glyphs made from it, a raster by key (W-GLYPH-KEY)."
           (let ((at (+ strings offset)))
             (if (= platform 3)
                 (let ((s (make-string (floor length 2))))
-                  (dotimes (k (length s) s) (setf (char s k) (code-char (tt-u16 data (+ at (* 2 k)))))))
+                  (dotimes (k (length s) s) (setf (char s k) (code-char (be16 data (+ at (* 2 k)))))))
                 (map 'string #'code-char (subseq data at (+ at length)))))))))
 
 (defun tt-read-face (key data)
   "The TT-FACE of the TrueType or OpenType file KEY whose bytes are DATA (TrueType outlines, or PostScript ones in a
 CFF table), or NIL when it is not one DJOS reads."
   (ignore-errors
-   (let ((tag (tt-u32 data 0)))
+   (let ((tag (be32 data 0)))
      (when (member tag '(#x00010000 #x74727565 #x4F54544F))              ; 1.0, 'true', 'OTTO'
-       (let* ((tables (tt-tables data)) (face (make-tt-face key data)))
+       (let* ((tables (tt-tables data)) (face (make-tt-face data)))
          (flet ((table (name) (cdr (assoc name tables :test #'string=))))
            (let ((head (table "head")) (hhea (table "hhea")) (maxp (table "maxp")) (os2 (table "OS/2"))
                  (cmap (table "cmap")) (name (table "name")) (cff (table "CFF ")) (cff2 (table "CFF2")) (kern (table "kern")))
              (when (and head hhea maxp cmap (table "hmtx") (or cff cff2 (and (table "loca") (table "glyf"))))
                (setf (tt-face/tables face) tables
-                     (tt-face/units face) (tt-u16 data (+ head 18))
+                     (tt-face/units face) (be16 data (+ head 18))
                      (tt-face/long-loca face) (= (tt-s16 data (+ head 50)) 1)
                      (tt-face/ascent face) (tt-s16 data (+ hhea 4))
                      (tt-face/descent face) (- (tt-s16 data (+ hhea 6)))
-                     (tt-face/widest face) (tt-u16 data (+ hhea 10))
-                     (tt-face/metric-count face) (tt-u16 data (+ hhea 34))
-                     (tt-face/glyph-count face) (tt-u16 data (+ maxp 4))
+                     (tt-face/widest face) (be16 data (+ hhea 10))
+                     (tt-face/metric-count face) (be16 data (+ hhea 34))
+                     (tt-face/glyph-count face) (be16 data (+ maxp 4))
                      (tt-face/hmtx face) (table "hmtx") (tt-face/loca face) (or (table "loca") 0) (tt-face/glyf face) (or (table "glyf") 0)
-                     (tt-face/italic face) (logtest (tt-u16 data (+ head 44)) 2)
-                     (tt-face/weight face) (if (logtest (tt-u16 data (+ head 44)) 1) 700 400))
+                     (tt-face/italic face) (logtest (be16 data (+ head 44)) 2)
+                     (tt-face/weight face) (if (logtest (be16 data (+ head 44)) 1) 700 400))
                (when cff
                  (setf (tt-face/kind face) :cff (tt-face/cff face) (cff-read data cff)))
                (when cff2
                  (setf (tt-face/kind face) :cff (tt-face/cff face) (cff2-read data cff2)))
                ;; GDI's cell: usWinAscent and usWinDescent; version 2's x-height and cap height
                (when os2
-                 (setf (tt-face/weight face) (tt-u16 data (+ os2 4))
+                 (setf (tt-face/weight face) (be16 data (+ os2 4))
                        (tt-face/average face) (tt-s16 data (+ os2 2))
-                       (tt-face/italic face) (or (tt-face/italic face) (logtest (tt-u16 data (+ os2 62)) 1))
-                       (tt-face/ascent face) (tt-u16 data (+ os2 74))
-                       (tt-face/descent face) (tt-u16 data (+ os2 76)))
-                 (when (>= (tt-u16 data os2) 2)
+                       (tt-face/italic face) (or (tt-face/italic face) (logtest (be16 data (+ os2 62)) 1))
+                       (tt-face/ascent face) (be16 data (+ os2 74))
+                       (tt-face/descent face) (be16 data (+ os2 76)))
+                 (when (>= (be16 data os2) 2)
                    (setf (tt-face/x-height face) (tt-s16 data (+ os2 86)) (tt-face/cap-height face) (tt-s16 data (+ os2 88)))))
                (when (zerop (tt-face/average face)) (setf (tt-face/average face) (floor (tt-face/widest face) 2)))
                (when name
                  (setf (tt-face/family face) (tt-name data name 1) (tt-face/subfamily face) (tt-name data name 2)))
                ;; the kern table's first horizontal format 0 subtable (version 0, as GDI reads it)
-               (when (and kern (= (tt-u16 data kern) 0) (plusp (tt-u16 data (+ kern 2))))
+               (when (and kern (= (be16 data kern) 0) (plusp (be16 data (+ kern 2))))
                  (let ((sub (+ kern 4)))
-                   (when (= (logand (tt-u16 data (+ sub 4)) #xFF03) 1)
-                     (setf (tt-face/kern face) (+ sub 14) (tt-face/kern-count face) (tt-u16 data (+ sub 6))))))
+                   (when (= (logand (be16 data (+ sub 4)) #xFF03) 1)
+                     (setf (tt-face/kern face) (+ sub 14) (tt-face/kern-count face) (be16 data (+ sub 6))))))
                ;; the character map: Windows' full Unicode one, else its BMP one, else Unicode's, else symbols
-               (let* ((count (tt-u16 data (+ cmap 2)))
+               (let* ((count (be16 data (+ cmap 2)))
                       (maps (map-range 0 count
                               (lambda (k)
                                 (let ((at (+ cmap 4 (* 8 k))))
-                                  (list (tt-u16 data at) (tt-u16 data (+ at 2)) (+ cmap (tt-u32 data (+ at 4))))))))
+                                  (list (be16 data at) (be16 data (+ at 2)) (+ cmap (be32 data (+ at 4))))))))
                       (chosen (or (find-if (lambda (m) (and (= (first m) 3) (= (second m) 10))) maps)
                                   (find-if (lambda (m) (and (= (first m) 3) (= (second m) 1))) maps)
                                   (find-if (lambda (m) (= (first m) 0)) maps)
                                   (find-if (lambda (m) (and (= (first m) 3) (= (second m) 0))) maps))))
                  (when chosen
-                   (let ((format (tt-u16 data (third chosen))))
+                   (let ((format (be16 data (third chosen))))
                      (when (member format '(4 12))
                        (setf (tt-face/cmap-format face) format (tt-face/cmap face) (third chosen))))))
                (and (tt-face/cmap-format face) face)))))))))
@@ -129,22 +119,22 @@ CFF table), or NIL when it is not one DJOS reads."
   "Call FUNCTION with each character code FACE's character map maps and its glyph (format 4 or 12)."
   (let ((data (tt-face/data face)) (at (tt-face/cmap face)))
     (case (tt-face/cmap-format face)
-      (4 (let* ((pairs (floor (tt-u16 data (+ at 6)) 2)) (ends (+ at 14)) (starts (+ ends (* 2 pairs) 2))
+      (4 (let* ((pairs (floor (be16 data (+ at 6)) 2)) (ends (+ at 14)) (starts (+ ends (* 2 pairs) 2))
                 (deltas (+ starts (* 2 pairs))) (offsets (+ deltas (* 2 pairs))))
            (dotimes (k pairs)
-             (let ((start (tt-u16 data (+ starts (* 2 k)))) (end (tt-u16 data (+ ends (* 2 k))))
-                   (delta (tt-u16 data (+ deltas (* 2 k)))) (range (tt-u16 data (+ offsets (* 2 k)))))
+             (let ((start (be16 data (+ starts (* 2 k)))) (end (be16 data (+ ends (* 2 k))))
+                   (delta (be16 data (+ deltas (* 2 k)))) (range (be16 data (+ offsets (* 2 k)))))
                (unless (= start #xFFFF)
                  (do ((code start (1+ code))) ((> code end))
                    (let ((glyph (if (zerop range)
                                     (ldb (byte 16 0) (+ code delta))
-                                    (let ((g (tt-u16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
+                                    (let ((g (be16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
                                       (if (zerop g) 0 (ldb (byte 16 0) (+ g delta)))))))
                      (unless (zerop glyph) (funcall function code glyph)))))))))
-      (12 (dotimes (k (tt-u32 data (+ at 12)))
-            (let* ((g (+ at 16 (* 12 k))) (start (tt-u32 data g)))
-              (do ((code start (1+ code))) ((> code (tt-u32 data (+ g 4))))
-                (funcall function code (+ (tt-u32 data (+ g 8)) (- code start))))))))))
+      (12 (dotimes (k (be32 data (+ at 12)))
+            (let* ((g (+ at 16 (* 12 k))) (start (be32 data g)))
+              (do ((code start (1+ code))) ((> code (be32 data (+ g 4))))
+                (funcall function code (+ (be32 data (+ g 8)) (- code start))))))))))
 
 (defun tt-kerning-pairs (face)
   "FACE's kerning pairs, (first-code second-code amount) with the amount in font units, in its kern table's order,
@@ -156,15 +146,15 @@ worked out once: a pair whose glyphs no character maps to is left out."
                   :none
                   (progn
                     (dotimes (k (tt-face/kern-count face))
-                      (setf (gethash (tt-u16 data (+ at (* 6 k))) wanted) t (gethash (tt-u16 data (+ at (* 6 k) 2)) wanted) t))
+                      (setf (gethash (be16 data (+ at (* 6 k))) wanted) t (gethash (be16 data (+ at (* 6 k) 2)) wanted) t))
                     (tt-map-codes face (lambda (code glyph)
                                          (when (and (gethash glyph wanted) (not (gethash glyph codes)))
                                            (setf (gethash glyph codes) code))))
                     (or (remove nil
                                 (map-range 0 (tt-face/kern-count face)
                                   (lambda (k)
-                                    (let* ((first (gethash (tt-u16 data (+ at (* 6 k))) codes))
-                                           (second (gethash (tt-u16 data (+ at (* 6 k) 2)) codes)))
+                                    (let* ((first (gethash (be16 data (+ at (* 6 k))) codes))
+                                           (second (gethash (be16 data (+ at (* 6 k) 2)) codes)))
                                       (and first second (list first second (tt-s16 data (+ at (* 6 k) 4))))))))
                         :none)))))))
 
@@ -172,26 +162,26 @@ worked out once: a pair whose glyphs no character maps to is left out."
   "The glyph of the character CODE in FACE, 0 (the missing glyph) when it has none."
   (let ((data (tt-face/data face)) (at (tt-face/cmap face)))
     (case (tt-face/cmap-format face)
-      (4 (let* ((pairs (tt-u16 data (+ at 6))) (ends (+ at 14)) (starts (+ ends pairs 2))
+      (4 (let* ((pairs (be16 data (+ at 6))) (ends (+ at 14)) (starts (+ ends pairs 2))
                 (deltas (+ starts pairs)) (offsets (+ deltas pairs)))
            (let next ((k 0))
              (cond ((>= k (floor pairs 2)) 0)
-                   ((< (tt-u16 data (+ ends (* 2 k))) code) (next (1+ k)))
-                   (t (let ((start (tt-u16 data (+ starts (* 2 k)))))
+                   ((< (be16 data (+ ends (* 2 k))) code) (next (1+ k)))
+                   (t (let ((start (be16 data (+ starts (* 2 k)))))
                         (if (< code start)
                             0
-                            (let ((delta (tt-u16 data (+ deltas (* 2 k))))
-                                  (range (tt-u16 data (+ offsets (* 2 k)))))
+                            (let ((delta (be16 data (+ deltas (* 2 k))))
+                                  (range (be16 data (+ offsets (* 2 k)))))
                               (if (zerop range)
                                   (ldb (byte 16 0) (+ code delta))
-                                  (let ((glyph (tt-u16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
+                                  (let ((glyph (be16 data (+ offsets (* 2 k) range (* 2 (- code start))))))
                                     (if (zerop glyph) 0 (ldb (byte 16 0) (+ glyph delta)))))))))))))
-      (12 (let ((groups (tt-u32 data (+ at 12))))
+      (12 (let ((groups (be32 data (+ at 12))))
             (or (let next ((k 0))
                   (and (< k groups)
                        (let ((g (+ at 16 (* 12 k))))
-                         (if (<= (tt-u32 data g) code (tt-u32 data (+ g 4)))
-                             (+ (tt-u32 data (+ g 8)) (- code (tt-u32 data g)))
+                         (if (<= (be32 data g) code (be32 data (+ g 4)))
+                             (+ (be32 data (+ g 8)) (- code (be32 data g)))
                              (next (1+ k))))))
                 0)))
       (t 0))))
@@ -199,7 +189,7 @@ worked out once: a pair whose glyphs no character maps to is left out."
 (defun tt-advance (face glyph)
   "The advance width of GLYPH in FACE, in font units, at a variable font's instance its own (D163)."
   (let* ((data (tt-face/data face)) (n (tt-face/metric-count face))
-         (width (tt-u16 data (+ (tt-face/hmtx face) (* 4 (min glyph (1- n)))))))
+         (width (be16 data (+ (tt-face/hmtx face) (* 4 (min glyph (1- n)))))))
     (if (tt-face/coordinates face) (+ width (tt-advance-delta face glyph)) width)))
 
 (defun tt-glyph-span (face glyph)
@@ -207,7 +197,7 @@ worked out once: a pair whose glyphs no character maps to is left out."
   (let ((data (tt-face/data face)) (loca (tt-face/loca face)))
     (if (>= glyph (tt-face/glyph-count face))
         (values 0 0)
-        (flet ((offset (k) (if (tt-face/long-loca face) (tt-u32 data (+ loca (* 4 k))) (* 2 (tt-u16 data (+ loca (* 2 k)))))))
+        (flet ((offset (k) (if (tt-face/long-loca face) (be32 data (+ loca (* 4 k))) (* 2 (be16 data (+ loca (* 2 k)))))))
           (let ((start (offset glyph)))
             (values (+ (tt-face/glyf face) start) (- (offset (1+ glyph)) start)))))))
 
@@ -226,9 +216,9 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
 
 (defun tt-simple-contours (data at count)
   "The contours of the simple glyph at AT of DATA with COUNT contours."
-  (let* ((ends (map-range 0 count (lambda (k) (tt-u16 data (+ at 10 (* 2 k))))))
+  (let* ((ends (map-range 0 count (lambda (k) (be16 data (+ at 10 (* 2 k))))))
          (points (if ends (1+ (car (last ends))) 0))
-         (instructions (tt-u16 data (+ at 10 (* 2 count))))
+         (instructions (be16 data (+ at 10 (* 2 count))))
          (p (+ at 12 (* 2 count) instructions))
          (flags (make-array points)) (xs (make-array points)) (ys (make-array points)))
     ;; flags, with repeats
@@ -260,36 +250,42 @@ outline, NIL for a quadratic control point (TrueType) and :CUBIC for each of the
                         (lambda (k) (list (aref xs k) (aref ys k) (logtest (aref flags k) 1))))
                       contours))))))
 
+(defun tt-component (data p shift-x shift-y k)
+  "The header at P of DATA of a composite glyph's component K: its flags, its glyph, its offsets x and y in font units,
+moved by SHIFT-X and SHIFT-Y (vectors by component, or NIL), and where its scale starts.  The offsets are 0 when the
+component is placed by matching points, which is not done here."
+  (let* ((flags (be16 data p)) (glyph (be16 data (+ p 2)))
+         (size (if (logtest flags 1) 2 1))                                ; ARG_1_AND_2_ARE_WORDS
+         (x (+ p 4)) (y (+ x size)) (scale (+ y size)))
+    (if (logtest flags 2)                                                 ; ARGS_ARE_XY_VALUES
+        (values flags glyph
+                (+ (tt-signed data x size) (if shift-x (aref shift-x k) 0))
+                (+ (tt-signed data y size) (if shift-x (aref shift-y k) 0))
+                scale)
+        (values flags glyph 0 0 scale))))
+
 (defun tt-composite-contours (face data p depth glyph)
   "The contours of the composite GLYPH whose components start at P of DATA: each component's, moved and scaled
 (a variable font's instance moving the components as its variation says, D163)."
   (let ((contours '()) (component 0))
     (multiple-value-bind (shift-x shift-y) (tt-component-shifts face glyph p)
-    (let next ()
-      (let* ((flags (tt-u16 data p)) (glyph (tt-u16 data (+ p 2))) (q (+ p 4))
-             (dx 0) (dy 0) (a 1) (b 0) (c 0) (d 1))
-        (if (logtest flags 1)                                            ; ARG_1_AND_2_ARE_WORDS
-            (progn (setq dx (tt-s16 data q) dy (tt-s16 data (+ q 2))) (incf q 4))
-            (progn (setq dx (let ((v (aref data q))) (if (> v 127) (- v 256) v))
-                         dy (let ((v (aref data (1+ q)))) (if (> v 127) (- v 256) v)))
-                   (incf q 2)))
-        (unless (logtest flags 2) (setq dx 0 dy 0))                     ; point matching: not here
-        (when (and shift-x (logtest flags 2))
-          (incf dx (aref shift-x component)) (incf dy (aref shift-y component)))
-        (incf component)
-        (flet ((f2dot14 (at) (/ (tt-s16 data at) 16384.0)))
-          (cond ((logtest flags 8) (setq a (f2dot14 q) d a) (incf q 2))                     ; WE_HAVE_A_SCALE
-                ((logtest flags #x40) (setq a (f2dot14 q) d (f2dot14 (+ q 2))) (incf q 4))  ; X_AND_Y_SCALE
-                ((logtest flags #x80) (setq a (f2dot14 q) b (f2dot14 (+ q 2)) c (f2dot14 (+ q 4)) d (f2dot14 (+ q 6)))
-                 (incf q 8))))
-        (dolist (contour (tt-contours face glyph (1+ depth)))
-          (push (mapcar (lambda (point)
-                          (destructuring-bind (x y on?) point
-                            (list (+ (* a x) (* c y) dx) (+ (* b x) (* d y) dy) on?)))
-                        contour)
-                contours))
-        (setq p q)
-        (when (logtest flags #x20) (next)))))                        ; MORE_COMPONENTS
+      (let next ()
+        (multiple-value-bind (flags glyph dx dy q) (tt-component data p shift-x shift-y component)
+          (let ((a 1) (b 0) (c 0) (d 1))
+            (incf component)
+            (flet ((f2dot14 (at) (/ (tt-s16 data at) 16384.0)))
+              (cond ((logtest flags 8) (setq a (f2dot14 q) d a) (incf q 2))                     ; WE_HAVE_A_SCALE
+                    ((logtest flags #x40) (setq a (f2dot14 q) d (f2dot14 (+ q 2))) (incf q 4))  ; X_AND_Y_SCALE
+                    ((logtest flags #x80) (setq a (f2dot14 q) b (f2dot14 (+ q 2)) c (f2dot14 (+ q 4)) d (f2dot14 (+ q 6)))
+                     (incf q 8))))
+            (dolist (contour (tt-contours face glyph (1+ depth)))
+              (push (mapcar (lambda (point)
+                              (destructuring-bind (x y on?) point
+                                (list (+ (* a x) (* c y) dx) (+ (* b x) (* d y) dy) on?)))
+                            contour)
+                    contours))
+            (setq p q)
+            (when (logtest flags #x20) (next))))))                       ; MORE_COMPONENTS
     (reverse contours)))
 
 (defun tt-flatten (contour transform &optional fine?)

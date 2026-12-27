@@ -112,7 +112,7 @@ and reenter receive dispatch, so release the TCB before taking that lock or call
 (defun %tcp-output (tcb flags seq data &optional options)
   "Queue one segment inside CALL-WITH-TCP, snapshotting the acknowledgment and window."
   (let* ((header (+ 20 (length options)))
-         (segment (make-array (+ header (length data)) :element-type '(unsigned-byte 8) :initial-element 0))
+         (segment (zero-octets (+ header (length data))))
          ;; the window of a SYN is never scaled
          (shift (if (logtest flags +tcp-syn+) 0 (tcb/rcv-shift tcb)))
          (window (min 65535 (ash (tcp-window tcb) (- shift)))))
@@ -151,7 +151,7 @@ and reenter receive dispatch, so release the TCB before taking that lock or call
 (defun %tcp-reset-reply (interface source destination segment flags seq ack length)
   "Answers a segment that belongs to no connection with RST (unless it is itself a RST)."
   (unless (logtest flags +tcp-rst+)
-    (let ((reply (make-array 20 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (let ((reply (zero-octets 20)))
       (put-be16 reply 0 (be16 segment 2))
       (put-be16 reply 2 (be16 segment 0))
       (if (logtest flags +tcp-ack+)

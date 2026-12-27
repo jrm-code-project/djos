@@ -73,7 +73,7 @@ next return to ring 3 (D86, D87)."
   (let ((first nil))
     (call-with-mutex (process/lock process)
                      (lambda ()
-                       (unless (or (process/exit-code process) (process/signal process))
+                       (unless (process-ended? process)
                          (setf (process/exit-code process) exit-code (process/signal process) signal
                                first t))))
     (dolist (task (process/tasks process)) (kill-task task))
@@ -219,7 +219,7 @@ resources.  Return zero or -EFAULT."
     (when (logtest flags +clone-child-cleartid+) (setf (process-task/clear-tid child) child-tid))
     (when (logtest flags +clone-parent-settid+) (user-write-u32 space parent-tid tid))
     (when (logtest flags +clone-child-settid+) (user-write-u32 space child-tid tid))
-    (call-with-mutex *process-lock* (lambda () (push (cons thread child) *processes*)))
+    (register-task child)
     (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process)
                                                              (cons child (process/tasks process)))))
     (let ((new (start-task child
@@ -228,13 +228,13 @@ resources.  Return zero or -EFAULT."
                               space stack
                               (if (logtest flags +clone-settls+)
                                   tls
-                                  (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
+                                  (%word (+ block #.(djos-constants:thread-offset :fs-base))))
                               thread)))))
       (cond ((eql new 0)
-             (call-with-mutex *process-lock* (lambda () (setq *processes* (remove thread *processes* :key #'car))))
+             (unregister-thread thread)
              (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process) (remove child (process/tasks process)))))
              (- +eagain+))
-            (t (when (or (process/exit-code process) (process/signal process)) (kill-task child))
+            (t (when (process-ended? process) (kill-task child))
                tid)))))
 
 (defun task-exit (task code)

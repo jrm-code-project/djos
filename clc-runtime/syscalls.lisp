@@ -73,13 +73,13 @@ resume with the frame's RAX (including bignum results), or NIL to end the thread
              result)))))
 
 (defun int32 (n)
-  "The low 32 bits of the argument N as a signed int: a descriptor is an int, and glibc leaves the
-register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
+  "The low 32 bits of N as a signed integer: a Linux descriptor is an int, and glibc leaves the register's
+upper half as it was (AT_FDCWD arrives as #xFFFFFF9C); so is a Windows LONG."
   (let ((low (ldb (byte 32 0) n))) (if (logbitp 31 low) (- low #x100000000) low)))
 
 (defun statx-bytes (stat)
   "Linux's struct statx (256 bytes) for the struct stat bytes STAT (D88)."
-  (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 256)))
     (put-u32 b 0 +statx-basic-stats+)                      ; stx_mask
     (put-u32 b 4 (little-endian-u32 stat 56))                           ; stx_blksize
     (put-u32 b 16 (little-endian-u32 stat 16))                          ; stx_nlink
@@ -93,7 +93,7 @@ register's upper half as it was (AT_FDCWD arrives as #xFFFFFF9C)."
 
 (defun statfs-bytes ()
   "Linux's struct statfs (120 bytes) of any DJOS volume: a FAT-like file system of 4 KiB blocks."
-  (let ((b (make-array 120 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 120)))
     (put-u64 b 0 +msdos-super-magic+)                      ; f_type
     (put-u64 b 8 4096)                                      ; f_bsize
     (put-u64 b 64 255)                                      ; f_namelen
@@ -300,7 +300,7 @@ negative errno, or NIL to end the thread."
 
 (define-system-call clock-getres (+sys-clock-getres+) (space a1)
   "Every clock's resolution is given as 1 ns."
-  (if (= a1 0) 0 (user-put-octets space a1 (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (if (= a1 0) 0 (user-put-octets space a1 (let ((b (zero-octets 16)))
                                  (put-u64 b 8 1) b))))
 
 (define-system-call clone (+sys-clone+) (task block a0 a1 a2 a3 a4)
@@ -330,7 +330,7 @@ negative errno, or NIL to end the thread."
 (define-system-call sched-getaffinity (+sys-sched-getaffinity+) (space a1 a2)
   "The CPUs online, as a mask of 8 bytes at A2."
   (if (< a1 8) (- +einval+)
-      (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
+      (let ((b (zero-octets 8)))
         (put-u64 b 0 (1- (ash 1 (max 1 (min 64 (interrupt-field #.(djos-constants:interrupt-offset :cpus-online)))))))
         (if (user-write space a2 b) 8 (- +efault+)))))
 
@@ -489,7 +489,7 @@ negative errno, or NIL to end the thread."
 
 (define-system-call uname (+sys-uname+) (space a0)
   "The struct utsname into A0."
-  (let ((b (make-array 390 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 390)))
     (let ((i 0))
       (dolist (field '("Linux" "djos" "5.15.0-djos" "#1 DJOS" "x86_64" "(none)"))
         (dotimes (k (length field)) (setf (aref b (+ (* 65 i) k)) (char-code (char field k))))
@@ -515,7 +515,7 @@ negative errno, or NIL to end the thread."
 (define-system-call getcwd (+sys-getcwd+) (process space a0 a1)
   "The working directory into A0."
   (let* ((cwd (process/cwd process))
-         (b (make-array (1+ (length cwd)) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (b (zero-octets (1+ (length cwd)))))
     (dotimes (k (length cwd)) (setf (aref b k) (char-code (char cwd k))))
     (cond ((> (length b) a1) (- +erange+))
           ((user-write space a0 b) (length b))
@@ -645,7 +645,7 @@ negative errno, or NIL to end the thread."
 
 (define-system-call gettimeofday (+sys-gettimeofday+) (space a0)
   "The time into A0."
-  (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((b (zero-octets 16))
         (now (realtime-ns)))
     (put-u64 b 0 (floor now 1000000000))
     (put-u64 b 8 (floor (mod now 1000000000) 1000))
@@ -664,8 +664,7 @@ negative errno, or NIL to end the thread."
   (constant-case a0
     (+arch-set-fs+ (cond ((not (user-span? a1 0)) (- +eperm+))
                          (t (%frame-set block #.(djos-constants:thread-offset :fs-base) a1) 0)))
-    (+arch-get-fs+ (if (user-write-u64 space a1 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base)))
-                                                     (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32)))
+    (+arch-get-fs+ (if (user-write-u64 space a1 (%word (+ block #.(djos-constants:thread-offset :fs-base))))
                         0 (- +efault+)))
     (t (- +einval+))))
 
@@ -688,7 +687,7 @@ negative errno, or NIL to end the thread."
 
 (define-system-call clock-gettime (+sys-clock-gettime+) (space a0 a1)
   "The time of the clock A0 into A1."
-  (let ((b (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((b (zero-octets 16))
         ;; CLOCK_REALTIME (0) and its kin, _COARSE (5), _ALARM (8) and CLOCK_TAI (11);
         ;; every other clock is the monotonic one
         (ns (if (member a0 '(0 5 8 11)) (realtime-ns) (monotonic-ns))))
@@ -726,7 +725,7 @@ clear of other mappings; returns the break.  The heap's pages are filled on firs
 (defun fb-var-screeninfo (fb)
   "Linux's 160-byte struct fb_var_screeninfo for FB: 32 bits per pixel, no virtual screen beyond it,
 the colour fields in FB's byte order (:RGBX has red in the lowest byte)."
-  (let ((b (make-array 160 :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((b (zero-octets 160))
         (red (if (eq (framebuffer/format fb) :rgbx) 0 16)))
     (put-u32 b 0 (framebuffer/width fb))                      ; xres
     (put-u32 b 4 (framebuffer/height fb))                     ; yres
@@ -740,7 +739,7 @@ the colour fields in FB's byte order (:RGBX has red in the lowest byte)."
 
 (defun fb-fix-screeninfo (fb)
   "Linux's 80-byte struct fb_fix_screeninfo for FB: packed pixels, true colour."
-  (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0))
+  (let ((b (zero-octets 80))
         (id "djos-fb"))
     (dotimes (i (length id)) (setf (aref b i) (char-code (char id i))))
     (put-u64 b 16 (framebuffer/address fb))                   ; smem_start

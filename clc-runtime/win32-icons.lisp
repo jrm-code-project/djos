@@ -39,9 +39,9 @@ a jiffy a sixtieth of a second; SHOWN is the frame the pointer shows of it."
                  (car (aref steps (if step (mod step (length steps)) (w-ani-cursor-step object)))))))
         (t nil)))
 
-(defun w-new-octets (count &optional (value 0))
-  "A new octet vector of COUNT bytes, VALUE each."
-  (let ((v (%make-octets count))) (dotimes (k count v) (%octet-set v k value))))
+(defun w-new-octets (count)
+  "A new octet vector of COUNT zero bytes."
+  (let ((v (%make-octets count))) (dotimes (k count v) (%octet-set v k 0))))
 
 (defun w-copy-octets (octets)
   "A new octet vector with the bytes of the octet vector OCTETS."
@@ -77,8 +77,8 @@ SIZE bytes at AT of IMAGE; NIL for a PNG image or one DJOS cannot read."
   (unless (or (< (- (length image) at) 40)
               (and (= (aref image at) #x89) (= (aref image (+ at 1)) #x50) (= (aref image (+ at 2)) #x4E)))
     (ignore-errors
-     (let* ((width (w-s32 (little-endian-u32 image (+ at 4))))
-            (height (floor (abs (w-s32 (little-endian-u32 image (+ at 8)))) 2))
+     (let* ((width (int32 (little-endian-u32 image (+ at 4))))
+            (height (floor (abs (int32 (little-endian-u32 image (+ at 8)))) 2))
             (bits (u16 image (+ at 14)))
             (used (little-endian-u32 image (+ at 32)))
             (header (little-endian-u32 image at))
@@ -367,7 +367,7 @@ of icon chunks, each a .cur or .ico file), frames nearest WIDTH pixels wide; NIL
   (let ((length (w-octet-count octets)) (frames '()) (rates nil) (sequence nil) (header nil))
     (when (and (>= length 12) (string= (w-fourcc octets 0) "RIFF") (string= (w-fourcc octets 8) "ACON"))
       (flet ((chunks (from to receiver)
-               (do ((at from (+ at 8 (* 2 (ceiling (little-endian-u32 octets (+ at 4)) 2)))))
+               (do ((at from (+ at 8 (round-up (little-endian-u32 octets (+ at 4)) 2))))
                    ((> (+ at 8) to))
                  (let ((size (little-endian-u32 octets (+ at 4))))
                    (when (<= (+ at 8 size) to) (funcall receiver (w-fourcc octets at) (+ at 8) size)))))

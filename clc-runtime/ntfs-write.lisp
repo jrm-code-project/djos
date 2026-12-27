@@ -26,10 +26,6 @@
 
 ;;; ---- octets
 
-(defun ntfs-align8 (n)
-  "Round N up to the next multiple of eight, leaving aligned values unchanged."
-  (* 8 (ceiling n 8)))
-
 (defun ntfs-filetime (universal-time)
   "Convert UNIVERSAL-TIME in seconds since 1900 to 100-nanosecond intervals since 1601."
   (* (+ universal-time 9435484800) 10000000))
@@ -159,8 +155,8 @@ sequence number incremented (in V too) and the last two bytes of each 512-byte s
   "Build an eight-byte-aligned resident attribute with the given TYPE, NAME, VALUE, FLAGS and
 indexed flag."
   (let* ((nm (ntfs-name-blob-part name))
-         (value-offset (ntfs-align8 (+ #x18 (length nm))))
-         (b (zero-octets (ntfs-align8 (+ value-offset (length value))))))
+         (value-offset (round-up (+ #x18 (length nm)) 8))
+         (b (zero-octets (round-up (+ value-offset (length value)) 8))))
     (put-u32 b 0 type) (put-u32 b 4 (length b))
     (setf (aref b 9) (floor (length nm) 2)) (put-u16 b 10 #x18) (put-u16 b 12 flags)
     (put-u32 b 16 (length value)) (put-u16 b 20 value-offset) (setf (aref b 22) (if indexed 1 0))
@@ -191,9 +187,9 @@ indexed flag."
   "A non-resident attribute over RUNS (from VCN 0) holding DATA-SIZE bytes."
   (let* ((nm (ntfs-name-blob-part name))
          (encoded (ntfs-encode-runs runs))
-         (runs-offset (ntfs-align8 (+ #x40 (length nm))))
+         (runs-offset (round-up (+ #x40 (length nm)) 8))
          (clusters (fold-left (lambda (sum r) (+ sum (second r))) 0 runs))
-         (b (zero-octets (ntfs-align8 (+ runs-offset (length encoded))))))
+         (b (zero-octets (round-up (+ runs-offset (length encoded)) 8))))
     (put-u32 b 0 type) (put-u32 b 4 (length b)) (setf (aref b 8) 1)
     (setf (aref b 9) (floor (length nm) 2)) (put-u16 b 10 #x40) (put-u16 b 12 flags)
     (put-u64 b #x10 0) (put-u64 b #x18 (- clusters 1)) (put-u16 b #x20 runs-offset)
@@ -320,7 +316,7 @@ for writeback."
     (dolist (r runs)
       (let* ((start (* (first r) cb)) (end (min (length octets) (+ start (* (second r) cb)))))
         (when (< start end)
-          (let ((chunk (zero-octets (* cb (ceiling (- end start) cb)))))
+          (let ((chunk (zero-octets (round-up (- end start) cb))))
             (replace chunk octets :start2 start :end2 end)
             (ntfs-attr-write fs a start chunk)))))))
 
@@ -432,7 +428,7 @@ out-of-range records."
             (replace new bits :start1 (u16 blob 20) :end2 (little-endian-u32 blob 16))
             (ntfs-rewrite-record fs 0 v (substitute new blob blobs :test #'equalp)))
           (let ((a (ntfs-blob-attr blob)))
-            (ntfs-attr-write fs a 0 (let ((out (zero-octets (* 512 (ceiling (length bits) 512)))))
+            (ntfs-attr-write fs a 0 (let ((out (zero-octets (round-up (length bits) 512))))
                                        (replace out bits)
                                        out)))))
     (setf (ntfs-volume/mft-bitmap-dirty fs) nil))
@@ -617,7 +613,7 @@ read: Windows keeps them up to date), the directory's own times left: T."
 
 (defun ntfs-entry-bytes (key child)
   "Return the aligned index entry size for KEY, including the child VCN when CHILD is present."
-  (+ (ntfs-align8 (+ 16 (length key))) (if child 8 0)))
+  (+ (round-up (+ 16 (length key)) 8) (if child 8 0)))
 
 (defun ntfs-entries-bytes (items)
   "The bytes of the entries ITEMS, (reference key child) lists, without the last entry."
@@ -666,7 +662,7 @@ end-child), and the lifted entries, each pointing to the node before it."
   "The INDX record of NODE, (items end-child), at VCN, fixups to be applied."
   (let* ((size (ntfs-volume/index-bytes fs)) (v (zero-octets size))
          (count (+ 1 (floor size 512)))
-         (header #x18) (entries-at (ntfs-align8 (+ #x28 (* 2 count))))
+         (header #x18) (entries-at (round-up (+ #x28 (* 2 count)) 8))
          (entries (ntfs-node-octets (first node) (second node) vcn-of)))
     (when (> (+ entries-at (length entries)) size) (signal-ntfs-error "an index entry does not fit"))
     (replace v (map 'vector #'char-code "INDX"))
@@ -720,7 +716,7 @@ the directory's times to TIME."
                       32 32               ; the root attribute's header and its index header
                       (+ #x48 64)          ; $INDEX_ALLOCATION with room for its runs
                       #x30))               ; $BITMAP
-             (capacity (- size (ntfs-align8 (+ #x28 (* 2 (+ 1 (floor size 512)))))))
+             (capacity (- size (round-up (+ #x28 (* 2 (+ 1 (floor size 512)))) 8)))
              (nodes '()) (level items) (end-child nil))
         (do () (nil)
           (multiple-value-bind (packed lifted) (ntfs-pack-level level end-child capacity (length nodes))
@@ -745,7 +741,7 @@ the directory's times to TIME."
                (blocks (floor (* clusters cb) size))
                (vcn-of (lambda (k) (floor (* k size) unit)))
                (a (make-ntfs-attr :runs (coerce runs 'vector)))
-               (bits (zero-octets (ntfs-align8 (ceiling blocks 8)))))
+               (bits (zero-octets (round-up (ceiling blocks 8) 8))))
           (let ((k 0))
             (dolist (node nodes)
               (ntfs-attr-write fs a (* k size) (ntfs-unfix (ntfs-indx-block fs node (funcall vcn-of k) vcn-of) size))
@@ -840,7 +836,7 @@ or NIL, with nothing changed, when it has no room for that many runs."
   "The allocated and data sizes of file N's unnamed $DATA, as an index key gives them."
   (let ((data (ntfs-find (ntfs-attributes fs n) #x80)))
     (cond ((null data) (values 0 0))
-          ((ntfs-attr-resident? data) (values (ntfs-align8 (length (ntfs-attr/value data))) (length (ntfs-attr/value data))))
+          ((ntfs-attr-resident? data) (values (round-up (length (ntfs-attr/value data)) 8) (length (ntfs-attr/value data))))
           (t (let ((runs (ntfs-attr/runs data)))
                (let count-runs ((i 0) (clusters 0))
                  (if (= i (length runs))

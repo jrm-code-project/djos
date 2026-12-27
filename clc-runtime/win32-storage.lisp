@@ -57,7 +57,7 @@ is backed by a file or an ILockBytes (D166), else NIL."
                     (destructuring-bind (name . contents) element
                       (cons name (if (w-storage-node-p contents)
                                      (w-storage-copy contents)
-                                     (let ((bytes (subseq (w-stream-store/bytes contents) 0 (w-stream-store/size contents))))
+                                     (let ((bytes (w-store-octets contents)))
                                        (make-w-stream-store bytes (length bytes) 0 nil))))))
                   (w-storage-node/elements node)))
     copy))
@@ -175,7 +175,7 @@ one of its name, a storage is merged into one of its name; streams only when STR
                (w-storage-merge-into (cdr old) contents streams?))
               (t (let ((copy (if (w-storage-node-p contents)
                                  (let ((fresh (w-storage-node-new))) (w-storage-merge-into fresh contents streams?) fresh)
-                                 (let ((bytes (subseq (w-stream-store/bytes contents) 0 (w-stream-store/size contents))))
+                                 (let ((bytes (w-store-octets contents)))
                                    (make-w-stream-store bytes (length bytes) 0 nil)))))
                    (if old
                        (setf (cdr old) copy)
@@ -397,11 +397,8 @@ DELETE.  S_OK."
 
 (define-win32 w-lock-bytes-set-size ("ole32.dll" "DjosLockBytesSetSize") (this size)
   "ILockBytes::SetSize: S_OK."
-  (let ((store (w-lock-bytes-of this)))
-    (w-stream-ensure store size)
-    (when (> size (w-stream-store/size store)) (fill (w-stream-store/bytes store) 0 :start (w-stream-store/size store) :end size))
-    (setf (w-stream-store/size store) size)
-    0))
+  (w-store-set-size (w-lock-bytes-of this) size)
+  0)
 
 (define-win32 w-lock-bytes-stat ("ole32.dll" "DjosLockBytesStat") (this statstg nil)
   "ILockBytes::Stat: STGTY_LOCKBYTES (3) and its size: S_OK."
@@ -414,14 +411,7 @@ GetHGlobalFromStream).  S_OK, E_INVALIDARG."
   (let ((com (w-com-of bytes)))
     (if (or (null com) (not (eq (w-com/kind com) :lock-bytes)) (zerop out))
         +w-e-invalid-argument+
-        (let* ((store (w-com/state com)) (size (w-stream-store/size store)) (hglobal (w-stream-store/hglobal store)))
-          (when (or (zerop hglobal) (< (or (gethash hglobal (win32/blocks *w*)) 0) size))
-            (setq hglobal (w-allocate (max size 1)))
-            (setf (w-stream-store/hglobal store) hglobal))
-          (w-write hglobal (w-stream-store/bytes store) 0 size)
-          (setf (gethash hglobal (win32/global-sizes *w*)) size)
-          (w-put-u64 out hglobal)
-          0))))
+        (progn (w-put-u64 out (w-store-hglobal (w-com/state com))) 0))))
 
 ;;; ---- media as values (D165): what a STGMEDIUM holds, independent of the program, to move it between programs
 

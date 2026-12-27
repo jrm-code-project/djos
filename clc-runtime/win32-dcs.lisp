@@ -54,7 +54,7 @@ canvas is the eighth: whoever draws marks it (W-DC-MARK) and then calls W-PRESEN
               (values (canvas/pixels canvas) (canvas/width canvas) (canvas/height canvas) x1 y1
                       (w-intersection (w-moved-rect (w-clip-rect window) (- left) (- top)) all)
                       (w-dc-clipped dc pieces x1 y1) canvas))))
-        (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))))
+        (let* ((bitmap (or (w-object (w-dc/bitmap dc)) (make-w-bitmap 1 1 (zero-octets 4))))
                (all (list 0 0 (w-bitmap/width bitmap) (w-bitmap/height bitmap))))
           (values (w-bitmap/pixels bitmap) (w-bitmap/width bitmap) (w-bitmap/height bitmap) 0 0 all
                   (w-dc-clipped dc (list all) 0 0))))))
@@ -224,7 +224,7 @@ rectangle."
         (destructuring-bind (x1 y1 x2 y2) (w-client-rect window)
           (declare (ignore x2 y2))
           (let* ((rect (or (w-window/invalid window) (list 0 0 0 0)))
-                 (b (make-array 72 :element-type '(unsigned-byte 8) :initial-element 0))
+                 (b (zero-octets 72))
                  (context (make-w-dc window 0)) (dc (w-new-handle context)))
             (w-paint-frame window)
             (w-erase-region window)

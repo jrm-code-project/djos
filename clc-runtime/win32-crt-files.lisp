@@ -34,7 +34,7 @@ programs started after."
 (define-win32 w-open-osfhandle ("ucrtbase.dll" "_open_osfhandle") (handle) "A descriptor of a handle, or -1."
   (let ((file (w-handle-file handle))) (if file (w-new-fd file) (progn (w-errno 9) -1))))
 (define-win32 w-lseeki64 ("ucrtbase.dll" "_lseeki64") ((fd :int) offset (whence :int)) "Move a descriptor."
-  (let ((file (w-fd fd))) (if file (w-file-seek file (w-s64 offset) whence) -1)))
+  (let ((file (w-fd fd))) (if file (w-file-seek file (w-signed offset) whence) -1)))
 (define-win32 w-tell ("ucrtbase.dll" "_telli64" "_tell") ((fd :int)) "A descriptor's position."
   (let ((file (w-fd fd))) (if file (w-file/position file) -1)))
 (define-win32 w-filelength ("ucrtbase.dll" "_filelength" "_filelengthi64") ((fd :int)) "The size of a descriptor's file."
@@ -87,7 +87,7 @@ programs started after."
 
 (defun w-put-stat (address layout key directory size console)
   "Write struct _stat64 (LAYOUT :WIDE-SIZE) or _stat64i32 at ADDRESS; zero."
-  (let* ((big (eq layout :wide-size)) (b (make-array (if big 56 48) :element-type '(unsigned-byte 8) :initial-element 0))
+  (let* ((big (eq layout :wide-size)) (b (zero-octets (if big 56 48)))
          (date (if key (path-date key) 0)) (time (if (= date 0) 0 (- date 2208988800))))
     (put-u16 b 6 (cond (console #x2000) (directory #x41FF) (t #x81B6)))
     (put-u16 b 8 1)
@@ -115,7 +115,7 @@ programs started after."
 (defun w-put-finddata (address entry wide? layout)
   "Write struct __finddata64_t (LAYOUT :WIDE-SIZE) or __finddata64i32_t for ENTRY (W-FIND-ENTRIES)."
   (destructuring-bind (name key directory) entry
-    (let* ((big (eq layout :wide-size)) (b (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
+    (let* ((big (eq layout :wide-size)) (b (zero-octets 40))
            (date (path-date key)) (time (if (= date 0) 0 (- date 2208988800))) (size (if directory 0 (or (path-file-size key) 0))))
       (put-u32 b 0 (if directory 16 32))
       (dolist (o '(8 16 24)) (put-u64 b o time))

@@ -46,6 +46,21 @@ or NO NAME, and numeric suffixes for collisions."
   "The mounted FAT volume that begins at sector FIRST of DEVICE, or NIL."
   (find-if (lambda (v) (and (eq (fat-volume/device v) device) (= (fat-volume/first v) first))) *volumes*))
 
+(defun volume-mounted? (device first)
+  "Whether the volume from sector FIRST of DEVICE is mounted, whatever its file system."
+  (or (fat-mounted? device first) (lfs-mounted? device first) (ntfs-mounted? device first)))
+
+(defun mount-directory (at label)
+  "The mount point of a volume LABEL: AT, a pathname designator, as a directory's namestring, or without it a free one."
+  (if at
+      (let ((s (namestring (pathname at))))
+        (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
+      (mount-point-for label)))
+
+(defun add-mount (point handler)
+  "Serve the files under POINT through HANDLER; the longest mount points stay first, as MOUNT-OF needs."
+  (setq *mounts* (sort (cons (cons point handler) *mounts*) #'> :key (lambda (m) (length (car m))))))
+
 (defun mount (device &key partition at read-only)
   "Mounts the FAT32, LFS or NTFS volume of PARTITION (an index into DISK-PARTITIONS; by default the
 first that holds one) of DEVICE (a block device or its index) at the directory AT (by default
@@ -89,14 +104,10 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
                        ((or (not (logtest (fat-ref v 1) #x08000000)) (logtest (aref boot #x41) 1))
                         "the volume is dirty: run chkdsk on it"))))
         (setf (fat-volume/read-only v) (and why t)
-              (fat-volume/mount-point v) (if at
-                                          (let ((s (namestring (pathname at))))
-                                            (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
-                                          (mount-point-for (fat-volume/label v))))
+              (fat-volume/mount-point v) (mount-directory at (fat-volume/label v)))
         (unless (fat-volume/read-only v) (set-dirty v t))
         (push v *volumes*)
-        (setq *mounts* (sort (cons (cons (fat-volume/mount-point v) (volume-handler v)) *mounts*) #'>
-                              :key (lambda (m) (length (car m)))))
+        (add-mount (fat-volume/mount-point v) (volume-handler v))
         (format t "~&DJOS: mounted ~A (~S, ~D MiB) at ~A~@[, read-only: ~A~]~%"
                 (block-device/name d) (fat-volume/label v) (floor (* clusters spc) 2048) (fat-volume/mount-point v) why)
         (fat-volume/mount-point v)))))
@@ -140,9 +151,7 @@ partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
   (mapcan
    (lambda (d)
      (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
-       (when (and p (not (fat-mounted? d (partition/first p)))
-                  (not (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p))))
-                  (not (and (fboundp 'ntfs-mounted?) (funcall 'ntfs-mounted? d (partition/first p)))))
+       (when (and p (not (volume-mounted? d (partition/first p))))
          (list (mount d :partition p
                         :at (and (equal (partition/name p) "DJOS-DATA")
                                  (not (find "/data/" *volumes* :key #'fat-volume/mount-point :test #'string-equal))

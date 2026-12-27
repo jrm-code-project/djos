@@ -50,7 +50,7 @@ offset after them."
 bytes) with FLAGS (1: completion requested) and TRANSACTION, by default the channel's next
 transaction ID; the transaction ID, or NIL if the ring is full."
   (let* ((packet (vmbus-channel/packet ch)) (out (vmbus-channel/rings ch))
-         (total (* 8 (ceiling (+ descriptor payload) 8)))
+         (total (round-up (+ descriptor payload) 8))
          (write (%mem-ref32 out)) (read (%mem-ref32 (+ out 4)))
          (free (if (>= write read) (- +ring-bytes+ (- write read)) (- read write))))
     (when (> free (+ total 8))
@@ -91,7 +91,7 @@ transaction ID; the transaction ID, or NIL if the ring is full."
         (deadline (+ (get-internal-real-time) (* 60 internal-time-units-per-second))))
     (do () (nil)
       (let* ((seen (%mem-ref32 in)) (type (vmbus-read ch)))
-        (cond ((and (= type 11) (= (+ (%mem-ref32 (+ to 8)) (ash (%mem-ref32 (+ to 12)) 32)) transaction))
+        (cond ((and (= type 11) (= (%word (+ to 8)) transaction))
                (return (+ to (* 8 (%mem-ref16 (+ to 2))))))
               ((/= type 0))
               ((> (get-internal-real-time) deadline)

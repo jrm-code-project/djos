@@ -9,7 +9,7 @@
 (defun cff-index (data at &optional wide?)
   "The CFF INDEX at AT of DATA: a vector of (start . end) of its objects, and where the INDEX ends.  WIDE?: CFF2's,
 whose count is 32 bits (D163)."
-  (let* ((head (if wide? 4 2)) (count (if wide? (tt-u32 data at) (tt-u16 data at))))
+  (let* ((head (if wide? 4 2)) (count (if wide? (be32 data at) (be16 data at))))
     (if (zerop count)
         (values (vector) (+ at head))
         (let* ((size (aref data (+ at head))) (offsets (+ at head 1)) (base (+ offsets (* size (1+ count)) -1))
@@ -30,7 +30,7 @@ whose count is 32 bits (D163)."
                  (setq operands '())
                  (incf p)))
               ((= b 28) (push (tt-s16 data (1+ p)) operands) (incf p 3))
-              ((= b 29) (push (let ((v (tt-u32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) operands) (incf p 5))
+              ((= b 29) (push (let ((v (be32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) operands) (incf p 5))
               ((= b 30)
                (incf p)
                (do ((done nil)) (done)
@@ -48,15 +48,15 @@ whose count is 32 bits (D163)."
   (let ((select (make-array count :initial-element 0)))
     (case (aref data at)
       (0 (dotimes (k count) (setf (aref select k) (aref data (+ at 1 k)))))
-      (3 (let ((ranges (tt-u16 data (+ at 1))))
+      (3 (let ((ranges (be16 data (+ at 1))))
            (dotimes (k ranges)
-             (let ((first (tt-u16 data (+ at 3 (* 3 k)))) (fd (aref data (+ at 5 (* 3 k))))
-                   (end (tt-u16 data (+ at 3 (* 3 (1+ k))))))
+             (let ((first (be16 data (+ at 3 (* 3 k)))) (fd (aref data (+ at 5 (* 3 k))))
+                   (end (be16 data (+ at 3 (* 3 (1+ k))))))
                (do ((g first (1+ g))) ((or (>= g end) (>= g count))) (setf (aref select g) fd))))))
-      (4 (let ((ranges (tt-u32 data (+ at 1))))
+      (4 (let ((ranges (be32 data (+ at 1))))
            (dotimes (k ranges)
-             (let ((first (tt-u32 data (+ at 5 (* 6 k)))) (fd (tt-u16 data (+ at 9 (* 6 k))))
-                   (end (tt-u32 data (+ at 5 (* 6 (1+ k))))))
+             (let ((first (be32 data (+ at 5 (* 6 k)))) (fd (be16 data (+ at 9 (* 6 k))))
+                   (end (be32 data (+ at 5 (* 6 (1+ k))))))
                (do ((g first (1+ g))) ((or (>= g end) (>= g count))) (setf (aref select g) fd)))))))
     select))
 
@@ -93,7 +93,7 @@ of each glyph's font dict (a CID-keyed font's FDSelect) or NIL (one font dict); 
   "What drawing the CFF2 table at AT of DATA takes (D163), as CFF-READ says: CFF2? true, STORE where its item
 variation store is (NIL: the font does not vary) and VSINDEXES each font dict's vsindex (its Private DICT's, else
 0).  CFF2 has no Name or String INDEX, 32-bit INDEX counts and a Top DICT of a length the header gives."
-  (let* ((top-start (+ at (aref data (+ at 2)))) (top-end (+ top-start (tt-u16 data (+ at 3))))
+  (let* ((top-start (+ at (aref data (+ at 2)))) (top-end (+ top-start (be16 data (+ at 3))))
          (top (cff-dict data top-start top-end))
          (globals (cff-index data top-end t))
          (charstrings (cff-index data (+ at (first (cdr (assoc 17 top)))) t))
@@ -205,7 +205,7 @@ endchar, and blend their operands by the item variation store's regions at the f
                          (when (or ended (>= p end)) (return))
                          (let ((b (aref data p)))
                            (cond ((= b 28) (push (tt-s16 data (1+ p)) stack) (incf p 3))
-                                 ((= b 255) (push (/ (let ((v (tt-u32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) 65536.0) stack)
+                                 ((= b 255) (push (/ (let ((v (be32 data (1+ p)))) (if (logbitp 31 v) (- v (ash 1 32)) v)) 65536.0) stack)
                                   (incf p 5))
                                  ((<= 32 b 246) (push (- b 139) stack) (incf p))
                                  ((<= 247 b 250) (push (+ (* (- b 247) 256) (aref data (1+ p)) 108) stack) (incf p 2))

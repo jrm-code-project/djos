@@ -28,18 +28,6 @@
   "The frame an entry with halves LOW and HIGH holds."
   (+ (logand low +frame-mask-low+) (ash (logand high +frame-mask-high+) 32)))
 
-(defun %user-leaf (pml4 address)
-  "The address of the entry for ADDRESS's page in its last table, or NIL and the first address past
-what a missing table on the way would map (D86)."
-  (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
-      ((< shift #.djos-constants:+large-page-shift+)
-       (values (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ #.djos-constants:+hw-page-shift+) address))) nil))
-    (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
-           (low (%mem-ref32 entry)))
-      (unless (logbitp 0 low)
-        (return (values nil (1+ (logior address (1- (ash 1 shift)))))))
-      (setq table (entry-frame low (%mem-ref32 (+ entry 4)))))))
-
 (defun kernel-pml4 ()
   "The PML4 of the address space the running code is in (CR3's frame)."
   (djos-system::%lap () (:rax :raw) (mov :rax :cr3) (and :rax #.(- djos-constants:+hw-page-bytes+))))
@@ -138,7 +126,7 @@ address to go on from, after at most +USER-CHUNK-PAGES+ tables found missing."
   (let step ((address address) (left +user-chunk-pages+))
     (if (or (>= address end) (= left 0))
         (values nil 0 (min address end))
-        (multiple-value-bind (entry next) (%user-leaf pml4 address)
+        (multiple-value-bind (entry next) (%table-entry pml4 address #.djos-constants:+hw-page-shift+)
           (if (null entry)
               (step next (1- left))
               (let ((stop (min end (1+ (logior address #.djos-constants:+large-page-mask+)))))
@@ -217,7 +205,7 @@ other entry holds it, else a copy in a new frame, the shared one counted down.  
 the page is not copy-on-write, ADDRESS is not a lower-half page or the pool is empty."
   (unless (user-page? address) (return-from %user-unshare 0))
   (%with-kernel-lock
-    (let ((entry (%user-leaf pml4 address)))
+    (let ((entry (%table-entry pml4 address #.djos-constants:+hw-page-shift+)))
       (if (null entry)
           0
           (let ((low (%mem-ref32 entry)) (high (%mem-ref32 (+ entry 4))))
@@ -254,12 +242,8 @@ PML4 is PML4, or 0; maps nothing.  The walk takes no lock, as the kernel's did b
 CPU may change the tables meanwhile, and the caller rechecks what it relies on."
   (if (not (< -1 address #.djos-constants:+user-limit+))
       0
-      (do ((table pml4) (shift #.djos-constants:+pml4-shift+ (- shift #.djos-constants:+pt-index-bits+)))
-          ((< shift #.djos-constants:+hw-page-shift+) table)
-        (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ shift) address))))
-               (low (%mem-ref32 entry)))
-          (when (zerop (logand low 1)) (return 0))
-          (setq table (logand (+ low (ash (%mem-ref32 (+ entry 4)) 32)) #.djos-constants:+pte-frame-mask+))))))
+      (let* ((entry (%table-entry pml4 address #.djos-constants:+hw-page-shift+)) (low (if entry (%mem-ref32 entry) 0)))
+        (if (logbitp 0 low) (entry-frame low (%mem-ref32 (+ entry 4))) 0))))
 
 (defun %tlb-generation-advance ()
   "Moves the TLB generation on (D90), so that no CPU finds a PCID slot current for a PML4 frame that
@@ -267,8 +251,8 @@ comes back as another address space's.  Under the kernel lock."
   (%interrupt-field-add #.(djos-constants:interrupt-offset :tlb-generation) 1))
 
 (defun %table-entry (pml4 address shift)
-  "Under the kernel lock: the address of the entry of ADDRESS in the table whose entries map 1 << SHIFT bytes each,
-or NIL and the first address past what a missing table maps."
+  "The address of the entry of ADDRESS in the table whose entries map 1 << SHIFT bytes each, or NIL and the first address
+past what a missing table maps (D86).  Under the kernel lock, or by a caller that rechecks what it relies on."
   (do ((table pml4) (at #.djos-constants:+pml4-shift+ (- at #.djos-constants:+pt-index-bits+))) (nil)
     (let* ((entry (+ table (* 8 (ldb (byte #.djos-constants:+pt-index-bits+ at) address)))) (low (%mem-ref32 entry)))
       (cond ((= at shift) (return (values entry nil)))

@@ -17,10 +17,10 @@
 
 ;;; ---- bytes in network order: bytes.lisp (BE16, PUT-BE16, ...)
 
-(defun internet-checksum (bytes &optional (start 0) (end (length bytes)))
+(defun internet-checksum (bytes &optional (start 0) (end (length bytes)) (sum 0))
   "The Internet checksum (RFC 1071) of BYTES from START to END: the complement of the ones'
-complement sum of its 16-bit words."
-  (let ((sum 0) (i start))
+complement sum of its 16-bit words, and of SUM, that of words before them."
+  (let ((i start))
     (do () ((>= (+ i 1) end))
       (setq sum (+ sum (be16 bytes i)) i (+ i 2)))
     (when (< i end) (setq sum (+ sum (ash (aref bytes i) 8))))
@@ -171,7 +171,7 @@ device or no address could be configured within DHCP-TIMEOUT seconds."
 (defun %ethernet-send (interface destination type payload)
   "Wrap PAYLOAD in an Ethernet frame of the given TYPE, pad to at least 60 bytes, count the
 outgoing frame and transmit it to DESTINATION."
-  (let ((frame (make-array (max 60 (+ 14 (length payload))) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((frame (zero-octets (max 60 (+ 14 (length payload))))))
     (put-be48 frame 0 destination)
     (put-be48 frame 6 (network-interface/mac interface))
     (put-be16 frame 12 type)
@@ -309,7 +309,7 @@ The limited broadcast address 255.255.255.255 goes to every host on the link."
                  (arp-resolve (ip-next-hop interface destination)))))
     (when mac
       (let* ((length (+ 20 (length payload)))
-             (p (make-array length :element-type '(unsigned-byte 8) :initial-element 0)))
+             (p (zero-octets length)))
         (setf (aref p 0) #x45)
         (put-be16 p 2 length)
         (put-be16 p 4 (setf (network-interface/ip-id interface) (logand (+ (network-interface/ip-id interface) 1) #xFFFF)))
@@ -373,7 +373,7 @@ received."
     (let* ((interface (current-interface)) (destination (host-address host))
            (identifier (logand (get-internal-real-time) #xFFFF)) (received 0))
       (do ((sequence 1 (+ sequence 1))) ((> sequence count))
-        (let ((request (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0))
+        (let ((request (zero-octets 40))
               (sent (get-internal-real-time)))
           (setf (aref request 0) (if (ipv6-address? destination) 128 8))   ; echo request
           (put-be16 request 4 identifier)

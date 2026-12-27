@@ -220,7 +220,7 @@ and writes the index where the image says."
 
 (defun w-fill-teb (thread stack-top stack-bytes pid tid)
   "Write THREAD's TEB (NT_TIB, ClientId, TLS array, PEB), the rest of its pages zero (D151)."
-  (let ((teb (make-array +w-teb-bytes+ :element-type '(unsigned-byte 8) :initial-element 0)) (address (w-thread/teb thread)))
+  (let ((teb (zero-octets +w-teb-bytes+)) (address (w-thread/teb thread)))
     (mapc (lambda (entry)
             (destructuring-bind (at word) entry
               (put-u64 teb at word)))
@@ -365,7 +365,7 @@ Returns the first RIP and RSP."
       (for-each-from 0 1 with-tls (lambda (index m) (w-install-tls thread m index)))
       ;; the start table: the DLLs (dependencies first), then the program's own TLS callbacks
       (setq table (append (w-notifications w 1) table))
-      (let ((b (make-array (* 32 (length table)) :element-type '(unsigned-byte 8) :initial-element 0)))
+      (let ((b (zero-octets (* 32 (length table)))))
         (when (> (length b) #x400) (error "Too many modules to start."))
         (for-each-from 0 1 table
           (lambda (k entry) (for-each-from 0 1 entry (lambda (j word) (put-u64 b (+ (* 32 k) (* 8 j)) word)))))
@@ -456,7 +456,7 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
                        (process-task/win32 task) w-thread
                        (w-thread/task w-thread) task
                        (win32/threads w) (list w-thread))
-                 (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
+                 (register-task task)
                  (when (eql 0 (start-task task (lambda () (%thread-create-any nil thread space start rsp +w-teb+ nil))))
                    (error "Cannot make the program's thread: no room left for its stack."))
                  (setq started t))))
@@ -465,8 +465,7 @@ it.  FILES are the W-FILEs of its stdin, stdout and stderr, NIL for the console'
           (w-release-handles w)
           (let ((parent (process/parent process)))
             (when parent (setf (process/children parent) (remove process (process/children parent)))))
-          (call-with-mutex *process-lock*
-                           (lambda () (setq *processes* (remove thread *processes* :key #'car))))
+          (unregister-thread thread)
           (%address-space-free space)))
       process)))
 

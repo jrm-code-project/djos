@@ -133,7 +133,7 @@ NIL when PROGRAM is its octets."
              ;; registered before the thread runs: its first system call looks for it
              (let ((task (make-task process thread (process/pid process))))
                (setf (process/tasks process) (list task))
-               (call-with-mutex *process-lock* (lambda () (push (cons thread task) *processes*)))
+               (register-task task)
                (when (process/terminal process) (tty-attach (process/terminal process) process))
                (when (eql 0 (start-task task (lambda () (%user-thread-create space start rsp thread))))
                  (error "Cannot make the program's thread: no room left for its stack."))
@@ -143,8 +143,7 @@ NIL when PROGRAM is its octets."
         (unless started
           (when process
             (when (process/terminal process) (tty-detach (process/terminal process) process))
-            (call-with-mutex *process-lock*
-                             (lambda () (setq *processes* (remove thread *processes* :key #'car)))))
+            (unregister-thread thread))
           (%address-space-free space)))
       (if wait
           (progn (process-wait process)
@@ -169,7 +168,7 @@ first caller frees the memory without *PROCESS-LOCK*, which every system call ta
      *process-lock*
      (lambda ()
        (unless (process/released process)
-         (unless (or (process/exit-code process) (process/signal process))
+         (unless (process-ended? process)
            ;; the kernel ended it without Lisp knowing why (an exception Lisp did not see)
            (setf (process/signal process) +sigkill+))
          (process-close-all process)

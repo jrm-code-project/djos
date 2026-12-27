@@ -704,7 +704,7 @@ the parameters' values.  What is no real number is printed as ~wD does, w being 
   (pprint-tab (if (format-directive/colon d)
                   (if (format-directive/at d) :section-relative :section)
                   (if (format-directive/at d) :line-relative :line))
-              (format-parameter-value d 0 (if (format-directive/at d) 1 1)) (format-parameter-value d 1 1) stream))
+              (format-parameter-value d 0 1) (format-parameter-value d 1 1) stream))
 (defun format-logical-block (stream d)
   "Pass a parsed logical block to the pretty printer for interpretation."
   (format-pprint-block stream d))

@@ -201,7 +201,7 @@ X and Y are the point of the canvas's corner, 0 but for a Win32 window's own sur
 cleared to black."
   (unless (and (integerp width) (integerp height) (plusp width) (plusp height))
     (error "A canvas needs a size: ~S x ~S" width height))
-  (let ((pixels (make-array (* width height 4) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((pixels (zero-octets (* width height 4))))
     (build-canvas width height pixels (array-header/data pixels) framebuffer)))
 
 (defun mark-dirty (canvas x1 y1 x2 y2)

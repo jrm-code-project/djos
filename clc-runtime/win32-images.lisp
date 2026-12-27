@@ -13,7 +13,7 @@
 
 (defun w-black-bitmap (width height &optional (bits 32))
   "A new WIDTH by HEIGHT bitmap, black."
-  (make-w-bitmap width height (make-array (* 4 width height) :element-type '(unsigned-byte 8) :initial-element 0) bits))
+  (make-w-bitmap width height (zero-octets (* 4 width height)) bits))
 
 (define-win32 w-create-compatible-bitmap ("gdi32.dll" "CreateCompatibleBitmap") (dc (width :int) (height :int))
   "A WIDTH by HEIGHT color bitmap, black (monochrome for a memory DC holding the default bitmap, as GDI does)."
@@ -49,7 +49,7 @@ font's LOGFONT; the bytes written, or the bytes needed when BUFFER is 0."
           ((zerop buffer) needed)
           ((< size needed) 0)
           (t
-           (w-write buffer (make-array needed :element-type '(unsigned-byte 8) :initial-element 0))
+           (w-write buffer (zero-octets needed))
            (case kind
              (:bitmap (let* ((bitmap (if (w-bitmap? thing) thing (w-black-bitmap 1 1 1))) (bits (w-bitmap/bits bitmap)))
                         (w-put-u32 (+ buffer 4) (w-bitmap/width bitmap))
@@ -363,17 +363,17 @@ the solid color through the opacities."
               (let ((top (aref images overlay-image)))
                 (list (list (w-octet-vector (w-icon/pixels top)) (w-octet-vector (w-icon/alpha top)) 0)))))))))
 
-(defun w-image-list-paint (canvas handle k x y &key (style 1) (width nil) (height nil))
+(defun w-image-list-paint (canvas handle k x y &key (style 1))
   "Draw the image K of the image list HANDLE on CANVAS (within *CANVAS-CLIP*) at X, Y in STYLE (ILD_ flags); a
 list's background color under it unless ILD_TRANSPARENT (1)."
   (let ((list (w-image-list-of handle)))
     (when list
-      (let ((w (or width (w-image-list/width list))) (h (or height (w-image-list/height list))))
+      (let ((w (w-image-list/width list)) (h (w-image-list/height list)))
         (unless (or (logtest style 1) (= (w-image-list/background list) #xFFFFFFFF))
           (fill-rectangle canvas x y w h (w-colorref-pixel (w-image-list/background list))))
         (dolist (layer (w-image-layers list k style))
           (destructuring-bind (pixels alpha color) layer
-            (blend-image canvas x y (w-image-list/width list) (w-image-list/height list) pixels alpha color)))))))
+            (blend-image canvas x y w h pixels alpha color)))))))
 
 (defun w-image-list-draw-on (dc handle k x y style)
   "Draw the image K of the image list HANDLE on the W-DC DC at X, Y in STYLE; whether it was drawn."

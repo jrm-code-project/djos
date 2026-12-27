@@ -135,9 +135,7 @@ Whatever the device held is lost.  Returns the partition."
          (mbr (zero-octets +block-sector-bytes+)))
     (when (block-device/read-only d) (error "~A is read-only" (block-device/name d)))
     (dolist (p (disk-partitions d))
-      (when (or (fat-mounted? d (partition/first p))
-                (and (fboundp 'lfs-mounted?) (funcall 'lfs-mounted? d (partition/first p)))
-                (and (fboundp 'ntfs-mounted?) (funcall 'ntfs-mounted? d (partition/first p))))
+      (when (volume-mounted? d (partition/first p))
         (error "~A is mounted; unmount it first" p)))
     (fat32-geometry sectors)           ; too small: an error before anything is written
     (format-fat32 d first sectors label (random #x100000000 state))

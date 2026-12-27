@@ -63,7 +63,7 @@ transfers that nobody has claimed yet."
 
 (defun usbip-request (connection code &optional (body #()))
   "Sends the request CODE with BODY, octets, before a device is imported; the status of the host's reply."
-  (let ((request (make-array (+ 8 (length body)) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((request (zero-octets (+ 8 (length body)))))
     (put-be16 request 0 +usbip-version+)
     (put-be16 request 2 code)
     (replace request body :start1 8)
@@ -145,7 +145,7 @@ IN, to here).  DATA, octets, is sent for an OUT transfer; SETUP is a control tra
 isochronous transfer's packet lengths, which add up to LENGTH; INTERVAL the endpoint's, in its host's units."
   (let* ((in? (logbitp 7 endpoint))
          (sent (if in? 0 length))
-         (message (make-array (+ 48 sent (* 16 (length packets))) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (message (zero-octets (+ 48 sent (* 16 (length packets))))))
     (put-be32 message 0 1)                                               ; USBIP_CMD_SUBMIT
     (put-be32 message 12 (if in? 1 0))
     (put-be32 message 16 (logand endpoint 15))
@@ -246,7 +246,7 @@ all at once, since a round trip for each adds up.  T."
             (error "USB/IP: the host does not answer; ~A is detached." (usbip-device/bus-id device))))
         (usbip-send device
                     (mapcar (lambda (number)
-                              (let ((message (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+                              (let ((message (zero-octets 48)))
                                 (put-be32 message 0 2)                   ; USBIP_CMD_UNLINK
                                 (put-be32 message 20 number)
                                 message))
@@ -326,7 +326,7 @@ without its alternate settings."
   "Imports SHARED, a plist from USBIP-LIST, from HOST; the USBIP-DEVICE, configured."
   (let ((connection (tcp-connect host port)) (device nil))
     (unwind-protect
-         (let ((name (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+         (let ((name (zero-octets 32)))
            (replace name (map 'vector #'char-code (getf shared :bus-id)))
            (let ((status (usbip-request connection #x8003 name)))
              (unless (zerop status)

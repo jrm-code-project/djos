@@ -18,7 +18,7 @@
 (defun w-list-message (dialog control message wparam lparam wide?)
   "MESSAGE (LB_, or a keyword of +W-COMBO-MESSAGES+) sent to the list or combo box CONTROL of DIALOG: its result,
 or NIL when it is not one of these."
-  (let ((items (w-control/items control)) (index (w-s32 wparam)))
+  (let ((items (w-control/items control)) (index (int32 wparam)))
     (flet ((valid? (k) (< -1 k (length items)))
            (string-in () (or (w-window-text lparam wide?) "")))
       (case message
@@ -73,14 +73,14 @@ not one of theirs."
            (#x401 (setf (w-control/low control) (ldb (byte 16 0) lparam) (w-control/high control) (ldb (byte 16 16) lparam)) ; PBM_SETRANGE
             (redraw)
             (logior (ldb (byte 16 0) low) (ash (ldb (byte 16 0) high) 16)))
-           (#x402 (setf (w-control/position control) (w-clamp control (w-s32 wparam))) (redraw) position) ; PBM_SETPOS
-           (#x403 (setf (w-control/position control) (w-clamp control (+ position (w-s32 wparam)))) (redraw) position) ; PBM_DELTAPOS
-           (#x404 (prog1 (w-control/step control) (setf (w-control/step control) (w-s32 wparam))))    ; PBM_SETSTEP
+           (#x402 (setf (w-control/position control) (w-clamp control (int32 wparam))) (redraw) position) ; PBM_SETPOS
+           (#x403 (setf (w-control/position control) (w-clamp control (+ position (int32 wparam)))) (redraw) position) ; PBM_DELTAPOS
+           (#x404 (prog1 (w-control/step control) (setf (w-control/step control) (int32 wparam))))    ; PBM_SETSTEP
            (#x405 (let ((new (+ position (w-control/step control))))                                  ; PBM_STEPIT: past the end, again
                     (setf (w-control/position control) (if (> new (max low high)) (min low high) (w-clamp control new)))
                     (redraw)
                     position))
-           (#x406 (setf (w-control/low control) (w-s32 wparam) (w-control/high control) (w-s32 lparam)) ; PBM_SETRANGE32
+           (#x406 (setf (w-control/low control) (int32 wparam) (w-control/high control) (int32 lparam)) ; PBM_SETRANGE32
             (redraw)
             (logior (ldb (byte 16 0) low) (ash (ldb (byte 16 0) high) 16)))
            (#x407 (unless (= lparam 0) (w-put-u32 lparam (ldb (byte 32 0) low)) (w-put-u32 (+ lparam 4) (ldb (byte 32 0) high))) ; PBM_GETRANGE
@@ -91,13 +91,13 @@ not one of theirs."
         (:trackbar
          (case message
            (#x400 position) (#x401 low) (#x402 high)                              ; TBM_GETPOS, TBM_GETRANGEMIN, -MAX
-           (#x405 (setf (w-control/position control) (w-clamp control (w-s32 lparam))) (redraw) 0) ; TBM_SETPOS
+           (#x405 (setf (w-control/position control) (w-clamp control (int32 lparam))) (redraw) 0) ; TBM_SETPOS
            (#x406 (setf (w-control/low control) (w-s16 lparam) (w-control/high control) (w-s16 (ash lparam -16))) ; TBM_SETRANGE
             (setf (w-control/position control) (w-clamp control position))
             (redraw)
             0)
-           (#x407 (setf (w-control/low control) (w-s32 lparam)) (redraw) 0)      ; TBM_SETRANGEMIN
-           (#x408 (setf (w-control/high control) (w-s32 lparam)) (redraw) 0)     ; TBM_SETRANGEMAX
+           (#x407 (setf (w-control/low control) (int32 lparam)) (redraw) 0)      ; TBM_SETRANGEMIN
+           (#x408 (setf (w-control/high control) (int32 lparam)) (redraw) 0)     ; TBM_SETRANGEMAX
            ((#x40F #x415 #x417 #x414) 0)                                          ; ticks, page and line size, TBM_CLEARTICS
            (t nil)))
         (:updown
@@ -109,11 +109,11 @@ not one of theirs."
            (#x469 (prog1 (let ((b (w-control/buddy control))) (if b (w-control/handle b) 0)) ; UDM_SETBUDDY
                     (setf (w-control/buddy control) (w-control-of wparam))))
            (#x46A (let ((b (w-control/buddy control))) (if b (w-control/handle b) 0))) ; UDM_GETBUDDY
-           (#x46F (setf (w-control/low control) (w-s32 wparam) (w-control/high control) (w-s32 lparam)) 0) ; UDM_SETRANGE32
+           (#x46F (setf (w-control/low control) (int32 wparam) (w-control/high control) (int32 lparam)) 0) ; UDM_SETRANGE32
            (#x470 (unless (= wparam 0) (w-put-u32 wparam (ldb (byte 32 0) low)))  ; UDM_GETRANGE32
             (unless (= lparam 0) (w-put-u32 lparam (ldb (byte 32 0) high)))
             0)
-           (#x471 (prog1 (w-updown-position control) (w-updown-set control (w-clamp control (w-s32 lparam))))) ; UDM_SETPOS32
+           (#x471 (prog1 (w-updown-position control) (w-updown-set control (w-clamp control (int32 lparam))))) ; UDM_SETPOS32
            (#x472 (unless (= lparam 0) (w-put-u32 lparam 0))                       ; UDM_GETPOS32
             (w-updown-position control))
            (t nil)))
@@ -134,7 +134,7 @@ not one of theirs."
             (unless (= wparam 0) (w-put-u32 wparam start))
             (unless (= lparam 0) (w-put-u32 lparam n))
             (logior (ldb (byte 16 0) start) (ash (ldb (byte 16 0) n) 16))))
-    (#xB1 (let ((start (w-s32 (ldb (byte 32 0) wparam))) (end (w-s32 (ldb (byte 32 0) lparam)))) ; EM_SETSEL: all of it, or none
+    (#xB1 (let ((start (int32 (ldb (byte 32 0) wparam))) (end (int32 (ldb (byte 32 0) lparam)))) ; EM_SETSEL: all of it, or none
             (setf (w-control/selection control)
                   (if (and (zerop start) (or (< end 0) (>= end (length (w-control/text control)))) (plusp (length (w-control/text control))))
                       :all -1))
@@ -244,7 +244,7 @@ edit's name) without its procedure; the result."
   "Show VALUE in the dialog's control ID, signed or not."
   (let ((control (w-dialog-item hwnd id)))
     (if control
-        (progn (w-put-control-text control (princ-to-string (if (zerop signed) (ldb (byte 32 0) value) (w-s32 value)))) 1)
+        (progn (w-put-control-text control (princ-to-string (if (zerop signed) (ldb (byte 32 0) value) (int32 value)))) 1)
         (w-fail 1421 0))))
 
 (define-win32 w-check-dlg-button ("user32.dll" "CheckDlgButton") (hwnd id (check :uint))
@@ -330,7 +330,7 @@ the address of a copy of its own."
              (let ((block (w-allocate (* 2 (1+ size)) t)))
                (unwind-protect (let ((n (funcall send message wparam block))) (cons n (w-window-text block wide?)))
                  (w-free block))))
-           (count-of (value) (w-s32 (ldb (byte 32 0) value))))
+           (count-of (value) (int32 (ldb (byte 32 0) value))))
       (case kind
         ((nil) (cond ((and (= message #x4A) (/= lparam 0)) (w-send-copydata gui send wparam lparam)) ; WM_COPYDATA
                      (memory (w-send-with-memory gui send message wparam lparam memory))
@@ -759,8 +759,8 @@ both exist."
     (when (and from-origin to-origin)
       (let ((b (w-read address (* 8 count))) (dx (- (first from-origin) (first to-origin))) (dy (- (second from-origin) (second to-origin))))
         (dotimes (k count)
-          (put-u32 b (* 8 k) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (* 8 k))) dx)))
-          (put-u32 b (+ (* 8 k) 4) (ldb (byte 32 0) (+ (w-s32 (little-endian-u32 b (+ (* 8 k) 4))) dy))))
+          (put-u32 b (* 8 k) (ldb (byte 32 0) (+ (int32 (little-endian-u32 b (* 8 k))) dx)))
+          (put-u32 b (+ (* 8 k) 4) (ldb (byte 32 0) (+ (int32 (little-endian-u32 b (+ (* 8 k) 4))) dy))))
         (w-write address b)
         (values t dx dy)))))
 

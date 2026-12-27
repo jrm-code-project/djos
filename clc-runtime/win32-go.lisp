@@ -10,7 +10,7 @@
 synchronous (FILE_SYNCHRONOUS_IO_NONALERT); FilePositionInformation (14)."
   (let ((object (w-handle-object handle)))
     (flet ((answer (bytes) (w-write information bytes) (w-put-u64 block 0) (w-put-u64 (+ block 8) (length bytes)) 0)
-           (word (n size) (let ((b (make-array size :element-type '(unsigned-byte 8) :initial-element 0))) (put-u32 b 0 (ldb (byte 32 0) n)) (when (= size 8) (put-u32 b 4 (ash n -32))) b)))
+           (word (n size) (let ((b (zero-octets size))) (put-u32 b 0 (ldb (byte 32 0) n)) (when (= size 8) (put-u32 b 4 (ash n -32))) b)))
       (cond ((null object) +w-status-invalid-handle+)
             ((and (= class 16) (>= length 4)) (answer (word (if (or (w-socket? object) (and (w-file? object) (eq (w-file/console object) :afd))) 0 #x20) 4)))
             ((and (= class 14) (>= length 8) (w-file? object)) (answer (word (w-file/position object) 8)))

@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A review of the runtime for reuse, simplicity and wasted work (2026-12-27), 124 lines net, no intended change of
+  behaviour.  Private copies of `bytes.lisp`'s functions, `%word` and `int32` are gone, and `%user-leaf` and
+  `%user-query` walk page tables through `%table-entry`.  Written once now: `boot-step`, `volume-mounted?`,
+  `mount-directory`, `add-mount`, `register-task`, `unregister-thread`, `w-program-ended?`, `w-pump-idle`,
+  `w-module-containing`, `tt-component`, `w-store-hglobal`.  Frames, pipes and TLS buffers are copied in blocks, and the
+  TCP and UDP checksums sum in place (not timed).  `sha256.lisp` must do without `bytes.lisp`: the host loads it alone.
+  All host, CLC-QEMU and CLC-SELFHOST suites pass, 5,453 checks.  Not run: CLC-ANSI and the elevated Hyper-V scripts,
+  though NetVSC, StorVSC and the Hyper-V shutdown changed.
 - Win32's numbers have Windows' names (2026-12-26): 85 constants, `+w-lvs-ownerdata+`, `+w-stg-e-access-denied+`,
   `+w-status-cancelled+`, `+w-wm-timer+` and so on, for the styles of windows and controls, the results of structured
   storage, asynchronous I/O and certificates, VARIANT type flags and the commonest messages, used 241 times in 29 files.  Each

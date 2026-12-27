@@ -115,7 +115,7 @@ the same without it, a small letter first."
          (start (position-if-not (lambda (c) (find c set)) s)) (unit (w-unit wide?)))
     (cond ((null start) (w-put-u64 cell 0) 0)
           (t (let ((end (position-if (lambda (c) (find c set)) s :start start)))
-               (cond (end (w-write (+ at (* unit end)) (make-array unit :element-type '(unsigned-byte 8) :initial-element 0))
+               (cond (end (w-write (+ at (* unit end)) (zero-octets unit))
                           (w-put-u64 cell (+ at (* unit (1+ end)))))
                      (t (w-put-u64 cell 0)))
                (+ at (* unit start)))))))

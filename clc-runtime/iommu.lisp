@@ -64,11 +64,11 @@ the status's persistent ones (VT-d 11.4.4)."
   "A IOMMU-UNIT for each DMA remapping hardware unit definition (type 0) of the DMAR table."
   (let ((table (acpi-table "DMAR")) (units '()))
     (when table
-      (let ((end (+ table (%acpi-u32 (+ table 4)))))
-        (do ((p (+ table 48) (+ p (%acpi-u16 (+ p 2))))) ((>= (+ p 4) end))
-          (when (< (%acpi-u16 (+ p 2)) 4) (return))
-          (when (= (%acpi-u16 p) 0)
-            (push (make-iommu-unit (%acpi-u64 (+ p 8)) (%acpi-u16 (+ p 6)) (logbitp 0 (%acpi-u8 (+ p 4))))
+      (let ((end (+ table (%mem-ref32 (+ table 4)))))
+        (do ((p (+ table 48) (+ p (%mem-ref16 (+ p 2))))) ((>= (+ p 4) end))
+          (when (< (%mem-ref16 (+ p 2)) 4) (return))
+          (when (= (%mem-ref16 p) 0)
+            (push (make-iommu-unit (%word (+ p 8)) (%mem-ref16 (+ p 6)) (logbitp 0 (%mem-ref8 (+ p 4))))
                   units)))))
     (nreverse units)))
 
@@ -89,7 +89,7 @@ device can reach the tables that confine it (D113)."
                                             (+ #.djos-constants:+hw-page-shift+
                                                (* #.djos-constants:+pt-index-bits+ (- level 1))))
                                       address))))
-             (value (+ (%mem-ref32 entry) (ash (%mem-ref32 (+ entry 4)) 32))))
+             (value (%word entry)))
         (when (zerop (logand value 3))
           (setq value (logior (iommu-page) 3))                     ; read, write
           (%mem-set64 entry value))
@@ -109,7 +109,7 @@ device can reach the tables that confine it (D113)."
 (defun iommu-console (field-offset)
   "Read a 64-bit field of the kernel console block at FIELD-OFFSET to locate the DMA pool bounds."
   (let ((a (+ (static-space-base) #.(djos-constants:static-offset :console) field-offset)))
-    (+ (%mem-ref32 a) (ash (%mem-ref32 (+ a 4)) 32))))
+    (%word a)))
 
 (defun iommu-flush-caches ()
   "Writes back and invalidates this CPU's caches, for a unit that does not snoop them (ECAP.C clear)."

@@ -88,6 +88,7 @@
         ((member type '(base-char standard-char)) 'base-char)
         ((member type '(character extended-char)) 'character)
         ((member type '(bit fixnum)) type)
+        ((equal type '(unsigned-byte 8)) type)         ; the most frequent, without SUBTYPEP
         ((fboundp 'subtypep)
          (cond ((subtypep type nil) nil)
                ((subtypep type 'bit) 'bit)

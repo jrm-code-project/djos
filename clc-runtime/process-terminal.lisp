@@ -10,7 +10,7 @@
 (defun tty-default-cc ()
   "Linux's default c_cc: VINTR ^C, VQUIT ^\\, VERASE DEL, VKILL ^U, VEOF ^D, VMIN 1, VSTART ^Q,
 VSTOP ^S, VSUSP ^Z, VREPRINT ^R, VDISCARD ^O, VWERASE ^W, VLNEXT ^V."
-  (let ((cc (make-array 19 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((cc (zero-octets 19)))
     (do ((pairs '(0 3 1 28 2 127 3 21 4 4 6 1 8 17 9 19 10 26 12 18 13 15 14 23 15 22) (cddr pairs)))
         ((null pairs) cc)
       (setf (aref cc (first pairs)) (second pairs)))))
@@ -240,7 +240,7 @@ or the group is orphaned (D92)."
 
 (defun tty-termios (terminal)
   "Linux's struct termios (36 bytes) of TERMINAL."
-  (let ((b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 36)))
     (put-u32 b 0 (tty/iflag terminal))
     (put-u32 b 4 (tty/oflag terminal))
     (put-u32 b 8 (tty/cflag terminal))
@@ -277,7 +277,7 @@ line being edited goes to readers when canonical mode ends."
         ((+tcsets+ +tcsetsw+ +tcsetsf+)
          (let ((b (user-read space argument 36)))
            (if b (tty-set-termios terminal b (= request +tcsetsf+)) (- +efault+))))
-        (+tiocgwinsz+ (let ((b (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)))
+        (+tiocgwinsz+ (let ((b (zero-octets 8)))
                          (put-u16 b 0 (tty/rows terminal))
                          (put-u16 b 2 (tty/columns terminal))
                          (put b)))

@@ -11,7 +11,7 @@
 
 (defun w-write-tm (address time)
   "Write the Unix TIME, UTC, as a struct tm at ADDRESS."
-  (let ((universal (max 0 (+ time 2208988800))) (b (make-array 36 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((universal (max 0 (+ time 2208988800))) (b (zero-octets 36)))
     (multiple-value-bind (second minute hour date month year day) (decode-universal-time universal 0)
       (for-each-from 0 1 (list second minute hour date (1- month) (- year 1900) (mod (1+ day) 7)
                            (floor (- universal (encode-universal-time 0 0 0 1 1 year 0)) 86400) 0)
@@ -20,10 +20,10 @@
       address)))
 (defun w-read-tm (address)
   "The nine ints of the struct tm at ADDRESS."
-  (map-range 0 9 (lambda (k) (w-s32 (w-u32 (+ address (* 4 k)))))))
-(define-win32 w-gmtime ("ucrtbase.dll" "_gmtime64") (address) "A time as a struct tm, UTC." (w-write-tm (w-tm-address) (w-s64 (w-u64 address))))
+  (map-range 0 9 (lambda (k) (int32 (w-u32 (+ address (* 4 k)))))))
+(define-win32 w-gmtime ("ucrtbase.dll" "_gmtime64") (address) "A time as a struct tm, UTC." (w-write-tm (w-tm-address) (w-signed (w-u64 address))))
 (define-win32 w-localtime-s ("ucrtbase.dll" "_localtime64_s" "_gmtime64_s") (result address) "A time as the caller's struct tm; local time is UTC."
-  (w-write-tm result (w-s64 (w-u64 address))) 0)
+  (w-write-tm result (w-signed (w-u64 address))) 0)
 (define-win32 w-mktime ("ucrtbase.dll" "_mktime64" "_mkgmtime64" "mktime") (address) "A struct tm's time; its fields are put in range."
   (destructuring-bind (second minute hour date month year &rest others) (w-read-tm address)
     (declare (ignore others))
@@ -32,7 +32,7 @@
                      second -2208988800)))
         (w-write-tm address time)
         time))))
-(define-win32 w-difftime ("ucrtbase.dll" :double "_difftime64" "difftime") (later earlier) "The seconds between two times." (w-bits-of-double (- (w-s64 later) (w-s64 earlier))))
+(define-win32 w-difftime ("ucrtbase.dll" :double "_difftime64" "difftime") (later earlier) "The seconds between two times." (w-bits-of-double (- (w-signed later) (w-signed earlier))))
 (define-win32 w-clock ("ucrtbase.dll" "clock") () "Milliseconds since DJOS started." (floor (* (get-internal-real-time) 1000) internal-time-units-per-second))
 (defun w-time-text (tm)
   "asctime's text of a struct tm's ints."
@@ -42,7 +42,7 @@
 (define-win32 w-asctime ("ucrtbase.dll" "asctime") (address) "A struct tm in words."
   (w-put-cstring (w-cached :asctime (lambda () (w-allocate 32))) (w-octets (w-time-text (w-read-tm address)))) (w-cached :asctime (lambda () 0)))
 (define-win32 w-ctime ("ucrtbase.dll" "_ctime64") (address) "A time in words."
-  (let ((tm (w-write-tm (w-tm-address) (w-s64 (w-u64 address)))))
+  (let ((tm (w-write-tm (w-tm-address) (w-signed (w-u64 address)))))
     (w-put-cstring (w-cached :asctime (lambda () (w-allocate 32))) (w-octets (w-time-text (w-read-tm tm)))) (w-cached :asctime (lambda () 0))))
 (defun w-strftime-text (format tm)
   "strftime's text of FORMAT, in the C locale."
@@ -106,7 +106,7 @@
 (define-win32 w-precise-time ("kernel32.dll" "GetSystemTimePreciseAsFileTime") (result) "Now as a FILETIME, from the realtime clock." (w-put-u64 result (+ (floor (realtime-ns) 100) 116444736000000000)) 0)
 (define-win32 w-compare-filetime ("kernel32.dll" "CompareFileTime") (left right) "-1, 0 or 1 as LEFT is earlier, the same or later." (let ((l (w-u64 left)) (r (w-u64 right))) (cond ((< l r) -1) ((= l r) 0) (t 1))))
 (define-win32 w-time-zone ("kernel32.dll" "GetTimeZoneInformation" "GetDynamicTimeZoneInformation") (result) "UTC, which has no summer time."
-  (w-write result (make-array 172 :element-type '(unsigned-byte 8) :initial-element 0)) (w-put-wstring (+ result 4) "UTC") 0)
+  (w-write result (zero-octets 172)) (w-put-wstring (+ result 4) "UTC") 0)
 
 (defun w-picture (picture time)
   "The date or time TIME (W-READ-SYSTEM-TIME) by Windows' PICTURE: d dd ddd dddd M MM MMM MMMM yy yyyy h hh H HH m mm s ss t tt, text in ' '."

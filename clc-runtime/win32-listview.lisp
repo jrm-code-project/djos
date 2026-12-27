@@ -349,10 +349,10 @@ selection as its view lays the items out, Space checks or unchecks a checkbox, F
   "The LVITEM at ADDRESS: mask, item, subitem, state, state mask, text address (:CALLBACK for LPSTR_TEXTCALLBACK),
 text size, lParam and image."
   (let ((b (w-read address 48)))
-    (values (little-endian-u32 b 0) (w-s32 (little-endian-u32 b 4)) (w-s32 (little-endian-u32 b 8))
+    (values (little-endian-u32 b 0) (int32 (little-endian-u32 b 4)) (int32 (little-endian-u32 b 8))
             (little-endian-u32 b 12) (little-endian-u32 b 16)
             (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (u64 b 24))
-            (w-s32 (little-endian-u32 b 32)) (u64 b 40) (w-s32 (little-endian-u32 b 36)))))
+            (int32 (little-endian-u32 b 32)) (u64 b 40) (int32 (little-endian-u32 b 36)))))
 
 (defun w-listview-insert (control address wide?)
   "Insert the item the LVITEM at ADDRESS describes, sorted under LVS_SORTASCENDING or LVS_SORTDESCENDING; its
@@ -369,7 +369,7 @@ index (-1 for an LVS_OWNERDATA list, whose items are its count)."
                          ((w-style? control +w-lvs-sortdescending+) (or (position-if (lambda (i) (string-greaterp key (w-lvitem-text i 0))) items) (length items)))
                          (t (max 0 (min k (length items)))))))
           (when (logtest mask 2) (setf (w-lvitem/image item) image))
-          (when (logtest mask #x100) (setf (w-lvitem/group item) (w-s32 (w-u32 (+ address 52)))))  ; LVIF_GROUPID
+          (when (logtest mask #x100) (setf (w-lvitem/group item) (int32 (w-u32 (+ address 52)))))  ; LVIF_GROUPID
           (when (and (w-listview-checkboxes? control) (zerop (ldb (byte 4 12) (w-lvitem/state item))))
             (setf (w-lvitem/state item) (logior (w-lvitem/state item) #x1000)))
           (w-vector-insert items at item)
@@ -398,7 +398,7 @@ index (-1 for an LVS_OWNERDATA list, whose items are its count)."
         (when (logtest mask 1) (w-lvitem-set-text item subitem (if (eq text :callback) :callback (w-text-at text wide?))))
         (when (logtest mask 4) (setf (w-lvitem/param item) param))
         (when (logtest mask 2) (setf (w-lvitem/image item) image))
-        (when (logtest mask #x100) (setf (w-lvitem/group item) (w-s32 (w-u32 (+ address 52)))))
+        (when (logtest mask #x100) (setf (w-lvitem/group item) (int32 (w-u32 (+ address 52)))))
         (when (logtest mask 8) (w-listview-set-state control k state state-mask))
         (w-redraw-control control)
         1))))
@@ -421,7 +421,7 @@ index (-1 for an LVS_OWNERDATA list, whose items are its count)."
 insertion sort, stable."
   (let* ((items (w-listview/items (w-listview-of control))) (sorted (coerce items 'list)))
     (flet ((before? (a b)
-             (minusp (w-s32 (ldb (byte 32 0) (%w-call-back compare (w-lvitem/param a) (w-lvitem/param b) data 0))))))
+             (minusp (int32 (ldb (byte 32 0) (%w-call-back compare (w-lvitem/param a) (w-lvitem/param b) data 0))))))
       (let ((result (fold-left (lambda (out item)
                                  (let ((k (or (position-if (lambda (o) (before? item o)) out) (length out))))
                                    (append (subseq out 0 k) (list item) (nthcdr k out))))
@@ -436,7 +436,7 @@ insertion sort, stable."
          (columns (w-listview/columns (w-listview-of control)))
          (old (and (not insert?) (< -1 k (length columns)) (aref columns k)))
          (column (list (if (logtest mask 4) (w-text-at (u64 b 16) wide?) (if old (first old) ""))
-                       (if (logtest mask 2) (max 0 (w-s32 (little-endian-u32 b 8))) (if old (second old) 60))
+                       (if (logtest mask 2) (max 0 (int32 (little-endian-u32 b 8))) (if old (second old) 60))
                        (if (logtest mask 1) (little-endian-u32 b 4) (if old (third old) 0)))))
     (cond (insert? (let ((at (max 0 (min k (length columns))))) (w-vector-insert columns at column) (w-redraw-control control) at))
           (old (setf (aref columns k) column) (w-redraw-control control) 1)
@@ -480,7 +480,7 @@ insertion sort, stable."
 
 (defun w-listview-item-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about its items, their texts and their states: its result, or NIL."
-  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
+  (let ((view (w-listview-of control)) (k (int32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
     (case message
       (#x1004 (w-listview-count control))                                         ; GETITEMCOUNT
       ((#x1005 #x104B) (or (w-listview-get control lparam wide?) 0))              ; GETITEM
@@ -507,13 +507,13 @@ insertion sort, stable."
       ((#x102D #x1073) (let ((item (w-listview-item control k)))                  ; GETITEMTEXT
                          (if item
                              (let ((b (w-read lparam 48)))
-                               (w-control-text-out (w-lvitem-text item (w-s32 (little-endian-u32 b 8))) (u64 b 24)
-                                                   (w-s32 (little-endian-u32 b 32)) wide?))
+                               (w-control-text-out (w-lvitem-text item (int32 (little-endian-u32 b 8))) (u64 b 24)
+                                                   (int32 (little-endian-u32 b 32)) wide?))
                              0)))
       ((#x102E #x1074) (let ((item (w-listview-item control k)))                  ; SETITEMTEXT
                          (if item
                              (let ((b (w-read lparam 48)))
-                               (w-lvitem-set-text item (w-s32 (little-endian-u32 b 8))
+                               (w-lvitem-set-text item (int32 (little-endian-u32 b 8))
                                                   (if (= (u64 b 24) #xFFFFFFFFFFFFFFFF) :callback (w-text-at (u64 b 24) wide?)))
                                (w-redraw-control control) 1)
                              0)))
@@ -523,7 +523,7 @@ insertion sort, stable."
 
 (defun w-listview-column-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about its columns: its result, or NIL."
-  (let* ((view (w-listview-of control)) (columns (w-listview/columns view)) (k (w-s32 (ldb (byte 32 0) wparam)))
+  (let* ((view (w-listview-of control)) (columns (w-listview/columns view)) (k (int32 (ldb (byte 32 0) wparam)))
          (wide? (w-listview-wide? message)))
     (case message
       ((#x101B #x1061) (w-listview-column control lparam wide? k t))              ; INSERTCOLUMN
@@ -534,7 +534,7 @@ insertion sort, stable."
              (when (logtest (little-endian-u32 b 0) 1) (w-put-u32 (+ lparam 4) (third column)))
              (when (logtest (little-endian-u32 b 0) 2) (w-put-u32 (+ lparam 8) (second column)))
              (when (logtest (little-endian-u32 b 0) 4)
-               (w-control-text-out (first column) (u64 b 16) (w-s32 (little-endian-u32 b 24)) wide?))
+               (w-control-text-out (first column) (u64 b 16) (int32 (little-endian-u32 b 24)) wide?))
              1)
            0))
       (#x101C (if (< -1 k (length columns)) (progn (w-vector-delete columns k) (w-redraw-control control) 1) 0)) ; DELETECOLUMN
@@ -542,10 +542,10 @@ insertion sort, stable."
                     ((< -1 k (length columns)) (second (aref columns k)))
                     (t 0)))
       (#x101E (cond ((eq (w-listview-view control) :list)                         ; SETCOLUMNWIDTH: LVS_LIST's columns
-                     (setf (w-listview/list-width view) (max 8 (w-s32 (ldb (byte 32 0) lparam))))
+                     (setf (w-listview/list-width view) (max 8 (int32 (ldb (byte 32 0) lparam))))
                      (w-redraw-control control) 1)
                     ((< -1 k (length columns))                                    ; (-1, -2: to fit)
-                     (let* ((column (aref columns k)) (asked (w-s32 (ldb (byte 32 0) lparam)))
+                     (let* ((column (aref columns k)) (asked (int32 (ldb (byte 32 0) lparam)))
                             (fit (+ 12 (* 8 (fold-left (lambda (most j)
                                                          (max most (length (w-lvitem-text (w-listview-item control j) k))))
                                                        (if (= asked -2) (length (first column)) 0)
@@ -559,7 +559,7 @@ insertion sort, stable."
 
 (defun w-listview-look-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about its view, scrolling, styles, images and colors: its result, or NIL."
-  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))))
+  (let ((view (w-listview-of control)) (k (int32 (ldb (byte 32 0) wparam))))
     (case message
       (#x108E (if (<= 0 k 4)                                                      ; SETVIEW (D161: LV_VIEW_TILE)
                   (progn (setf (w-listview/view view) k (w-listview/top view) 0)
@@ -585,7 +585,7 @@ insertion sort, stable."
 (defun w-listview-place-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about where its items are, what is at a point, and editing a label in its place:
 its result, or NIL."
-  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
+  (let ((view (w-listview-of control)) (k (int32 (ldb (byte 32 0) wparam))) (wide? (w-listview-wide? message)))
     (case message
       (#x100E (let ((rect (and (w-listview-item control k) (w-listview-item-rect control k)))) ; GETITEMRECT
                 (if rect (progn (w-put-rect lparam rect) 1) 0)))
@@ -593,7 +593,7 @@ its result, or NIL."
                 (if rect (progn (w-put-u32 lparam (first rect)) (w-put-u32 (+ lparam 4) (second rect)) 1) 0)))
       ((#x1011 #x1057) (* 8 (length (w-text-at lparam wide?))))                   ; GETSTRINGWIDTH
       ((#x1012 #x1039)                                                            ; HITTEST, SUBITEMHITTEST
-       (let* ((b (w-read lparam 20)) (px (w-s32 (little-endian-u32 b 0))) (py (w-s32 (little-endian-u32 b 4))))
+       (let* ((b (w-read lparam 20)) (px (int32 (little-endian-u32 b 0))) (py (int32 (little-endian-u32 b 4))))
          (multiple-value-bind (hit column) (w-listview-at control px py)
            (w-put-u32 (+ lparam 8) (if (>= hit 0)
                                        (case (w-listview-part control hit px py) (:state 8) (:image 2) (t 4)) ; LVHT_ONITEMSTATEICON, ICON, LABEL
@@ -611,7 +611,7 @@ its result, or NIL."
 
 (defun w-listview-group-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about its groups (D161): its result, or NIL."
-  (let* ((view (w-listview-of control)) (groups (w-listview/groups view)) (k (w-s32 (ldb (byte 32 0) wparam))))
+  (let* ((view (w-listview-of control)) (groups (w-listview/groups view)) (k (int32 (ldb (byte 32 0) wparam))))
     (flet ((changed (value) (w-redraw-control control) value))
       (case message
         (#x109D (let ((on (/= wparam 0)))                                           ; ENABLEGROUPVIEW
@@ -620,7 +620,7 @@ its result, or NIL."
                       (progn (setf (w-listview/group-view view) on (w-listview/top view) 0) (changed 1)))))
         (#x10AF (if (w-listview/group-view view) 1 0))                              ; ISGROUPVIEWENABLED
         (#x1091 (let* ((b (w-read lparam 48)) (mask (little-endian-u32 b 4))        ; INSERTGROUP
-                       (id (w-s32 (little-endian-u32 b 36))))
+                       (id (int32 (little-endian-u32 b 36))))
                   (if (or (not (logtest mask #x10)) (assoc id groups))
                       -1
                       (let ((at (if (< k 0) (length groups) (min k (length groups)))))
@@ -637,7 +637,7 @@ its result, or NIL."
         (#x1095 (let ((group (assoc k groups)) (b (w-read lparam 48)))              ; GETGROUPINFO
                   (cond ((null group) -1)
                         (t (when (logtest (little-endian-u32 b 4) 1)
-                             (w-control-text-out (cdr group) (u64 b 8) (w-s32 (little-endian-u32 b 16)) t))
+                             (w-control-text-out (cdr group) (u64 b 8) (int32 (little-endian-u32 b 16)) t))
                            (when (logtest (little-endian-u32 b 4) #x10) (w-put-u32 (+ lparam 36) (ldb (byte 32 0) k)))
                            (when (logtest (little-endian-u32 b 4) 4)                    ; LVGF_STATE (D163)
                              (w-put-u32 (+ lparam 44) (logand (w-listview-group-state control k) (little-endian-u32 b 40))))
@@ -663,19 +663,19 @@ its result, or NIL."
                   (if at (progn (setf (w-listview/groups view) (remove k groups :key #'car)) (changed at)) -1)))
         (#x10A0 (setf (w-listview/groups view) '()) (changed 0))                    ; REMOVEALLGROUPS
         (#x109A (let ((item (w-listview-item control k)))                           ; MOVEITEMTOGROUP
-                  (when item (setf (w-lvitem/group item) (w-s32 (ldb (byte 32 0) lparam))))
+                  (when item (setf (w-lvitem/group item) (int32 (ldb (byte 32 0) lparam))))
                   (changed 0)))
         (t nil)))))
 
 (defun w-listview-tile-message (control message wparam lparam)
   "MESSAGE to the list view CONTROL about its tiles, work areas and drag image (D161): its result, or NIL."
-  (let ((view (w-listview-of control)) (k (w-s32 (ldb (byte 32 0) wparam))))
+  (let ((view (w-listview-of control)) (k (int32 (ldb (byte 32 0) wparam))))
     (flet ((changed (value) (w-redraw-control control) value))
       (case message
         (#x10A2 (let ((b (w-read lparam 24)))                                       ; SETTILEVIEWINFO
                   (when (logtest (little-endian-u32 b 4) 1)                         ; LVTVIM_TILESIZE
                     (setf (w-listview/tile-size view)
-                          (cons (w-s32 (little-endian-u32 b 12)) (w-s32 (little-endian-u32 b 16)))))
+                          (cons (int32 (little-endian-u32 b 12)) (int32 (little-endian-u32 b 16)))))
                   (changed 1)))
         (#x10A3 (multiple-value-bind (width height) (w-listview-cell control)       ; GETTILEVIEWINFO
                   (when (logtest (w-u32 (+ lparam 4)) 1)
@@ -992,7 +992,7 @@ LVN_GETDISPINFO, on the paint path; the text and the image."
                                   (w-put-u32 (+ block 28) k)
                                   (w-put-u32 (+ block 32) subitem)
                                   (w-put-u64 (+ block 64) param))
-                                (lambda (block) (when want-image? (setq image (w-s32 (w-u32 (+ block 60)))))))
+                                (lambda (block) (when want-image? (setq image (int32 (w-u32 (+ block 60)))))))
             image)))
 
 (defun w-lvitem-shown (control k item subitem)

@@ -551,7 +551,7 @@ writes them)."
          (s (+ g (if group (sid-length group) 0)))
          (d (+ s (if sacl (acl-length sacl) 0)))
          (end (+ d (if (acl? dacl) (acl-length dacl) 0)))
-         (v (make-array end :element-type '(unsigned-byte 8) :initial-element 0)))
+         (v (zero-octets end)))
     (setf (aref v 0) 1)
     (put-u16 v 2 (logior #x8000 (if dacl 4 0) (if sacl #x10 0)))
     (when owner (put-u32 v 4 o) (put-sid v o owner))

@@ -71,7 +71,7 @@ system's code page (W-NARROW-TEXT), whatever the program's own, as on Windows."
   (if (= format 13)
       (w-wide-octets text)
       (let ((octets (w-units-octets text)))
-        (replace (make-array (1+ (length octets)) :element-type '(unsigned-byte 8) :initial-element 0) octets))))
+        (replace (zero-octets (1+ (length octets))) octets))))
 
 (defun w-clipboard-entries ()
   "The clipboard's formats, (format . data) each, without those set for delayed rendering whose owner window is
@@ -92,7 +92,7 @@ when there is none."
                (cond ((and (member format +w-text-formats+) (eq (cdr (assoc text formats)) :delayed)) :delayed)
                      ((member format +w-text-formats+)
                       (w-text-clipboard-octets (w-clipboard-text (cdr (assoc text formats)) text) format))
-                     ((= format 16) (let ((v (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)))
+                     ((= format 16) (let ((v (zero-octets 4)))
                                       (setf (aref v 0) #x09 (aref v 1) #x04)
                                       v))))))))
 

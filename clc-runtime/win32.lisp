@@ -395,7 +395,7 @@ process ends."
           (w-post (w-thread/to-program thread) (%w-run-invoke m)))
         (next)))
     ;; the program has ended: its windows go (win32-focus.lisp)
-    (when (and (or (process/exit-code process) (process/signal process)) (fboundp 'w-gui-process-ended))
+    (when (and (process-ended? process) (fboundp 'w-gui-process-ended))
       (funcall 'w-gui-process-ended w))))
 
 (defun w-call-words (function words &optional xmm)
@@ -566,7 +566,7 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
 (defun w-wide-octets (string)
   "Encode the low 16 bits of each character in STRING in little-endian order, followed by a wide
 NUL."
-  (let ((v (make-array (* 2 (1+ (length string))) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((v (zero-octets (* 2 (1+ (length string))))))
     (dotimes (i (length string) v)
       (let ((c (logand (char-code (char string i)) #xFFFF)))
         (setf (aref v (* 2 i)) (ldb (byte 8 0) c) (aref v (1+ (* 2 i))) (ldb (byte 8 8) c))))))
@@ -636,7 +636,7 @@ are no UTF-8 (a program written for another code page)."
 
 (defun w-put-cstring (address octets)
   "Writes OCTETS and a NUL at ADDRESS."
-  (let ((v (make-array (1+ (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((v (zero-octets (1+ (length octets)))))
     (replace v octets)
     (w-write address v)))
 
@@ -646,12 +646,12 @@ are no UTF-8 (a program written for another code page)."
   "A block of at least N bytes in the program's heap (16-byte aligned), or 0.  With ZERO its bytes
 are 0 (a fresh block's are)."
   (let* ((w *w*)
-         (size (max 16 (* 16 (ceiling n 16))))
+         (size (max 16 (round-up n 16)))
          (free (gethash size (win32/free w))))
     (cond (free
            (setf (gethash size (win32/free w)) (cdr free))
            (setf (gethash (car free) (win32/blocks w)) size)
-           (when zero (w-write (car free) (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+           (when zero (w-write (car free) (zero-octets size)))
            (car free))
           ((> (+ (win32/heap-next w) size) (+ +w-heap-base+ +w-heap-bytes+)) 0)
           (t (let ((a (win32/heap-next w)))
@@ -686,17 +686,9 @@ are 0 (a fresh block's are)."
 (defun w-realloc ()
   "Resize a CRT allocation, allocating for NULL and freeing a non-null block for size zero. Failed
 growth leaves the old block intact."
-  (let* ((old (%w-arg 0)) (n (%w-arg 1))
-         (size (and (/= old 0) (gethash old (win32/blocks *w*)))))
-    (cond ((eql old 0) (w-allocate n))
-          ((eql n 0) (w-free old) 0)
-          ((null size) 0)
-          ((<= n size) old)
-          (t (let ((new (w-allocate n)))
-               (unless (eql new 0)
-                 (w-write new (w-read old size))
-                 (w-free old))
-               new)))))
+  (let ((old (%w-arg 0)) (n (%w-arg 1)))
+    (cond ((and (/= old 0) (eql n 0)) (w-free old) 0)
+          (t (w-reallocate old n nil)))))
 
 ;;; ---- paths
 

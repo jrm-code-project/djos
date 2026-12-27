@@ -70,6 +70,20 @@ implicit part and the sequence number."
       (gcm-open (tls-cipher/key cipher) nonce aad sealed)
       (chacha20-poly1305-open (tls-cipher/key cipher) nonce aad sealed)))
 
+;;; ---- buffers: adjustable octet vectors with fill pointers
+
+(defun append-octets (buffer octets)
+  "Add OCTETS to the end of BUFFER, which grows to hold them."
+  (let* ((start (fill-pointer buffer)) (end (+ start (length octets))) (room (array-dimension buffer 0)))
+    (when (> end room) (adjust-array buffer (max end (* 2 room))))
+    (setf (fill-pointer buffer) end)
+    (replace buffer octets :start1 start)))
+
+(defun drop-octets (buffer count)
+  "Take the first COUNT octets out of BUFFER."
+  (replace buffer buffer :start2 count)
+  (decf (fill-pointer buffer) count))
+
 ;;; ---- the connection
 
 (defstruct (tls (:conc-name tls/) (:constructor %make-tls) (:copier nil))
@@ -87,7 +101,6 @@ implicit part and the sequence number."
   (suite nil)                           ; its *TLS-SUITES* entry
   (client-random nil) (server-random nil) (session-id nil)
   (key-shares '())                      ; (group private public-octets) offered
-  (hello nil)                           ; the ClientHello's message, for a retry
   (transcript (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0) :read-only t)
   (handshake-secret nil) (client-secret nil) (server-secret nil) (master-secret nil)
   (read nil) (write nil)                ; TLS-CIPHERs, NIL while in the clear
@@ -97,14 +110,12 @@ implicit part and the sequence number."
   (output '())                          ; record octets to send, newest first
   (plaintext '())                       ; application data received, newest first
   (certificates '())                    ; the server's, parsed, leaf first
-  (chain '())                           ; the verified chain
-  (certificate-problem nil)             ; why it did not verify, when not VERIFY?
   (requested-certificate? nil)          ; whether the server asked for the client's
   (server-key-exchange nil)             ; TLS 1.2: (group point)
   (extended-master? nil)
   (protocol nil)                        ; the ALPN result
-  (group nil) (signature-scheme nil)
-  (close-received? nil) (close-sent? nil) (alert nil))
+  (group nil)
+  (close-received? nil) (close-sent? nil))
 
 (defun make-tls-client (host &key (roots *tls-trusted-roots*) (verify t) (check-host t) alpn (versions '(:tls13 :tls12)))
   "A TLS client for HOST (a name, or NIL), checking its certificate against ROOTS (CERTIFICATEs) when VERIFY, and
@@ -117,8 +128,7 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 
 (defun tls-add-transcript (tls message)
   "Add the handshake MESSAGE to the transcript."
-  (let ((transcript (tls/transcript tls)))
-    (map nil (lambda (b) (vector-push-extend b transcript)) message)))
+  (append-octets (tls/transcript tls) message))
 
 (defun u8-vector (&rest bytes) "An octet vector of BYTES." (coerce bytes '(vector (unsigned-byte 8))))
 (defun be16-octets (n) "N as two octets." (u8-vector (ldb (byte 8 8) n) (ldb (byte 8 0) n)))
@@ -213,7 +223,7 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 (defun tls-start (tls)
   "Begin the handshake: the octets of the ClientHello to send."
   (let ((hello (tls-client-hello tls)))
-    (setf (tls/hello tls) hello (tls/state tls) :server-hello)
+    (setf (tls/state tls) :server-hello)
     (tls-add-transcript tls hello)
     (tls-send tls 22 hello)
     (tls-take-output tls)))
@@ -222,13 +232,11 @@ that it names HOST when CHECK-HOST too; offering the protocols ALPN (strings) an
 
 (defun tls-input-append (tls octets)
   "Keep OCTETS, received."
-  (let ((input (tls/input tls))) (map nil (lambda (b) (vector-push-extend b input)) octets)))
+  (append-octets (tls/input tls) octets))
 
 (defun tls-input-drop (tls count)
   "Forget the first COUNT octets of the input."
-  (let* ((input (tls/input tls)) (rest (subseq input count)))
-    (setf (fill-pointer input) 0)
-    (map nil (lambda (b) (vector-push-extend b input)) rest)))
+  (drop-octets (tls/input tls) count))
 
 (defun tls-record-length (octets &optional (start 0))
   "The length of the whole record at START in OCTETS, or NIL when its header is not all there."
@@ -291,10 +299,9 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
                (setf (tls/read tls) (shiftf (tls/pending-write tls) nil) (tls/state tls) :finished12))
               (t (tls-fail :unexpected-message 10))))
     (21 (let ((level (aref plain 0)) (description (aref plain 1)))
-          (setf (tls/alert tls) description)
           (cond ((= description 0) (setf (tls/close-received? tls) t (tls/state tls) :closed))
                 ((or (= level 2) (/= description 90)) (setf (tls/state tls) :closed) (tls-fail :alert nil (format nil "the server's alert ~D" description))))))
-    (22 (map nil (lambda (b) (vector-push-extend b (tls/messages tls))) plain)
+    (22 (append-octets (tls/messages tls) plain)
         (tls-handshake-messages tls))
     (23 (unless (eq (tls/state tls) :connected) (tls-fail :unexpected-message 10))
         (push plain (tls/plaintext tls)))
@@ -306,9 +313,8 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
     (do () ((< (length messages) 4))
       (let ((length (+ 4 (logior (ash (aref messages 1) 16) (ash (aref messages 2) 8) (aref messages 3)))))
         (when (> length (length messages)) (return))
-        (let ((message (subseq messages 0 length)) (rest (subseq messages length)))
-          (setf (fill-pointer messages) 0)
-          (map nil (lambda (b) (vector-push-extend b messages)) rest)
+        (let ((message (subseq messages 0 length)))
+          (drop-octets messages length)
           (tls-handshake tls (aref message 0) message (subseq message 4)))))))
 
 ;;; ---- reading a message
@@ -436,7 +442,6 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
       (tls-add-transcript tls (handshake-message 254 first-hash))
       (tls-add-transcript tls message)
       (let* ((cookie (cdr (assoc 44 extensions))) (hello (tls-client-hello tls group cookie)))
-        (setf (tls/hello tls) hello)
         (tls-add-transcript tls hello)
         (tls-send tls 20 #(1))                           ; middlebox compatibility
         (tls-send tls 22 hello)))))
@@ -450,7 +455,7 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
            (shared (tls-shared-secret tls group peer)))
       (setf (tls/group tls) group)
       (tls-add-transcript tls message)
-      (let* ((zeros (make-array (hash-size hash) :element-type '(unsigned-byte 8) :initial-element 0))
+      (let* ((zeros (zero-octets (hash-size hash)))
              (early (hkdf-extract hash nil zeros))
              (handshake (hkdf-extract hash (derive-secret hash early "derived" (digest hash #())) shared))
              (transcript (tls-transcript-hash tls)))
@@ -484,12 +489,11 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
     (setq certificates (nreverse certificates))
     (when (null certificates) (tls-fail :certificate-required 116))
     (setf (tls/certificates tls) certificates)
-    (multiple-value-bind (verdict chain)
-        (certificate-chain certificates (tls/roots tls) :host (and (tls/check-host? tls) (tls-host-identity (tls/host tls)))
-                                                        :purpose "1.3.6.1.5.5.7.3.1") ; server authentication
-      (cond ((eq verdict :ok) (setf (tls/chain tls) chain))
-            ((tls/verify? tls) (tls-fail verdict (case verdict (:expired 45) (:bad-signature 51) (t 42))))
-            (t (setf (tls/certificate-problem tls) verdict))))
+    (let ((verdict (certificate-chain certificates (tls/roots tls)
+                                      :host (and (tls/check-host? tls) (tls-host-identity (tls/host tls)))
+                                      :purpose "1.3.6.1.5.5.7.3.1"))) ; server authentication
+      (when (and (not (eq verdict :ok)) (tls/verify? tls))
+        (tls-fail verdict (case verdict (:expired 45) (:bad-signature 51) (t 42)))))
     (setf (tls/state tls) (if tls13? :certificate-verify :key-exchange))))
 
 (defun tls-host-identity (host)
@@ -511,7 +515,6 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
   "Fail unless SIGNATURE by SCHEME is the server certificate's of DATA."
   (let ((entry (find scheme *tls-signature-schemes* :key #'first)))
     (unless entry (tls-fail :illegal-parameter 47))
-    (setf (tls/signature-scheme tls) scheme)
     (unless (signature-valid? (certificate/key (first (tls/certificates tls))) (rest entry) data signature)
       (tls-fail :decrypt-error 51))))
 
@@ -533,7 +536,7 @@ Signals TLS-ERROR, with an alert queued, when the connection fails."
           (tls-add-transcript tls message)
           (let* ((transcript (tls-transcript-hash tls))
                  (master (hkdf-extract hash (derive-secret hash (tls/handshake-secret tls) "derived" (digest hash #()))
-                                       (make-array (hash-size hash) :element-type '(unsigned-byte 8) :initial-element 0)))
+                                       (zero-octets (hash-size hash))))
                  (client-ap (derive-secret hash master "c ap traffic" transcript))
                  (server-ap (derive-secret hash master "s ap traffic" transcript)))
             (tls-send tls 20 #(1))

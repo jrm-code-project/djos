@@ -300,9 +300,18 @@ call made now; without, NIL at once, the call queued even for the running thread
                     ((and mine (w-serve-requests mine)) (next))
                     (t (w-unlocked (lambda () (sleep 1/100))) (next)))))))))
 
-(defun w-send-across (window message wparam lparam &optional (wide? t))
+(defun w-program-ended? ()
+  "Whether the running program has ended or its thread is to end (Ctrl-C): every message loop stops then."
+  (or (process-ended? *w-process*)
+      (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0))))
+
+(defun w-pump-idle (gui)
+  "A message loop of GUI's thread has no message: serve what other programs ask (D164), or else rest a moment."
+  (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
+
+(defun w-send-across (window message wparam lparam)
   "W-SEND MESSAGE to WINDOW, of this program or another's (D164: on that program's Lisp thread, W-ASK); its result."
-  (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam wide?))))
+  (w-ask (w-window/gui window) (lambda () (w-send window message wparam lparam t))))
 
 (defun w-new-handle (object)
   "Assign OBJECT a fresh handle in this program's GUI table and return the handle."
@@ -318,9 +327,6 @@ call made now; without, NIL at once, the call queued even for the running thread
   "Find the window with HANDLE in the shared window list, or return NIL."
   (find handle *w-windows* :key #'w-window/handle))
 
-(defun w-s32 (value)
-  "Interpret the low 32 bits of VALUE as a signed Windows LONG."
-  (let ((v (ldb (byte 32 0) value))) (if (logbitp 31 v) (- v #x100000000) v)))
 (defun w-s16 (value)
   "Sign-extend the low 16 bits of VALUE to a Lisp integer."
   (let ((v (ldb (byte 16 0) value))) (if (logbitp 15 v) (- v #x10000) v)))
@@ -328,7 +334,7 @@ call made now; without, NIL at once, the call queued even for the running thread
 (defun w-get-rect (address)
   "Read the RECT at ADDRESS as a list of signed left, top, right and bottom coordinates."
   (let ((b (w-read address 16)))
-    (list (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4)) (w-s32 (little-endian-u32 b 8)) (w-s32 (little-endian-u32 b 12)))))
+    (list (int32 (little-endian-u32 b 0)) (int32 (little-endian-u32 b 4)) (int32 (little-endian-u32 b 8)) (int32 (little-endian-u32 b 12)))))
 
 (defun w-put-rect (address rect)
   "Write RECT's four coordinates as consecutive 32-bit fields at ADDRESS in program memory."

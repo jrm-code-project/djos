@@ -23,7 +23,7 @@
 
 (defun octets-of-integer (n size)
   "The SIZE-octet big-endian form of the integer N."
-  (let ((out (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((out (zero-octets size)))
     (do ((i (1- size) (1- i)) (n n (ash n -8))) ((< i 0) out)
       (setf (aref out i) (logand n 255)))))
 
@@ -55,7 +55,7 @@
   "OCTETS padded for an MD hash: #x80, zeros, and the bit length big-endian in LENGTH-BYTES octets, to a
 multiple of BLOCK-BYTES."
   (let* ((n (length octets))
-         (padded (make-array (* block-bytes (ceiling (+ n 1 length-bytes) block-bytes)) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (padded (zero-octets (round-up (+ n 1 length-bytes) block-bytes))))
     (replace padded octets)
     (setf (aref padded n) #x80)
     (let ((bits (* 8 n)) (end (length padded)))
@@ -203,14 +203,14 @@ low, ...), which is changed."
   "HMAC with the hash NAME under KEY of PARTS, one after another."
   (let* ((block (hash-block-size name))
          (key (if (> (length key) block) (digest name key) key))
-         (padded (concat-octets key (make-array (- block (length key)) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (padded (concat-octets key (zero-octets (- block (length key)))))
          (inner (map '(vector (unsigned-byte 8)) (lambda (b) (logxor b #x36)) padded))
          (outer (map '(vector (unsigned-byte 8)) (lambda (b) (logxor b #x5C)) padded)))
     (digest name outer (apply #'digest name inner parts))))
 
 (defun hkdf-extract (name salt key)
   "HKDF-Extract with the hash NAME: a pseudo-random key from SALT (NIL: zeros) and the input KEY."
-  (hmac name (or salt (make-array (hash-size name) :element-type '(unsigned-byte 8) :initial-element 0)) key))
+  (hmac name (or salt (zero-octets (hash-size name))) key))
 
 (defun hkdf-expand (name key info length)
   "HKDF-Expand with the hash NAME: LENGTH octets from the pseudo-random KEY and INFO."
@@ -300,7 +300,7 @@ low, ...), which is changed."
 (defun make-gcm (key)
   "AES-GCM under the 16- or 32-octet KEY."
   (let* ((schedule (aes-key-schedule key))
-         (h (aes-encrypt-block schedule (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0) 0
+         (h (aes-encrypt-block schedule (zero-octets 16) 0
                                (make-array 16 :element-type '(unsigned-byte 8)) 0))
          (table (make-array 16)))
     (setf (aref table 0) (vector 0 0 0 0))
@@ -342,9 +342,9 @@ low, ...), which is changed."
 (defun ghash-update (gcm y octets)
   "Absorb OCTETS, zero-padded to 16, into the GHASH state Y."
   (do ((at 0 (+ at 16))) ((>= at (length octets)) y)
-    (let ((block (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
-      (replace block octets :start2 at :end2 (min (length octets) (+ at 16)))
-      (dotimes (k 4) (setf (aref y k) (logxor (aref y k) (be32 block (* 4 k)))))
+    (let* ((whole? (<= (+ at 16) (length octets))) (block (if whole? octets (zero-octets 16))) (start (if whole? at 0)))
+      (unless whole? (replace block octets :start2 at))
+      (dotimes (k 4) (setf (aref y k) (logxor (aref y k) (be32 block (+ start (* 4 k))))))
       (gcm-multiply gcm y))))
 
 (defun gcm-counter-crypt (gcm counter octets)
@@ -360,7 +360,7 @@ low, ...), which is changed."
 
 (defun gcm-tag (gcm j0 aad ciphertext)
   "The 16-octet tag of CIPHERTEXT and AAD under the pre-counter block J0."
-  (let ((y (vector 0 0 0 0)) (lengths (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((y (vector 0 0 0 0)) (lengths (zero-octets 16)))
     (ghash-update gcm y aad)
     (ghash-update gcm y ciphertext)
     (put-be32 lengths 4 (* 8 (length aad))) (put-be32 lengths 0 (ash (* 8 (length aad)) -32))
@@ -373,7 +373,7 @@ low, ...), which is changed."
 
 (defun gcm-j0 (nonce)
   "The pre-counter block of a 12-octet NONCE."
-  (let ((j0 (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((j0 (zero-octets 16)))
     (replace j0 nonce) (setf (aref j0 15) 1) j0))
 
 (defun gcm-seal (gcm nonce aad plaintext)
@@ -472,25 +472,25 @@ low, ...), which is changed."
 
 (defun octets-of-integer-le (n size)
   "The SIZE-octet little-endian form of the integer N."
-  (let ((out (make-array size :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((out (zero-octets size)))
     (dotimes (i size out) (setf (aref out i) (ldb (byte 8 (* 8 i)) n)))))
 
 (defun chacha20-poly1305-mac-data (aad ciphertext)
   "What Poly1305 takes for an AEAD: AAD and CIPHERTEXT each padded to 16, then their lengths."
-  (flet ((pad (n) (make-array (mod (- 16 (mod n 16)) 16) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (flet ((pad (n) (zero-octets (mod (- 16 (mod n 16)) 16))))
     (concat-octets aad (pad (length aad)) ciphertext (pad (length ciphertext))
                    (octets-of-integer-le (length aad) 8) (octets-of-integer-le (length ciphertext) 8))))
 
 (defun chacha20-poly1305-seal (key nonce aad plaintext)
   "PLAINTEXT encrypted by ChaCha20-Poly1305 under KEY and the 12-octet NONCE, its tag after it."
-  (let* ((one-time (chacha20-crypt key 0 nonce (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let* ((one-time (chacha20-crypt key 0 nonce (zero-octets 32)))
          (ciphertext (chacha20-crypt key 1 nonce plaintext)))
     (concat-octets ciphertext (poly1305 one-time (chacha20-poly1305-mac-data aad ciphertext)))))
 
 (defun chacha20-poly1305-open (key nonce aad sealed)
   "The plaintext of SEALED under KEY and NONCE, or NIL when its tag is wrong."
   (when (>= (length sealed) 16)
-    (let* ((one-time (chacha20-crypt key 0 nonce (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (let* ((one-time (chacha20-crypt key 0 nonce (zero-octets 32)))
            (ciphertext (subseq sealed 0 (- (length sealed) 16))))
       (and (octets-equal? (poly1305 one-time (chacha20-poly1305-mac-data aad ciphertext)) (subseq sealed (- (length sealed) 16)))
            (chacha20-crypt key 1 nonce ciphertext)))))
@@ -580,7 +580,7 @@ low, ...), which is changed."
 
 (defun x25519-base (scalar)
   "The public key of the X25519 private key SCALAR."
-  (let ((nine (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((nine (zero-octets 32)))
     (setf (aref nine 0) 9)
     (x25519 scalar nine)))
 
@@ -707,12 +707,16 @@ low, ...), which is changed."
       (let ((shared (ec-affine curve (ec-multiply curve k point))))
         (and shared (octets-of-integer (first shared) (curve/size curve)))))))
 
+(defun ecdsa-digest-integer (digest n)
+  "The hash DIGEST (octets) as an integer of at most as many bits as the order N: its first ones."
+  (let ((excess (- (* 8 (length digest)) (integer-length n))))
+    (ash (integer-of-octets digest) (- (max excess 0)))))
+
 (defun ecdsa-verify? (curve public digest r s)
   "Whether (R, S) is CURVE's ECDSA signature of the hash DIGEST (octets) by the encoded PUBLIC point."
   (let ((n (curve/n curve)) (q (ec-point-of-octets curve public)))
     (and q (< 0 r n) (< 0 s n)
-         (let* ((e (let ((e (integer-of-octets digest)) (excess (- (* 8 (length digest)) (integer-length n))))
-                     (if (> excess 0) (ash e (- excess)) e)))
+         (let* ((e (ecdsa-digest-integer digest n))
                 (w (mod-inverse s n))
                 (point (ec-affine curve (ec-add curve (ec-multiply curve (mod (* e w) n) (list (curve/gx curve) (curve/gy curve) 1))
                                                 (ec-multiply curve (mod (* r w) n) q)))))
@@ -721,8 +725,7 @@ low, ...), which is changed."
 (defun ecdsa-sign (curve k digest random)
   "CURVE's ECDSA signature (r s) of DIGEST by the private scalar K, its nonce from the RANDOM octets."
   (let* ((n (curve/n curve))
-         (e (let ((e (integer-of-octets digest)) (excess (- (* 8 (length digest)) (integer-length n))))
-              (if (> excess 0) (ash e (- excess)) e)))
+         (e (ecdsa-digest-integer digest n))
          (nonce (1+ (mod (integer-of-octets random) (1- n))))
          (r (mod (first (ec-affine curve (ec-multiply curve nonce (list (curve/gx curve) (curve/gy curve) 1)))) n))
          (s (mod (* (mod-inverse nonce n) (+ e (* r k))) n)))
@@ -769,7 +772,7 @@ the digest, for the key (N, E)."
             (setf (aref db 0) (logand (aref db 0) (ash #xFF (- bits (* 8 size)))))
             (let ((one (- (length db) h-size 1)))
               (and (every #'zerop (subseq db 0 one)) (= (aref db one) 1)
-                   (octets-equal? h (digest name (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0)
+                   (octets-equal? h (digest name (zero-octets 8)
                                             digest (subseq db (1+ one))))))))))))
 
 (defun rsa-sign-raw (m n d p q)
@@ -783,8 +786,8 @@ the digest, for the key (N, E)."
 (defun rsa-pss-sign (n d p q name digest salt)
   "The RSASSA-PSS signature of DIGEST with the hash NAME and the octets SALT, by the private key."
   (let* ((bits (1- (integer-length n))) (size (ceiling bits 8)) (h-size (hash-size name))
-         (h (digest name (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0) digest salt))
-         (db (concat-octets (make-array (- size (length salt) h-size 2) :element-type '(unsigned-byte 8) :initial-element 0) #(1) salt))
+         (h (digest name (zero-octets 8) digest salt))
+         (db (concat-octets (zero-octets (- size (length salt) h-size 2)) #(1) salt))
          (masked (xor-octets db (mgf1 name h (length db)))))
     (setf (aref masked 0) (logand (aref masked 0) (ash #xFF (- bits (* 8 size)))))
     (octets-of-integer (rsa-sign-raw (integer-of-octets (concat-octets masked h #(#xBC))) n d p q) (ceiling (integer-length n) 8))))

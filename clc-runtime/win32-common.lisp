@@ -612,7 +612,7 @@ cell, from the first in sight, in a list view's other views), or of tab K of the
 
 (define-win32 w-get-keyboard-state ("user32.dll" "GetKeyboardState") (keys)
   "Write the 256 virtual keys' states: bit 7 set while a key is down."
-  (w-write keys (let ((b (make-array 256 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (w-write keys (let ((b (zero-octets 256)))
                   (dotimes (vk 256) (when (w-key-down? vk) (setf (aref b vk) #x80)))
                   b))
   1)

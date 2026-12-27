@@ -72,13 +72,10 @@ errors."
                          :read-only (cond (read-only "asked")
                                           ((block-device/read-only d) "the device is read-only")
                                           ((partition/backup p) "the GPT was read from its backup"))))
-           (point (if at
-                      (let ((s (namestring (pathname at))))
-                        (if (char= (char s (- (length s) 1)) #\/) s (concatenate 'string s "/")))
-                      (mount-point-for (lfs-volume/label fs))))
+           (point (mount-directory at (lfs-volume/label fs)))
            (m (make-lfs-mount fs p point)))
       (push m *lfs-mounts*)
-      (setq *mounts* (sort (cons (cons point (lfs-handler m)) *mounts*) #'> :key (lambda (x) (length (car x)))))
+      (add-mount point (lfs-handler m))
       (format t "~&DJOS: mounted ~A (LFS ~S, ~D MiB, commit ~D) at ~A~@[, read-only: ~A~]~%"
               (block-device/name d) (lfs-volume/label fs) (floor (lfs-volume/blocks fs) 256) (lfs-volume/sequence fs) point
               (lfs-volume/read-only fs))

@@ -18,6 +18,11 @@
         (let ((system (w-system-name name)))
           (and system (w-system-module system))))))
 
+(defun w-module-containing (address)
+  "The loaded module, not one of DJOS's own, whose image ADDRESS is in, or NIL."
+  (find-if (lambda (m) (and (not (w-module/system m)) (< -1 (- address (w-module/base m)) (w-module/size m))))
+           (win32/modules *w*)))
+
 (defparameter +w-system-names+
   '("kernel32" "ntdll" "msvcrt" "ucrtbase" "user32" "gdi32" "advapi32" "comctl32" "shell32" "ole32" "oleaut32"
     "ws2_32" "wsock32" "iphlpapi" "secur32" "setupapi" "netapi32" "version" "winmm" "psapi" "shlwapi" "userenv"
@@ -123,7 +128,7 @@ found."
 
 (defun w-get-startup-info ()
   "Write a zeroed STARTUPINFO with its size field set to 104 bytes."
-  (let ((b (make-array 104 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 104)))
     (put-u32 b 0 104)
     (w-write (%w-arg 0) b)
     0))
@@ -185,7 +190,7 @@ previous protection; error 487 outside ring 3's half."
 free page."
   (let* ((address (%w-arg 0)) (page (logandc2 address 4095))
          (v (vma-at *w-process* page))
-         (b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+         (b (zero-octets 48)))
     (put-u64 b 0 page)
     (when v
       (put-u64 b 8 (vma/start v))

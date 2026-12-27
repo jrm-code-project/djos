@@ -49,9 +49,9 @@
   "Return an exact set description with no members."
   (make-parts))
 
-(defun approximate (parts &key (over (type-approximation/over parts)) (under (type-approximation/under parts)))
-  "Set PARTS' upper and lower approximation guarantees and return PARTS."
-  (setf (type-approximation/over parts) over (type-approximation/under parts) under)
+(defun inexact (parts)
+  "Note that the type PARTS describe may be smaller than they are (UNDER is NIL), and return PARTS."
+  (setf (type-approximation/under parts) nil)
   parts)
 
 ;;; ---- intervals
@@ -322,7 +322,7 @@
     ((function compiled-function) (leaves-parts :function))
     ((generic-function standard-generic-function)
      ;; called through closures: within FUNCTION
-     (approximate (leaves-parts :function) :under nil))
+     (inexact (leaves-parts :function)))
     ((array) (array-parts :any :any '* nil))
     ((simple-array) (array-parts t :any '* nil))
     ((vector) (array-parts :any 1 '* nil))
@@ -341,7 +341,7 @@
     (if expander
         (type-parts (funcall expander))
         (let ((class (find-class type nil)))
-          (cond ((null class) (approximate (parts-universe) :under nil)) ; unknown: anything
+          (cond ((null class) (inexact (parts-universe))) ; unknown: anything
                 ((built-in-class? class) (make-parts :classes (list class)))
                 (t (class-parts class)))))))
 
@@ -357,8 +357,7 @@
 
 (defun compound-type-parts (head args)
   "Translate (HEAD . ARGS) to set operations, ranges or approximations as appropriate."
-  (flet ((bounds (kinds) (number-parts kinds (if args (first args) '*) (if (cdr args) (second args) '*)))
-         (inexact (parts) (approximate parts :under nil)))
+  (flet ((bounds (kinds) (number-parts kinds (if args (first args) '*) (if (cdr args) (second args) '*))))
     (case head
       ((and) (let ((parts (parts-universe)))
                (dolist (a args parts) (setq parts (parts-intersection parts (type-parts a))))))
@@ -429,34 +428,23 @@
                        ((integerp dims) (make-list dims :initial-element '*))
                        (t dims))))
          (size (args) (if (and args (not (eq (first args) '*))) (list (first args)) '(*))))
-    (if (symbolp type)
-        (case type
-          ((array) (spec :any '* '*))
-          ((simple-array) (spec t '* '*))
-          ((vector) (spec :any '* '(*)))
-          ((simple-vector) (spec t t '(*)))
-          ((string) (spec :any :string '(*)))
-          ((base-string) (spec :any 'base-char '(*)))
-          ((simple-string) (spec t :string '(*)))
-          ((simple-base-string) (spec t 'base-char '(*)))
-          ((bit-vector) (spec :any 'bit '(*)))
-          ((simple-bit-vector) (spec t 'bit '(*))))
-        (when (and (consp type) (listp (cdr type)))
-          (let ((args (cdr type)))
-            (case (car type)
-              ((array simple-array)
-               (let ((dims (if (cdr args) (second args) '*)))
-                 (when (or (eq dims '*) (and (integerp dims) (>= dims 0))
-                           (and (listp dims) (every (lambda (d) (or (eq d '*) (and (integerp d) (>= d 0)))) dims)))
-                   (spec (if (eq (car type) 'array) :any t) (if args (first args) '*) dims))))
-              ((vector) (spec :any (if args (first args) '*) (size (cdr args))))
-              ((simple-vector) (spec t t (size args)))
-              ((string) (spec :any :string (size args)))
-              ((base-string) (spec :any 'base-char (size args)))
-              ((simple-string) (spec t :string (size args)))
-              ((simple-base-string) (spec t 'base-char (size args)))
-              ((bit-vector) (spec :any 'bit (size args)))
-              ((simple-bit-vector) (spec t 'bit (size args)))))))))
+    (let ((type (if (symbolp type) (list type) type)))
+      (when (and (consp type) (listp (cdr type)))
+        (let ((args (cdr type)))
+          (case (car type)
+            ((array simple-array)
+             (let ((dims (if (cdr args) (second args) '*)))
+               (when (or (eq dims '*) (and (integerp dims) (>= dims 0))
+                         (and (listp dims) (every (lambda (d) (or (eq d '*) (and (integerp d) (>= d 0)))) dims)))
+                 (spec (if (eq (car type) 'array) :any t) (if args (first args) '*) dims))))
+            ((vector) (spec :any (if args (first args) '*) (size (cdr args))))
+            ((simple-vector) (spec t t (size args)))
+            ((string) (spec :any :string (size args)))
+            ((base-string) (spec :any 'base-char (size args)))
+            ((simple-string) (spec t :string (size args)))
+            ((simple-base-string) (spec t 'base-char (size args)))
+            ((bit-vector) (spec :any 'bit (size args)))
+            ((simple-bit-vector) (spec t 'bit (size args)))))))))
 
 (defun array-spec-subtype? (a b)
   "Check inclusion of normalized array specs, honoring wildcard dimensions and element types."

@@ -60,15 +60,15 @@ negative errno."
           (when (logtest flags +clone-child-cleartid+) (setf (process-task/clear-tid child-task) child-tid))
           (when (logtest flags +clone-child-settid+)
             (let ((*demand-process* child)) (user-write-u32 space child-tid pid)))
-          (call-with-mutex *process-lock* (lambda () (push (cons thread child-task) *processes*)))
+          (register-task child-task)
           (call-with-mutex (process/lock parent) (lambda () (setf (process/children parent)
                                                                   (cons child (process/children parent)))))
           (let ((new (start-task child-task
                                  (lambda ()
-                                   (%user-thread-clone space 0 (+ (%mem-ref32 (+ block #.(djos-constants:thread-offset :fs-base))) (ash (%mem-ref32 (+ block #.(+ (djos-constants:thread-offset :fs-base) 4))) 32))
+                                   (%user-thread-clone space 0 (%word (+ block #.(djos-constants:thread-offset :fs-base)))
                                                        thread)))))
             (cond ((eql new 0)
-                   (call-with-mutex *process-lock* (lambda () (setq *processes* (remove thread *processes* :key #'car))))
+                   (unregister-thread thread)
                    (call-with-mutex (process/lock parent)
                                     (lambda () (setf (process/children parent) (remove child (process/children parent)))))
                    (process-close-all child)
@@ -247,7 +247,7 @@ nonzero.  Drop pending instances of a newly ignored signal."
           ((and (/= new 0) (member signal '(9 19))) (- +einval+))
           (t (let ((previous (aref (process/actions process) signal)))
                (when (/= old 0)
-                 (let ((b (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+                 (let ((b (zero-octets 32)))
                    (when previous
                      (let ((i 0))
                        (dolist (value previous) (put-u64 b (* 8 i) value) (incf i))))
@@ -314,7 +314,7 @@ before, which its sigreturn restores.  -EINTR, or -EFAULT when MASK could not be
 
 (defun altstack-bytes (task sp)
   "stack_t for TASK's alternate stack as SP sees it."
-  (let ((b (make-array 24 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 24)))
     (put-u64 b 0 (process-task/altstack-sp task))
     (put-u32 b 8 (cond ((on-altstack? task sp) +ss-onstack+)
                         ((= (process-task/altstack-flags task) +ss-disable+) +ss-disable+)
@@ -367,7 +367,7 @@ take it."
            (top (if alternate (+ (process-task/altstack-sp task) (process-task/altstack-size task)) (- rsp 128)))
            (fpstate (logandc2 (- top #.djos-constants:+user-fxsave-bytes+) 63))
            (start (- (logandc2 (- fpstate 440) 15) 8))
-           (b (make-array 440 :element-type '(unsigned-byte 8) :initial-element 0))
+           (b (zero-octets 440))
            (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))))
       (put-u64 b 0 restorer)                                  ; the handler's return address
       (put-u64 b 8 6)                                         ; uc_flags: UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS

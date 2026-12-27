@@ -85,7 +85,7 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
 
 (defun w-tabs-message (control message wparam lparam)
   "MESSAGE sent to the tab control CONTROL (TCM_*): its result, or NIL."
-  (let* ((tabs (w-tabs-of control)) (items (w-tabs/items tabs)) (k (w-s32 (ldb (byte 32 0) wparam)))
+  (let* ((tabs (w-tabs-of control)) (items (w-tabs/items tabs)) (k (int32 (ldb (byte 32 0) wparam)))
          (wide? (member message '(#x133C #x133D #x133E))))
     (case message
       (#x1304 (length items))                                                       ; GETITEMCOUNT
@@ -93,7 +93,7 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
        (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)) (at (max 0 (min k (length items))))
               (item (cons (if (logtest mask 1) (w-text-at (u64 b 16) wide?) "") (if (logtest mask 8) (u64 b 32) 0))))
          (w-vector-insert items at item)
-         (when (logtest mask 2) (setf (gethash item (w-tabs/images tabs)) (w-s32 (little-endian-u32 b 28))))
+         (when (logtest mask 2) (setf (gethash item (w-tabs/images tabs)) (int32 (little-endian-u32 b 28))))
          (cond ((< (w-tabs/selection tabs) 0) (setf (w-tabs/selection tabs) 0))
                ((<= at (w-tabs/selection tabs)) (incf (w-tabs/selection tabs))))
          (w-redraw-control control)
@@ -101,7 +101,7 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
       ((#x1305 #x133C)                                                              ; GETITEM
        (if (< -1 k (length items))
            (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)))
-             (when (logtest mask 1) (w-control-text-out (car (aref items k)) (u64 b 16) (w-s32 (little-endian-u32 b 24)) wide?))
+             (when (logtest mask 1) (w-control-text-out (car (aref items k)) (u64 b 16) (int32 (little-endian-u32 b 24)) wide?))
              (when (logtest mask 2) (w-put-u32 (+ lparam 28) (ldb (byte 32 0) (gethash (aref items k) (w-tabs/images tabs) -1))))
              (when (logtest mask 8) (w-put-u64 (+ lparam 32) (cdr (aref items k))))
              1)
@@ -110,7 +110,7 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
        (if (< -1 k (length items))
            (let* ((b (w-read lparam 40)) (mask (little-endian-u32 b 0)))
              (when (logtest mask 1) (setf (car (aref items k)) (w-text-at (u64 b 16) wide?)))
-             (when (logtest mask 2) (setf (gethash (aref items k) (w-tabs/images tabs)) (w-s32 (little-endian-u32 b 28))))
+             (when (logtest mask 2) (setf (gethash (aref items k) (w-tabs/images tabs)) (int32 (little-endian-u32 b 28))))
              (when (logtest mask 8) (setf (cdr (aref items k)) (u64 b 32)))
              (w-redraw-control control)
              1)
@@ -128,7 +128,7 @@ their images; under TCS_OWNERDRAWFIXED the program draws each tab's inside (WM_D
                   (setf (w-tabs/selection tabs) k)
                   (w-redraw-control control)
                   (dolist (c (w-control-children control)) (w-redraw-control c)))))
-      (#x130D (let* ((b (w-read lparam 12)) (px (w-s32 (little-endian-u32 b 0))) (py (w-s32 (little-endian-u32 b 4))) ; HITTEST
+      (#x130D (let* ((b (w-read lparam 12)) (px (int32 (little-endian-u32 b 0))) (py (int32 (little-endian-u32 b 4))) ; HITTEST
                      (hit (or (position-if (lambda (r) (and (<= (first r) px) (< px (third r)) (<= (second r) py) (< py (fourth r))))
                                            (w-tab-rects control))
                               -1)))

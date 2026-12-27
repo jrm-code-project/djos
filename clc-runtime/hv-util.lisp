@@ -46,9 +46,7 @@ restarts (:RESTART) through the firmware.  Does not return, unless a test hook t
       (funcall *hv-shutdown-hook* kind)
       (progn
         (when (fboundp 'sync-store!) (funcall 'sync-store!))
-        (when (fboundp 'unmount)
-          (handler-case (funcall 'unmount)
-            (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
+        (boot-step "unmounting" 'unmount)
         (%reset-system (if (eq kind :restart) 0 2)))))
 
 (defun hv-util-request (ch)
@@ -58,7 +56,7 @@ carried (:SHUTDOWN or :RESTART), else NIL; the second value is true when a packe
     (if (not (= type 6))
         (values nil (/= type 0))
         (let* ((to (+ (vmbus-channel/packet ch) 4096))
-               (transaction (+ (%mem-ref32 (+ to 8)) (ash (%mem-ref32 (+ to 12)) 32)))
+               (transaction (%word (+ to 8)))
                (payload (+ to (* 8 (%mem-ref16 (+ to 2)))))
                (size (- (* 8 (%mem-ref16 (+ to 4))) (* 8 (%mem-ref16 (+ to 2)))))
                (reply (+ (vmbus-channel/packet ch) 16))
@@ -72,7 +70,7 @@ carried (:SHUTDOWN or :RESTART), else NIL; the second value is true when a packe
                   (case kind
                     (0 (hv-util-negotiate reply))
                     (1 (when (>= size 36)
-                         (%mem-set64 (+ reply 28) (+ 1 (%mem-ref32 (+ reply 28)) (ash (%mem-ref32 (+ reply 32)) 32)))))
+                         (%mem-set64 (+ reply 28) (+ 1 (%word (+ reply 28))))))
                     (3 (let ((flags (%mem-ref32 (+ reply 36))))
                          (if (or (= flags 0) (= flags 1))      ; Stop-VM sends 1; as Linux's hv_util, both shut down
                              (setq request :shutdown)

@@ -311,7 +311,7 @@ unless that is NIL."
   (w-create-named name (list :timer nil 0 (logtest flags 1))))
 (defun w-due (time)
   "The monotonic clock's time, in ns, for a FILETIME, or for a negative one's absolute value from now."
-  (let ((time (w-s64 time))) (+ (monotonic-ns) (* 100 (max 0 (if (<= time 0) (- time) (- time (w-filetime))))))))
+  (let ((time (w-signed time))) (+ (monotonic-ns) (* 100 (max 0 (if (<= time 0) (- time) (- time (w-filetime))))))))
 (define-win32 w-set-timer-object ("kernel32.dll" "SetWaitableTimer" "SetWaitableTimerEx") (handle due (period :int) routine value)
   "Start a timer: a negative time is relative, in 100 ns units.  ROUTINE is queued to the thread each time it is due."
   (let ((timer (w-object-of handle :timer)) (period (max 0 period)) (thread *w-thread*))
@@ -332,7 +332,7 @@ unless that is NIL."
   "Write at ADDRESS a table for the ring-3 code at :START-NEXT (W-START's): CALLS, (function a b c) each, then
 FUNCTION, an address, called with VALUE, whose result goes to the system function named THEN."
   (let* ((rows (append calls (list (list 0 function value (w-function-address then)))))
-         (b (make-array (* 32 (length rows)) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (b (zero-octets (* 32 (length rows)))))
     (for-each-from 0 32 rows
       (lambda (at row) (for-each-from 0 8 row (lambda (j word) (put-u64 b (+ at j) (ldb (byte 64 0) word))))))
     (w-write address b)))
@@ -451,7 +451,7 @@ the last thread is the process's."
            (task (make-task process lisp-object id)))
       (w-forget-ended-tasks process)
       (setf (process-task/win32 task) thread (w-thread/task thread) task (w-thread/start thread) nil)
-      (call-with-mutex *process-lock* (lambda () (push (cons lisp-object task) *processes*)))
+      (register-task task)
       (call-with-mutex (process/lock process) (lambda () (push task (process/tasks process))))
       ;; its first call waits for the program's lock, which is held here until the block is known
       (let ((block (start-task
@@ -462,10 +462,10 @@ the last thread is the process's."
                                           (lambda (frame) (%frame-set frame #.(djos-constants:frame-offset :rbx) table)))))))
         (cond ((eql block 0)
                (setf (process-task/exited task) t (w-thread/task thread) nil)
-               (call-with-mutex *process-lock* (lambda () (setq *processes* (remove lisp-object *processes* :key #'car))))
+               (unregister-thread lisp-object)
                (call-with-mutex (process/lock process) (lambda () (setf (process/tasks process) (remove task (process/tasks process)))))
                nil)
-              (t (when (or (process/exit-code process) (process/signal process)) (kill-task task))
+              (t (when (process-ended? process) (kill-task task))
                  t))))))
 
 (defun w-new-thread (function value &key (calls '()) (stack 0) suspended?)
@@ -473,7 +473,7 @@ the last thread is the process's."
 DLL_THREAD_ATTACH), makes CALLS and calls FUNCTION with VALUE, whose result is its exit code.  STACK is the bytes
 asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
   (let* ((w *w*) (process *w-process*)
-         (bytes (* 65536 (ceiling (max 65536 (if (> stack 0) stack (w-default-stack-bytes))) 65536)))
+         (bytes (round-up (max 65536 (if (> stack 0) stack (w-default-stack-bytes))) 65536))
          (teb (or (pop (win32/free-tebs w))
                   (let ((address (win32/next-teb w)))
                     (w-map process address (+ address +w-teb-bytes+) 3)
@@ -481,7 +481,7 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
                     address)))
          (thread (make-w-thread teb))
          (base (w-with-memory (lambda ()
-                                (let ((start (* 65536 (ceiling (process/map-next process) 65536))))
+                                (let ((start (round-up (process/map-next process) 65536)))
                                   (setf (process/map-next process) (+ start bytes 65536))
                                   (vma-add process start (+ start bytes) 3)
                                   start))))
@@ -557,12 +557,12 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
          (rows (case relation
                  (0 (map-range 0 n
                       (lambda (k)
-                        (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+                        (let ((b (zero-octets 48)))
                           (put-u32 b 4 48) (put-u16 b 30 1) (put-u64 b 32 (ash 1 k)) b))))
-                 (3 (let ((b (make-array 48 :element-type '(unsigned-byte 8) :initial-element 0)))
+                 (3 (let ((b (zero-octets 48)))
                       (put-u32 b 0 3) (put-u32 b 4 48) (put-u16 b 30 1) (put-u64 b 32 (1- (ash 1 n)))
                       (list b)))
-                 (4 (let ((b (make-array 80 :element-type '(unsigned-byte 8) :initial-element 0)))
+                 (4 (let ((b (zero-octets 80)))
                       (put-u32 b 0 4) (put-u32 b 4 80) (put-u16 b 8 1) (put-u16 b 10 1)
                       (setf (aref b 32) n (aref b 33) n)
                       (put-u64 b 72 (1- (ash 1 n)))
@@ -630,7 +630,7 @@ asked for, 0 for the program's usual.  NIL with error 8 when there is no room."
 
 (define-win32 w-init-section ("kernel32.dll" "InitializeCriticalSection" "InitializeCriticalSectionEx" "InitializeCriticalSectionAndSpinCount") (section)
   "Make a critical section."
-  (let ((b (make-array 40 :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((b (zero-octets 40)))
     (put-u64 b 0 +w-invalid-handle+) (put-u32 b 8 #xFFFFFFFF)
     (w-write section b)
     1))

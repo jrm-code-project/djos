@@ -106,13 +106,11 @@ DragOver, DragLeave and, at the drop, Drop), its effect limited to ALLOWED; SOUR
 (GiveFeedback; DRAGDROP_S_USEDEFAULTCURSORS: the arrow, or IDC_NO where nothing takes it).  The effect at
 EFFECT-ADDRESS; DRAGDROP_S_DROP or DRAGDROP_S_CANCEL.  The target may be another program's (D164,
 W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
-  (let* ((gui (current-w-gui)) (process *w-process*)
+  (let* ((gui (current-w-gui))
          (point (w-gui/point (w-gui/main gui))) (buttons (w-gui/buttons gui)) (escape? nil)
          (target nil) (effect 0) (old-cursor (w-gui/cursor gui)))
     (flet ((pointl () (logior (ldb (byte 32 0) (car point)) (ash (ldb (byte 32 0) (cdr point)) 32)))
-           (keys () (w-drag-key-state gui buttons))
-           (ended? () (or (process/exit-code process) (process/signal process)
-                          (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))))
+           (keys () (w-drag-key-state gui buttons)))
       (flet ((ask-target (slot)
                ;; DragEnter or DragOver of the target under the point, the effect from the allowed ones
                (destructuring-bind (result . answer) (w-drop-target-call target slot data (keys) (pointl) allowed)
@@ -124,7 +122,7 @@ W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
              (let next ()
                (let ((answer (w-com-call source 3 (if escape? 1 0) (keys))))      ; QueryContinueDrag
                  (cond
-                   ((or (ended?) (= answer #x40101) (logbitp 31 answer))           ; DRAGDROP_S_CANCEL, or a failure
+                   ((or (w-program-ended?) (= answer #x40101) (logbitp 31 answer))           ; DRAGDROP_S_CANCEL, or a failure
                     (leave)
                     (w-put-u32 effect-address 0)
                     (if (logbitp 31 answer) answer #x40101))
@@ -155,10 +153,9 @@ W-DROP-TARGET-CALL), which may ask for DATA's formats meanwhile."
                                                       (let ((input (w-gui/input gui)))
                                                         (setf (w-gui/idle gui) (null input))
                                                         (when input (setf (w-gui/input gui) (rest input)) (first input)))))))
-                        (cond ((ended?))
+                        (cond ((w-program-ended?))
                               ((null event)
-                               (unless (w-serve-requests gui)                 ; D164: other programs' requests
-                                 (w-unlocked (lambda () (sleep 1/100))))
+                               (w-pump-idle gui)
                                (wait))
                               ((eq (first event) :mouse)
                                (destructuring-bind (x y message mouse-buttons) (rest event)

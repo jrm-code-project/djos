@@ -57,7 +57,7 @@ Incoming Ethernet frames and RNDIS control replies wait in separate queues."
 
 (defun packet-transaction (packet)
   "Read the 64-bit transaction ID from the VMBus packet descriptor at PACKET."
-  (+ (%mem-ref32 (+ packet 8)) (ash (%mem-ref32 (+ packet 12)) 32)))
+  (%word (+ packet 8)))
 
 (defun signal-host (ch)
   "Notify the host of activity on CH with a fast HvSignalEvent hypercall using its connection ID."
@@ -199,7 +199,7 @@ NVSP 107 with a GPA direct range for the slot, completion requested."
     (%mem-set32 (+ page 4) (+ +rndis-packet-header+ n))
     (%mem-set32 (+ page 8) (- +rndis-packet-header+ 8))   ; data offset, from +8
     (%mem-set32 (+ page 12) n)
-    (dotimes (i n) (%mem-set8 (+ page +rndis-packet-header+ i) (aref frame i)))
+    (%copy-unit-bytes frame 0 n (+ page +rndis-packet-header+))
     (netvsc-post nv (+ +rndis-packet-header+ n) 0)))
 
 (defun netvsc-receive-frame (nic)

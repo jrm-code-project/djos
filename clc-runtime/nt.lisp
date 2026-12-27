@@ -795,7 +795,7 @@ execute once written, and enters them in the export tables.  Under *NT-LOCK*."
                          (setf (nth (+ 2 k) bytes) (ldb (byte 8 (* 8 k)) (memory-region/address *nt-data*)))))
                      (replace-memory-region stubs (coerce bytes '(vector (unsigned-byte 8))) :start at)
                      (push (cons name (+ base at)) addresses)
-                     (setq at (* 16 (ceiling (+ at (length bytes)) 16)))))
+                     (setq at (round-up (+ at (length bytes)) 16))))
               (dolist (entry +nt-stub-code+) (stub (car entry) (cdr entry)))
               (stub :rtl-init-unicode-string +nt-rtl-init-unicode-string+))
             (protect-memory-region stubs :read-execute)

@@ -84,7 +84,7 @@ made)."
     (let collect ((k 0) (bounds '()))
       (if (= k dimensions)
           bounds
-          (collect (+ k 1) (cons (cons (w-u32 (+ array 24 (* 8 k))) (w-s32 (w-u32 (+ array 28 (* 8 k))))) bounds))))))
+          (collect (+ k 1) (cons (cons (w-u32 (+ array 24 (* 8 k))) (int32 (w-u32 (+ array 28 (* 8 k))))) bounds))))))
 
 (defun w-safe-array-put-bounds (array bounds)
   "Write BOUNDS, in SafeArrayCreate's order, into the descriptor ARRAY (reversed, as Windows keeps them)."
@@ -172,7 +172,7 @@ SafeArrayCreate took, which varies fastest), or NIL when one is out of its bound
       (if (null bounds)
           (+ (w-u64 (+ array 16)) (* offset size))
           (destructuring-bind (count . lower) (first bounds)
-            (let ((index (- (w-s32 (w-u32 (+ indices (* 4 k)))) lower)))
+            (let ((index (- (int32 (w-u32 (+ indices (* 4 k)))) lower)))
               (and (< -1 index count)
                    (next (+ k 1) (rest bounds) (+ offset (* index stride)) (* stride count)))))))))
 
@@ -182,11 +182,11 @@ SafeArrayCreate took, which varies fastest), or NIL when one is out of its bound
                     (let collect ((k 0) (items '()))
                       (if (= k dimensions)
                           (nreverse items)
-                          (collect (+ k 1) (cons (cons (w-u32 (+ bounds (* 8 k))) (w-s32 (w-u32 (+ bounds 4 (* 8 k))))) items))))))
+                          (collect (+ k 1) (cons (cons (w-u32 (+ bounds (* 8 k))) (int32 (w-u32 (+ bounds 4 (* 8 k))))) items))))))
 
 (define-win32 w-safe-array-create-vector ("oleaut32.dll" "SafeArrayCreateVector") ((vt :uint) lower (count :uint))
   "A new one-dimensional SAFEARRAY of VT with COUNT elements from LOWER: its address, or NULL."
-  (w-safe-array-new (logand vt #xFFFF) (list (cons count (w-s32 lower)))))
+  (w-safe-array-new (logand vt #xFFFF) (list (cons count (int32 lower)))))
 
 (define-win32 w-safe-array-alloc-descriptor ("oleaut32.dll" "SafeArrayAllocDescriptor") ((dimensions :uint) out)
   "A new SAFEARRAY descriptor of DIMENSIONS, no data, at OUT: S_OK, E_INVALIDARG for none."
@@ -245,8 +245,8 @@ UPPER? bound at OUT: S_OK, or DISP_E_BADINDEX."
   "Count a lock of ARRAY: S_OK."
   (if (zerop array) +w-e-invalid-argument+ (progn (w-put-u32 (+ array 8) (1+ (w-u32 (+ array 8)))) 0)))
 
-(define-win32 w-safe-array-unlock ("oleaut32.dll" "SafeArrayUnlock") (array)
-  "Let go of a lock of ARRAY: S_OK, E_UNEXPECTED when it has none."
+(define-win32 w-safe-array-unlock ("oleaut32.dll" "SafeArrayUnlock" "SafeArrayUnaccessData") (array)
+  "Let go of a lock of ARRAY, SafeArrayAccessData's too: S_OK, E_UNEXPECTED when it has none."
   (cond ((zerop array) +w-e-invalid-argument+)
         ((zerop (w-u32 (+ array 8))) +w-e-unexpected+)
         (t (w-put-u32 (+ array 8) (1- (w-u32 (+ array 8)))) 0)))
@@ -256,12 +256,6 @@ UPPER? bound at OUT: S_OK, or DISP_E_BADINDEX."
   (if (zerop array)
       +w-e-invalid-argument+
       (progn (w-put-u32 (+ array 8) (1+ (w-u32 (+ array 8)))) (w-put-u64 out (w-u64 (+ array 16))) 0)))
-
-(define-win32 w-safe-array-unaccess-data ("oleaut32.dll" "SafeArrayUnaccessData") (array)
-  "Let go of SafeArrayAccessData's lock of ARRAY: S_OK, E_UNEXPECTED when it has none."
-  (cond ((zerop array) +w-e-invalid-argument+)
-        ((zerop (w-u32 (+ array 8))) +w-e-unexpected+)
-        (t (w-put-u32 (+ array 8) (1- (w-u32 (+ array 8)))) 0)))
 
 (define-win32 w-safe-array-ptr-of-index ("oleaut32.dll" "SafeArrayPtrOfIndex") (array indices out)
   "The address of ARRAY's element at INDICES at OUT: S_OK, or DISP_E_BADINDEX."

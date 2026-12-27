@@ -21,7 +21,10 @@
 (defun %memory-bytes (address count)
   "Return an octet array containing a copy of COUNT bytes at ADDRESS."
   (let ((v (make-array count :element-type '(unsigned-byte 8))))
-    (dotimes (i count v) (setf (aref v i) (%mem-ref8 (+ address i))))))
+    (%lap ((:rsi address :raw) (:rdi (%octet-data v)) (:rcx count :raw)) nil
+      (add :rdi #.(- 16 djos-constants:+other-lowtag+))
+      (rep (movs :byte)))
+    v))
 
 ;;; ---- CRC-32 (reflected, polynomial #xEDB88320: the frames' check, FASL.md 11)
 
@@ -110,7 +113,7 @@ time any Lisp code does."
                (data (+ p 8 name-length)))
           (when (> (+ data data-length) (+ base length)) (error "The initrd is truncated."))
           (push (list name data data-length) files)
-          (setq p (+ base (* 8 (ceiling (- (+ data data-length) base) 8)))))))))
+          (setq p (+ base (round-up (- (+ data data-length) base) 8))))))))
 
 (defun run-initrd-script (name)
   "Reads and evaluates, form by form in COMMON-LISP-USER, the initrd file NAME (the boot script)."
@@ -181,13 +184,13 @@ loaded."
   "Interpret the unsigned 32-bit word N as a signed two's-complement integer."
   (if (>= n #x80000000) (- n #x100000000) n))
 
-(defun coff-symbol-name (bytes symbol strings &optional (end-of-unit (length bytes)))
+(defun coff-symbol-name (bytes symbol strings)
   "Decode the COFF name at SYMBOL in BYTES, either inline in eight bytes or via an offset from
 the string table at STRINGS."
   (if (= (little-endian-u32 bytes symbol) 0)
       (let ((start (+ strings (little-endian-u32 bytes (+ symbol 4)))))
         (multiple-value-bind (name terminated?)
-            (if (< start end-of-unit) (zero-terminated-string bytes start end-of-unit) (values nil nil))
+            (if (< start (length bytes)) (zero-terminated-string bytes start) (values nil nil))
           (unless terminated? (error "FASL: invalid symbol name"))
           name))
       (values (zero-terminated-string bytes symbol (+ symbol 8)))))
@@ -779,6 +782,12 @@ debugger, whose ABORT skips the rest."
         (error "CHATBOT:CHAT is unavailable. Load the chatbot system first."))
       (list chat message))))
 
+(defun boot-step (label function &rest arguments)
+  "Call FUNCTION, a step of starting or ending the session, with ARGUMENTS; an error is printed after LABEL and the next
+step goes on."
+  (handler-case (apply function arguments)
+    (error (e) (format t "~&DJOS: ~A: ~A~%" label e))))
+
 (defun listener ()
   "The read-eval-print loop on the console (streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
@@ -794,45 +803,28 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (%mem-set64 #.(djos-constants:boot-stamp-address :vmbus) (read-tsc))
   ;; DMA remapping where the machine has VT-d (iommu.lisp, D110, D112): devices then reach only the
   ;; DMA pool; silent without a DMAR table
-  (when (fboundp 'iommu-start)
-    (handler-case (funcall 'iommu-start :report-absent nil)
-      (error (e) (format t "~&DJOS: IOMMU: ~A~%" e))))
+  (boot-step "IOMMU" 'iommu-start :report-absent nil)
   ;; USB keyboards (xhci.lisp, D106)
-  (when (fboundp 'usb-start)
-    (handler-case (funcall 'usb-start)
-      (error (e) (format t "~&DJOS: USB: ~A~%" e))))
+  (boot-step "USB" 'usb-start)
   (console-enable-input)
   (when (fboundp 'console-font-load) (funcall 'console-font-load))
   (console-interrupts-start)
   (keyboard-interrupts-start)
   (%mem-set64 #.(djos-constants:boot-stamp-address :console) (read-tsc))
   ;; the disks' FAT32 volumes (mounts.lisp, D50), unmounted again when the listener ends
-  (when (fboundp 'mount-disks)
-    (handler-case (funcall 'mount-disks)
-      (error (e) (format t "~&DJOS: mounting the disks: ~A~%" e))))
+  (boot-step "mounting the disks" 'mount-disks)
   (%mem-set64 #.(djos-constants:boot-stamp-address :mount-disks) (read-tsc))
-  (when (fboundp 'mount-store)
-    (handler-case (funcall 'mount-store)
-      (error (e) (format t "~&DJOS: mounting the store: ~A~%" e))))
-  (when (fboundp 'discover-sls)
-    (handler-case (funcall 'discover-sls)
-      (error (e) (format t "~&DJOS: mounting SLS: ~A~%" e))))
+  (boot-step "mounting the store" 'mount-store)
+  (boot-step "mounting SLS" 'discover-sls)
   (%mem-set64 #.(djos-constants:boot-stamp-address :mount-stores) (read-tsc))
   ;; Quicklisp, when linked (the listener disk), gets its home and the boot volume's dist indexes
   (let ((boot-setup (and (find-package "QUICKLISP-CLIENT") (find-symbol "BOOT-SETUP" "QUICKLISP-CLIENT"))))
     (when (and boot-setup (fboundp boot-setup))
-      (handler-case (funcall boot-setup)
-        (error (e) (format t "~&DJOS: Quicklisp setup: ~A~%" e)))
+      (boot-step "Quicklisp setup" boot-setup)
       (%mem-set64 #.(djos-constants:boot-stamp-address :quicklisp) (read-tsc))))
-  (when (fboundp 'network-start)
-    (handler-case
-        (unless (and (fboundp 'network-status) (funcall 'network-status))
-          (funcall 'network-start))
-      (error (e) (format t "~&DJOS: network: ~A~%" e))))
+  (boot-step "network" (lambda () (unless (network-status) (network-start))))
   ;; the host's USB device that the launcher asked for (usbip.lisp, D211)
-  (when (fboundp 'usbip-boot-attach)
-    (handler-case (funcall 'usbip-boot-attach)
-      (error (e) (format t "~&DJOS: USB: ~A~%" e))))
+  (boot-step "USB" 'usbip-boot-attach)
   (setq *listener-frame* (cons (%frame-pointer) (%thread-block-address)))
   (start-console-monitor)
   (%mem-set64 #.(djos-constants:boot-stamp-address :listener-ready) (read-tsc))
@@ -870,18 +862,14 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (setq *listener-frame* nil)
     (fresh-line)
     ;; USB devices of other machines go back to them
-    (when (fboundp 'usbip-detach)
-      (handler-case (funcall 'usbip-detach)
-        (error (e) (format t "~&DJOS: USB: ~A~%" e))))
+    (boot-step "USB" 'usbip-detach)
     (cond ((fboundp 'store-shutdown!) (funcall 'store-shutdown!))
           ((fboundp 'sync-store!) (funcall 'sync-store!)))
-    (when (fboundp 'unmount)
-      (handler-case (funcall 'unmount)
-        (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
+    (boot-step "unmounting" 'unmount)
     (write-line "DJOS: listener done")
     ;; WHPX can report the same CPUID signature as Hyper-V. Identify QEMU by its ACPI OEM fields.
     (let ((fadt (and (fboundp 'acpi-table) (acpi-table "FACP"))))
-      (when (and fadt (string= (%acpi-string (+ fadt 10) 14) "BOCHS BXPC    "))
+      (when (and fadt (string= (%memory-string (+ fadt 10) 14) "BOCHS BXPC    "))
         (finish-output)
         (%reset-system 2)))
     t))
@@ -1055,7 +1043,7 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
          (boot (%word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
-         (header (make-array (+ extra 16) :element-type '(unsigned-byte 8) :initial-element 0))
+         (header (zero-octets (+ extra 16)))
          (info (boot-info-address))
          (kernel (if (>= (%word (+ info 8)) 3) (%word (+ info 80)) 0))
          (kernel-length (if (zerop kernel) 0 (%word (+ info 88)))))
@@ -1121,7 +1109,7 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
                     (funcall emit (frame-header index kernel-length (%kernel-crc32 kernel kernel-length)))
                     (funcall emit nil kernel kernel-length)))
                 (when (plusp padding)
-                  (funcall emit (make-array padding :element-type '(unsigned-byte 8) :initial-element 0)))))))))))
+                  (funcall emit (zero-octets padding)))))))))))
 
 (defun save-lisp-and-die (pathname &key (toplevel #'listener) executable)
   "Saves the system as an image at PATHNAME (on a mounted volume) and halts: the heap that survives a
@@ -1141,9 +1129,7 @@ values.  With EXECUTABLE the file is one PE file, the kernel with the image as a
     (%static-set #.(djos-constants:static-root :image-start) (lambda () (%image-start toplevel))))
   (let ((length (write-image pathname executable)))
     ;; the volumes left clean (a FAT32 volume left dirty mounts read-only)
-    (when (fboundp 'unmount)
-      (handler-case (funcall 'unmount)
-        (error (e) (format t "~&DJOS: unmounting: ~A~%" e))))
+    (boot-step "unmounting" 'unmount)
     (format t "~&DJOS: saved image ~A, ~D bytes~%" pathname length)
     (finish-output)
     (%halt)))

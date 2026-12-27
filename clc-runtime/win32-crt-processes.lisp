@@ -21,7 +21,7 @@
 (defun w-await (process)
   "Wait for the child PROCESS to end; its exit code as an int."
   (w-wait-for (list process) nil nil)
-  (w-s32 (w-exit-code process)))
+  (int32 (w-exit-code process)))
 (defun w-spawn-words (mode name words environment search?)
   "_spawn's work: run the program NAME with the argument WORDS, argv[0] first, joined by spaces as the C
 runtime does.  MODE 0 waits and gives the exit code, 2 ends this program with it, others give the handle; -1
@@ -158,14 +158,14 @@ with; NIL when neither is there."
   (w-cached :locale-names (lambda () (w-allocate 48 t))))
 (define-win32 w-pctype ("ucrtbase.dll" "__pctype_func") () "The types of the characters 0 to 255, 16 bits each; EOF's zero comes before them."
   (w-cached :pctype (lambda ()
-                      (let ((b (make-array 514 :element-type '(unsigned-byte 8) :initial-element 0)) (address (w-allocate 514)))
+                      (let ((b (zero-octets 514)) (address (w-allocate 514)))
                         (dotimes (c 128) (put-u16 b (+ 2 (* 2 c)) (w-character-type c)))
                         (w-write address b)
                         (+ address 2)))))
 (define-win32 w-mb-cur-max ("ucrtbase.dll" "___mb_cur_max_func") () "A character has at most four bytes." 4)
 
 (define-win32 w-aligned-malloc ("ucrtbase.dll" "_aligned_malloc") (size alignment) "Allocate aligned: a block whose address is kept with the aligned one."
-  (let* ((block (w-allocate (+ size alignment))) (address (* alignment (ceiling block alignment))))
+  (let* ((block (w-allocate (+ size alignment))) (address (round-up block alignment)))
     (cond ((= block 0) 0)
           (t (unless (= address block) (setf (gethash address (win32/reservations *w*)) (list block))) address))))
 (define-win32 w-aligned-free ("ucrtbase.dll" "_aligned_free") (address) "Free an aligned block."
@@ -176,5 +176,5 @@ with; NIL when neither is there."
   (let next ((low 0) (high count))
     (if (>= low high)
         0
-        (let* ((middle (floor (+ low high) 2)) (at (+ base (* middle size))) (order (w-s32 (%w-call-back compare key at))))
+        (let* ((middle (floor (+ low high) 2)) (at (+ base (* middle size))) (order (int32 (%w-call-back compare key at))))
           (cond ((= order 0) at) ((< order 0) (next low middle)) (t (next (1+ middle) high)))))))

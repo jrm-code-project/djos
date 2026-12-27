@@ -530,13 +530,7 @@ holds are a program error."
 
 (defun subst (new old tree &key key test test-not)
   "Replace matching subtrees of TREE with NEW, comparing OLD to keyed nodes."
-  (let ((test (sequence-test-function test test-not)) (key (key-function key)))
-    (labels ((walk (x)
-               (cond ((funcall test old (funcall key x)) new)
-                     ((atom x) x)
-                     (t (let ((a (walk (car x))) (d (walk (cdr x))))
-                          (if (and (eq a (car x)) (eq d (cdr x))) x (cons a d)))))))
-      (walk tree))))
+  (subst-if new (item-predicate old test test-not) tree :key key))
 (defun subst-if (new predicate tree &key key)
   "Substitute NEW for subtrees whose keyed roots satisfy PREDICATE."
   (let ((key (key-function key)))

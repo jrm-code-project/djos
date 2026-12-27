@@ -31,7 +31,7 @@ ClearType's red, green and blue (D161)."
 
 (defun w-embolden (alpha width height &optional (shift 1))
   "ALPHA, WIDTH by HEIGHT, struck again SHIFT columns to the right: an octet vector WIDTH + SHIFT wide."
-  (let* ((wide (+ width shift)) (out (make-array (* wide height) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let* ((wide (+ width shift)) (out (zero-octets (* wide height))))
     (dotimes (y height out)
       (dotimes (x wide)
         (setf (aref out (+ (* y wide) x))
@@ -40,7 +40,7 @@ ClearType's red, green and blue (D161)."
 (defun w-subpixel-filter (cover width height)
   "ClearType's coverages from COVER, WIDTH * 3 by HEIGHT coverages of the pixels' thirds: each third filtered with
 its neighbours (1 2 3 2 1, over 9), so a pixel has three, its red, green and blue stripes left to right."
-  (let* ((wide (* 3 width)) (out (make-array (* wide height) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let* ((wide (* 3 width)) (out (zero-octets (* wide height))))
     (dotimes (y height out)
       (dotimes (i wide)
         (let next ((d -2) (weights '(1 2 3 2 1)) (sum 0))
@@ -52,7 +52,7 @@ its neighbours (1 2 3 2 1, over 9), so a pixel has three, its red, green and blu
 
 (defun w-threshold (cover)
   "COVER with each coverage full or none: text that is not antialiased."
-  (let ((out (make-array (length cover) :element-type '(unsigned-byte 8) :initial-element 0)))
+  (let ((out (zero-octets (length cover))))
     (dotimes (k (length cover) out) (when (>= (aref cover k) 128) (setf (aref out k) 255)))))
 
 (defun tt-make-glyph (face code em bold? italic? &optional (mode :gray))
@@ -104,7 +104,7 @@ again to its right) and ITALIC? (rows above the baseline moved right, a pixel ev
   (let* ((font (console-font-address)) (code (if (<= 32 code 126) code 63))
          (slant (if italic? (ceiling ascent 4) 0))
          (width (+ cell-width slant (if bold? 1 0)))
-         (alpha (make-array (* width cell-height) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (alpha (zero-octets (* width cell-height))))
     (dotimes (ty cell-height)
       (let ((bits (%mem-ref8 (+ font (* 16 (- code 32)) (min 15 (floor (* ty 16) cell-height)))))
             (shift (if italic? (max 0 (floor (- ascent ty) 4)) 0)))
@@ -143,7 +143,7 @@ DJOS reads."
                (when (= type #x8008)
                  (dotimes (k count) (push (ash (u16 data (+ at 8 (* 12 k))) shift) fonts)))
                (incf at (+ 8 (* 12 count)))))
-           (let ((face (make-tt-face key data)) (strikes '()))
+           (let ((face (make-tt-face data)) (strikes '()))
              (dolist (f (reverse fonts))
                (let ((version (u16 data f)))
                  (when (and (member version '(#x200 #x300)) (not (logtest (u16 data (+ f 66)) 1)))
@@ -179,7 +179,7 @@ moved right, a pixel every four rows)."
          (ascent (* scale (w-strike/ascent strike)))
          (slant (if italic? (ceiling ascent 4) 0))
          (width (+ (* w scale) slant (if bold? 1 0))) (height (* h scale))
-         (alpha (make-array (* width height) :element-type '(unsigned-byte 8) :initial-element 0)))
+         (alpha (zero-octets (* width height))))
     (dotimes (row h)
       (dotimes (column w)
         (when (logbitp (- 7 (mod column 8)) (aref data (+ at (* (floor column 8) h) row)))
@@ -406,12 +406,12 @@ OPAQUE-RECT); only inside CLIP-RECT when there is one; underline and strikeout l
 (defun w-logfont (address wide?)
   "The font a LOGFONT at ADDRESS asks for: (name height width weight italic underline strikeout quality)."
   (let ((b (w-read address 28)))
-    (list (w-text-at (+ address 28) wide?) (w-s32 (little-endian-u32 b 0)) (w-s32 (little-endian-u32 b 4))
+    (list (w-text-at (+ address 28) wide?) (int32 (little-endian-u32 b 0)) (int32 (little-endian-u32 b 4))
           (little-endian-u32 b 16) (/= (aref b 20) 0) (/= (aref b 21) 0) (/= (aref b 22) 0) (aref b 26))))
 
 (defun w-put-logfont (address font wide?)
   "Write FONT as a LOGFONT at ADDRESS."
-  (w-write address (make-array (if wide? 92 60) :element-type '(unsigned-byte 8) :initial-element 0))
+  (w-write address (zero-octets (if wide? 92 60)))
   (w-put-u32 address (ldb (byte 32 0) (w-font/height font)))
   (w-put-u32 (+ address 4) (ldb (byte 32 0) (w-font/width font)))
   (w-put-u32 (+ address 16) (w-font/weight font))
@@ -440,7 +440,7 @@ ITALIC, UNDERLINE and STRIKEOUT when not 0."
     (if (null target)
         0
         (let* ((font (w-font-of target)) (form (w-font-form-of font)) (height (w-font-height form)))
-          (w-write metrics (make-array (if wide? 60 56) :element-type '(unsigned-byte 8) :initial-element 0))
+          (w-write metrics (zero-octets (if wide? 60 56)))
           (w-put-u32 metrics height)                                        ; tmHeight
           (w-put-u32 (+ metrics 4) (w-font-form/ascent form))               ; tmAscent
           (w-put-u32 (+ metrics 8) (w-font-form/descent form))              ; tmDescent
@@ -586,7 +586,7 @@ advances."
           (w-dc-draw-text object x y string
                           :advances (and (/= advances 0) (plusp count)
                                          (let ((b (w-read advances (* 4 count))))
-                                           (w-unit-advances (map-range 0 count (lambda (k) (w-s32 (little-endian-u32 b (* 4 k)))))
+                                           (w-unit-advances (map-range 0 count (lambda (k) (int32 (little-endian-u32 b (* 4 k)))))
                                                             string)))
                           :opaque-rect (and box (logtest options 2) box)
                           :clip-rect (and box (logtest options 4) box))

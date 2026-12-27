@@ -385,7 +385,7 @@ cosmetic pen's dash gaps in GAP's pixel (NIL: untouched)."
     (let next ((k (1- count)) (points '()))
       (if (< k 0)
           points
-          (next (1- k) (cons (cons (w-s32 (little-endian-u32 b (* 8 k))) (w-s32 (little-endian-u32 b (+ 4 (* 8 k))))) points))))))
+          (next (1- k) (cons (cons (int32 (little-endian-u32 b (* 8 k))) (int32 (little-endian-u32 b (+ 4 (* 8 k))))) points))))))
 
 (defun w-polyline (paint pen points closed? &optional gap)
   "Draw lines through POINTS with PAINT and the W-STROKE PEN, back to the first when CLOSED?."
@@ -615,10 +615,6 @@ outlined with its pen."
 
 ;;; regions
 
-(defun w-clean-rects (rects)
-  "RECTS without the empty ones."
-  (remove-if-not (lambda (r) (and (< (first r) (third r)) (< (second r) (fourth r)))) rects))
-
 (defun w-region-type (rects)
   "The type of a region of RECTS: 1 NULLREGION, 2 SIMPLEREGION, 3 COMPLEXREGION."
   (let ((rects (w-clean-rects rects)))
@@ -641,13 +637,7 @@ outlined with its pen."
 
 (defun w-region-box (rects)
   "The bounding box of RECTS, or (0 0 0 0)."
-  (let ((rects (w-clean-rects rects)))
-    (if rects
-        (fold-left (lambda (box rect)
-                     (destructuring-bind (x1 y1 x2 y2) box
-                       (list (min x1 (first rect)) (min y1 (second rect)) (max x2 (third rect)) (max y2 (fourth rect)))))
-                   (first rects) (rest rects))
-        (list 0 0 0 0))))
+  (w-bounds (w-clean-rects rects)))
 
 (define-win32 w-create-rect-rgn ("gdi32.dll" "CreateRectRgn") ((left :int) (top :int) (right :int) (bottom :int))
   "A rectangular region."

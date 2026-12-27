@@ -131,7 +131,7 @@ wrote.  Under M's mutex."
         (let* ((octets (or (entry-octets key mount)
                            (error "~A is gone: ~S cannot be written back" key m)))
                (top (+ (mapped-file/offset m) (min length page-limit)))
-               (new (make-array (max top (length octets)) :element-type '(unsigned-byte 8) :initial-element 0)))
+               (new (zero-octets (max top (length octets)))))
           (replace new octets)
           (dolist (page pages)
             (let ((from (* page 4096)) (to (min length (* (1+ page) 4096))))

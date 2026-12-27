@@ -105,7 +105,7 @@ supplies a request function for another transport."
             (when (plusp intx)                                  ; INTx on (D98)
               (pci-write32 bus device function 4 (logand (pci-read32 bus device function 4) #xFBFF)))
             (let ((queue (block-queue-setup common notify multiplier (if msix 0 #xFFFF) (plusp vector)))
-                  (sectors (+ (%mem-ref32 config) (ash (%mem-ref32 (+ config 4)) 32))))
+                  (sectors (%word config)))
               (status 15)                                       ; DRIVER_OK
               (%mem-set16 (+ common 22) 0)
               ;; the device answers #xFFFF if it could not take the MSI-X entry

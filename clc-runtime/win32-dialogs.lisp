@@ -159,7 +159,7 @@ each item (style x y cx cy id class title), CLASS an ordinal or an upper-case na
   (destructuring-bind (u16 u32 text name) (w-template-reader fetch)
     (declare (ignore text))
     (labels ((s16 (at) (let ((v (funcall u16 at))) (if (logbitp 15 v) (- v #x10000) v)))
-             (align (at) (* 4 (ceiling at 4)))
+             (align (at) (round-up at 4))
              (name-at (at) (multiple-value-bind (v next) (funcall name at) (values v next))))
       (let* ((ex? (and (= (funcall u16 0) 1) (= (funcall u16 2) #xFFFF)))
              (style (if ex? (funcall u32 12) (funcall u32 0)))
@@ -529,15 +529,14 @@ UDS_ALIGNLEFT puts it inside the buddy's edge, the buddy narrower by its width."
 (defun w-run-modal (dialog)
   "On the program's Lisp thread: DIALOG's message loop, until EndDialog, its window's or the program's end; its result.  The
 program's other windows get their paints and timers, not their input."
-  (let ((gui (current-w-gui)) (process *w-process*) (handle (w-window/handle (w-dialog/window dialog))))
+  (let ((gui (current-w-gui)) (handle (w-window/handle (w-dialog/window dialog))))
     (let next ()
       (cond ((w-dialog/ended dialog) (w-dialog/result dialog))
-            ((or (process/exit-code process) (process/signal process)
-                 (and (/= *w-block* 0) (/= (%mem-ref32 (+ *w-block* #.(djos-constants:thread-offset :kill))) 0)))
+            ((w-program-ended?)
              0)
             ((null (lookup-w-window handle)) 0)                              ; destroyed, as with its owner (D195)
             (t (let ((m (progn (w-serve-requests gui) (w-next-message gui))))
-                 (cond ((null m) (unless (w-serve-requests gui) (w-unlocked (lambda () (sleep 1/100)))))
+                 (cond ((null m) (w-pump-idle gui))
                        ;; WM_QUIT ends the dialog and is posted again for the loop outside, as Windows' modal loops do
                        ((= (second m) #x12) (w-post-quit gui (third m))
                         (setf (w-dialog/ended dialog) t (w-dialog/result dialog) 0))
@@ -573,20 +572,19 @@ program's other windows get their paints and timers, not their input."
     (unwind-protect (w-run-modal dialog)
       (w-end-of-dialog dialog))))
 
-(defun w-resource-template (instance name)
-  "The parsed RT_DIALOG resource NAME (a program's argument) of the module INSTANCE, or NIL."
+(defun w-resource-template (instance name wide?)
+  "The parsed RT_DIALOG resource NAME (a program's argument, an identifier or a string WIDE? or narrow) of the module
+INSTANCE, or NIL."
   (let* ((module (w-instance-module instance))
-         (found (and module (w-resource module 5 (w-resource-key name)))))
+         (found (and module (w-resource module 5 (if (or wide? (< name #x10000))
+                                                     (w-resource-key name)
+                                                     (string-upcase (w-utf-8-string name)))))))
     (and found (w-parse-template (w-image-fetch (w-module/image module) found)))))
 
 (define-win32-both w-dialog-box-param ("user32.dll" (:callback "DialogBoxParamA") (:callback "DialogBoxParamW"))
     (instance name owner procedure param)
   "Run the dialog of the template NAME among INSTANCE's resources until EndDialog; its result, -1 without one."
-  (let ((template (if (or wide? (< name #x10000))
-                      (w-resource-template instance name)
-                      (let ((module (w-instance-module instance)))
-                        (and module (let ((found (w-resource module 5 (string-upcase (w-utf-8-string name)))))
-                                      (and found (w-parse-template (w-image-fetch (w-module/image module) found)))))))))
+  (let ((template (w-resource-template instance name wide?)))
     (if template (w-dialog-box template procedure param owner wide?) (w-fail 1813 -1))))
 
 (define-win32-both w-dialog-box-indirect ("user32.dll" (:callback "DialogBoxIndirectParamA") (:callback "DialogBoxIndirectParamW"))
@@ -598,11 +596,7 @@ program's other windows get their paints and timers, not their input."
 (define-win32-both w-create-dialog ("user32.dll" (:callback "CreateDialogParamA") (:callback "CreateDialogParamW"))
     (instance name owner procedure param)
   "Make the modeless dialog of the template NAME among INSTANCE's resources; its window, 0 without one."
-  (let ((template (if (or wide? (< name #x10000))
-                      (w-resource-template instance name)
-                      (let ((module (w-instance-module instance)))
-                        (and module (let ((found (w-resource module 5 (string-upcase (w-utf-8-string name)))))
-                                      (and found (w-parse-template (w-image-fetch (w-module/image module) found)))))))))
+  (let ((template (w-resource-template instance name wide?)))
     (if template
         (w-window/handle (w-dialog/window (w-make-dialog template procedure param owner nil wide?)))
         (w-fail 1813 0))))
@@ -740,7 +734,7 @@ the value its check state, its selection (a list or combo box) or its position (
         (declare (ignore x2 y2))
         (mapcar (lambda (c)
                   (multiple-value-bind (x y width height) (w-control-rect c)
-                    (list (w-control/handle c) (w-s32 (w-control/id c)) (w-control/kind c) (w-control/text c)
+                    (list (w-control/handle c) (int32 (w-control/id c)) (w-control/kind c) (w-control/text c)
                           (list (+ x1 x) (+ y1 y) width height) (w-control-value c) (w-control/enabled c))))
                 (remove-if-not #'w-control-shown? (w-dialog/controls dialog)))))))
 
