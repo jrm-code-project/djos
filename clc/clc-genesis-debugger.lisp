@@ -356,8 +356,8 @@ yellow, what is typed bright green and what Lisp prints bright cyan, which the d
                         (row (position-if (lambda (line) (search text line)) lines :from-end t))
                         (column (and row (search text (nth row lines)))) (best '(0 0 0)))
                    (when row
-                     (dotimes (i 128 best)
-                       (let* ((at (* 3 (+ (* width (+ (* 16 row) (floor i 8))) (* 8 column) (mod i 8))))
+                     (dotimes (i (* djos-constants:+cell-width+ djos-constants:+cell-height+) best)
+                       (let* ((at (* 3 (+ (* width (+ (* djos-constants:+cell-height+ row) (floor i djos-constants:+cell-width+))) (* djos-constants:+cell-width+ column) (mod i djos-constants:+cell-width+))))
                               (pixel (coerce (subseq rgb at (+ at 3)) 'list)))
                          (when (> (reduce #'+ pixel) (reduce #'+ best)) (setf best pixel))))))))
              (colored (parameters text) (format nil "~A[~Am~A~A[0;96m" escape parameters text escape))

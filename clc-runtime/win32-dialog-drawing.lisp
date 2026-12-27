@@ -41,7 +41,7 @@
   "Draw STRING at X, Y, cut at the screen column LIMIT, underlining its MNEMONIC'th character (NIL: none)."
   (let ((s (subseq string 0 (min (length string) (max 0 (floor (- limit x) 8))))))
     (when (plusp (length s))
-      (draw-string canvas x y s :foreground foreground :background background)
+      (draw-window-string canvas x y s :foreground foreground :background background)
       (when (and mnemonic (< mnemonic (length s)))
         (fill-rectangle canvas (+ x (* 8 mnemonic)) (+ y 14) 7 1 foreground)))))
 

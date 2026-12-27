@@ -5,6 +5,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The console's 10x20 font (D225, 2026-12-27): 128 by 40 cells at 1280x800, the runlight in the last one.
+  - The whole default run passes under WHPX: the host suites and CLC-QEMU (3,027 checks). `genesis-disk-listener` checks the
+    grid, `graphics-bochs` the runlight's pixels, `console-unicode` glyphs bit for bit, DISK's `font-files` both font files.
+  - A first `console.font` of 4.4 MB made `genesis-disk-image` run out of heap: its 2 GiB guest opens an 89 MB image with little
+    to spare. Unifont's glyphs are now stored unpadded (2.0 MB); all 57,021 were compared and draw the same.
+  - The runlight fills a cell exactly, so its S could read as text on a screendump; `screen-cells` leaves that cell out.
+  - 200 lines of 90 characters took 2.7 s to print, against 2.4 s before; the time to the first prompt did not change.
+  - Not run: CLC-SELFHOST, CLC-ANSI and the elevated Hyper-V scripts.
 - Brighter listener colors (D224, 2026-12-27): green input is now bright (92) and output bright cyan (96).  `debugger-colors`
   then showed that the grid took a bright color for bold and brightened a program's own red; it keeps the two apart now.
 - The listener's colors (D224, 2026-12-27): a yellow prompt, green input, magenta output.

@@ -26,55 +26,82 @@
               (logior (ash rgb -16) (logand rgb #xFF00) (ash (logand rgb 255) 16)) ; red is the low byte
               rgb)))))
 
-(defun console-font-entry (code)
-  "What *CONSOLE-FONT* (tools/mkfont.py) says of CODE: twice the offset of its glyph, plus 1 if that is
-two cells wide; or 0 without a glyph or without the font."
-  (let ((font *console-font*))
-    (if (or (null font) (> code #xFFFF))
-        0
-        (let* ((at (+ 16 (* 2 (ash code -8))))
-               (page (logior (%octet-ref font at) (ash (%octet-ref font (1+ at)) 8))))
-          (if (zerop page)
-              0
-              (let ((at (+ 528 (* 1024 (1- page)) (* 4 (logand code 255)))))
-                (logior (%octet-ref font at) (ash (%octet-ref font (+ at 1)) 8)
-                        (ash (%octet-ref font (+ at 2)) 16) (ash (%octet-ref font (+ at 3)) 24))))))))
+(defconstant +glyph-small+ #x80000000 "Set in a font's entry (FONT-ENTRY) for a glyph of 16 bytes a cell in a font of larger ones.")
+
+(defun font-entry (font code)
+  "What FONT, a font file's octets (tools/mkfont.py) or NIL, says of CODE: twice the offset of its glyph, plus 1 if
+that is two cells wide and +GLYPH-SMALL+ if it is 8x16 in a font of larger cells; or 0 without a glyph or without the font."
+  (if (or (null font) (> code #xFFFF))
+      0
+      (let* ((at (+ 16 (* 2 (ash code -8))))
+             (page (logior (%octet-ref font at) (ash (%octet-ref font (1+ at)) 8))))
+        (if (zerop page)
+            0
+            (let ((at (+ 528 (* 1024 (1- page)) (* 4 (logand code 255)))))
+              (logior (%octet-ref font at) (ash (%octet-ref font (+ at 1)) 8)
+                      (ash (%octet-ref font (+ at 2)) 16) (ash (%octet-ref font (+ at 3)) 24)))))))
+
+(defun font-columns (font code)
+  "How many cells the character CODE takes in FONT: 2 if its glyph is wide, else 1."
+  (if (<= 32 code 126) 1 (1+ (logand (font-entry font code) 1))))
 
 (defun console-columns (code)
-  "How many cells the character CODE takes on the console: 2 if its glyph is 16 pixels wide, else 1."
-  (if (<= 32 code 126) 1 (1+ (logand (console-font-entry code) 1))))
+  "How many cells the character CODE takes on the console."
+  (font-columns *console-font* code))
+
+(defun font-cell (font kernel-font bytes code right?)
+  "Where the BYTES bytes of CODE's cell are, its right one if RIGHT?: FONT, a font file's octets, and an index, or NIL
+and an address in KERNEL-FONT, the address of the kernel's font of that size.  A character without a glyph is
+U+FFFD, and a question mark without FONT.  The third value is NIL, or for a glyph of 16 bytes a cell in a font of larger
+ones the shift that puts a row of it in the middle of CODE's cells (CONSOLE-GLYPH-ROW).  Allocates nothing."
+  (let ((entry (if (<= 32 code 126) 0 (font-entry font code))))
+    (when (and (zerop entry) (not (<= 32 code 126)))
+      (setq entry (font-entry font #xFFFD)))
+    (if (zerop entry)
+        (values nil (+ kernel-font (* bytes (- (if (<= 32 code 126) code 63) 32))) nil)
+        (let ((small? (logtest entry +glyph-small+)) (at (ash (logand entry (1- +glyph-small+)) -1)))
+          (values font
+                  (+ at (cond ((not right?) 0) (small? 16) (t bytes)))
+                  (and small? (cond ((not (logtest entry 1)) 7) (right? 8) (t 6))))))))
 
 (defun console-glyph (code right?)
-  "Where the 16 bytes of CODE's glyph are, its right half if RIGHT?: an octet vector and an index, or NIL
-and an address in the kernel's font.  A character without a glyph is U+FFFD, and a question mark
-until the font is loaded.  Allocates nothing."
-  (let ((entry (if (<= 32 code 126) 0 (console-font-entry code))))
-    (when (and (zerop entry) (not (<= 32 code 126)))
-      (setq entry (console-font-entry #xFFFD)))
-    (if (zerop entry)
-        (values nil (+ (console-font-address) (* 16 (- (if (<= 32 code 126) code 63) 32))))
-        (values *console-font* (+ (ash entry -1) (if right? 16 0))))))
+  "Where CODE's cell in the console's font is, as FONT-CELL says."
+  (font-cell *console-font* (console-font-address) #.djos-constants:+cell-bytes+ code right?))
+
+(defun console-glyph-row (font glyph shift row)
+  "The pixels of ROW of the cell for which CONSOLE-GLYPH gave FONT, GLYPH and SHIFT: 16 bits, the highest leftmost, the last
+six 0."
+  (let ((at (+ glyph row row)))
+    (cond (shift (if (< 1 row 18) (ash (%octet-ref font (+ glyph row -2)) shift) 0)) ; on the others' baseline
+          (font (logior (ash (%octet-ref font at) 8) (%octet-ref font (1+ at))))
+          (t (logior (ash (%mem-ref8 at) 8) (%mem-ref8 (1+ at)))))))
+
+(defvar *console-paper* (%octet-data (make-array #.(* 4 djos-constants:+cell-width+) :element-type '(unsigned-byte 8)))
+  "A row of background pixels, which %CONSOLE-CELL fills for each cell.")
 
 (defun %console-cell (column row cell inverse)
-  "Draw CELL's 8 by 16 pixels at COLUMN and ROW, swapping ink and background if INVERSE.  While windows have the screen
-(D199) only note that something changed."
+  "Draw CELL's pixels at COLUMN and ROW, swapping ink and background if INVERSE.  While windows have the screen
+(D199) only note that something changed.  Under the kernel lock."
   (when *console-redirected*
     (setq *console-changed* t)
     (return-from %console-cell nil))
   (let* ((block (console-block))
          (pitch (%mem-ref32 (+ block #.(djos-constants:console-offset :stride))))
          (base (+ (%word (+ block #.(djos-constants:console-offset :fb-base)))
-                  (* row 16 pitch) (* column 32)))
+                  (* row #.djos-constants:+cell-height+ pitch) (* column #.(* 4 djos-constants:+cell-width+))))
          (fg (console-cell-ink cell (%mem-ref32 (+ block #.(djos-constants:console-offset :foreground)))))
          (bg (%mem-ref32 (+ block #.(djos-constants:console-offset :background))))
          (ink (if inverse bg fg)) (paper (if inverse fg bg)))
-    (multiple-value-bind (font glyph) (console-glyph (logand cell +cell-code+) (logtest cell +cell-right+))
+    (%octets-fill32 *console-paper* 0 #.djos-constants:+cell-width+ paper)
+    (multiple-value-bind (font glyph shift) (console-glyph (logand cell +cell-code+) (logtest cell +cell-right+))
       (let scan ((y 0) (line base))
-        (when (< y 16)
-          (let pixels ((x 0) (bits (if font (%octet-ref font (+ glyph y)) (%mem-ref8 (+ glyph y)))))
-            (when (< x 8)
-              (%mem-set32 (+ line (* x 4)) (if (= (logand bits 128) 0) paper ink))
-              (pixels (+ x 1) (+ bits bits))))
+        (when (< y #.djos-constants:+cell-height+)
+          ;; the background at once, then the few pixels of ink
+          (%octets-to-memory *console-paper* 0 line #.djos-constants:+cell-width+)
+          (let pixels ((at line) (bits (console-glyph-row font glyph shift y)))
+            (unless (= bits 0)
+              (when (logtest bits #x8000) (%mem-set32 at ink))
+              (pixels (+ at 4) (logand (+ bits bits) #xFFFF))))
           (scan (+ y 1) (+ line pitch)))))))
 
 (defun %scrollback-save (shadow cols)

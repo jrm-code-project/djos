@@ -51,7 +51,7 @@
            "CARD-INDEX" "BIASED-CARD-TABLE-BASE"
            ;; the layouts the kernel, the compilers and the runtime share
            "*STATIC-FIELDS*" "STATIC-OFFSET" "STATIC-ADDRESS" "*STATIC-ROOTS*" "STATIC-ROOT" "STATIC-ROOT-ADDRESS"
-           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
+           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "+CELL-WIDTH+" "+CELL-HEIGHT+" "+CELL-BYTES+" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*BOOT-PHASES*" "BOOT-STAMP-ADDRESS"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "*UNWIND-FIELDS*" "UNWIND-OFFSET" "+UNWIND-BYTES+" "+UNWIND-WORDS+" "UNWIND-KIND"
@@ -421,6 +421,11 @@ field."
 (defun static-root-address (name)
   "The address of the static root slot NAME."
   (+ (static-address :roots) (* +word-bytes+ (static-root name))))
+
+(defconstant +cell-width+ 10 "The width in pixels of a cell of the console's text grid, and of its font.")
+(defconstant +cell-height+ 20 "The height in pixels of a cell of the console's text grid, and of its font.")
+(defconstant +cell-bytes+ (* 2 +cell-height+)
+  "The bytes of a cell of the console's font: two a row, bit 7 of the first leftmost.")
 
 (defparameter *console-fields*
   '(:flags 0                             ; UART 1, framebuffer 2, keyboard 4, text console 8

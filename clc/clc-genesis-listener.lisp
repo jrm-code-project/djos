@@ -153,6 +153,9 @@ volume is clean again after QUIT."
                     "(sq3 4)"
                     ;; the GOP mode the console kernel recorded (D82), as graphics would use it under Hyper-V
                     "(let ((fb (gop-framebuffer))) (list (framebuffer/source fb) (framebuffer/width fb) (framebuffer/height fb) (framebuffer/format fb)))"
+                    ;; and the text grid it laid out there (D225)
+                    ,(format nil "(list :grid (djos-system::%mem-ref32 (+ (djos-system::console-block) ~D)) (djos-system::%mem-ref32 (+ (djos-system::console-block) ~D)))"
+                             (djos-constants:console-offset :cols) (djos-constants:console-offset :rows))
                     ;; a console kernel's runlight (D83) is on from boot, and the listener has idled
                     "(list :runlight (runlight-on?) (plusp (getf (runlight-counts) :idle)) (plusp (getf (runlight-counts) :system)))"
                     ;; typed on the PS/2 keyboard: its IRQ 1 counts on the console's vector (D51)
@@ -180,7 +183,7 @@ volume is clean again after QUIT."
       (is (< (search "DJOS listener:" output) (or (search "from boot to the first prompt" output) 0))))
     (has output "(:AMB 41)" "(:AMB 42)" ":NO-MORE-CHOICES")
     (has output (format nil "(+ 1 2)~%3"))
-    (has output "(:GOP 1280 800 :BGRX)" "(:RUNLIGHT T T T)")
+    (has output "(:GOP 1280 800 :BGRX)" "(:GRID 128 40)" "(:RUNLIGHT T T T)")
     (has output (format nil "~%(:DVORAK 3)"))
     (has output "(:LAYOUT :LISP-DVORAK)")
     (has output (format nil "(+ 1 2)~%3~%CL-USER> "))
@@ -398,8 +401,8 @@ that scrolled off, stop at both ends, and typing returns to the live screen."
         (dolist (screen screens) (ignore-errors (delete-file screen)))))))
 
 (test console-unicode
-  "D188: the console draws the glyphs of console.font, from the boot volume: Inconsolata's, Unifont's narrow
-and wide ones, and U+FFFD for a character neither has.  A wide character takes two cells, moves to the
+  "D188: the console draws the glyphs of console.font, from the boot volume: misc-fixed's, Unifont's wide
+ones, and U+FFFD for a character neither has.  A wide character takes two cells, moves to the
 next row when one is left, and leaves no half behind when it is overwritten, edited or paged back to.
 A canvas draws the same glyphs.  A damaged font is refused."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
@@ -425,7 +428,7 @@ A canvas draws the same glyphs.  A damaged font is refused."
                           "(dotimes (i 60) (terpri))"
                           (list :press (format nil "~C[5~~~C[5~~" #\Escape #\Escape))
                           (list :screen (third screens))
-                          "(let* ((c (make-canvas :width 32 :height 32 :framebuffer nil)) (terminal (make-terminal c))) (terminal-write-string terminal (map 'string #'code-char '(65 28450 28450 66))) (list :canvas (map 'list #'char-code (terminal-line terminal 0)) (map 'list #'char-code (terminal-line terminal 1)) (let ((bits 0)) (dotimes (y 16 bits) (dotimes (x 16) (setq bits (+ (* 2 bits) (if (zerop (logand (canvas-pixel c (+ 8 x) y) 255)) 0 1))))))))"
+                          "(let* ((c (make-canvas :width 40 :height 40 :framebuffer nil)) (terminal (make-terminal c))) (terminal-write-string terminal (map 'string #'code-char '(65 28450 28450 66))) (list :canvas (map 'list #'char-code (terminal-line terminal 0)) (map 'list #'char-code (terminal-line terminal 1)) (let ((bits 0)) (dotimes (y 20 bits) (dotimes (x 20) (setq bits (+ (* 2 bits) (if (zerop (logand (canvas-pixel c (+ 10 x) y) 255)) 0 1))))))))"
                           "(let ((bad (djos-system::file-read-range \"/boot-volume/boot/console.font\" 0 (djos-system::file-size \"/boot-volume/boot/console.font\")))) (setf (aref bad 5000) (logxor 1 (aref bad 5000))) (handler-case (djos-system::console-font-octets bad) (error (e) (list :refused (princ-to-string e)))))"
                           "(quit)")
                     :timeout 300)))
@@ -433,9 +436,9 @@ A canvas draws the same glyphs.  A damaged font is refused."
              (is (search "(28450 99)" output) "the edited line:~%~A" output)
              (destructuring-bind (left right) (font-glyph font 28450)
                (let ((rows 0))
-                 (dotimes (y 16)
-                   (setf rows (logior (ash rows 16) (ash (ldb (byte 8 (* 8 (- 15 y))) left) 8)
-                                      (ldb (byte 8 (* 8 (- 15 y))) right))))
+                 (dotimes (y 20)
+                   (setf rows (logior (ash rows 20) (ash (ldb (byte 10 (* 10 (- 19 y))) left) 10)
+                                      (ldb (byte 10 (* 10 (- 19 y))) right))))
                  (is (search (format nil "(:CANVAS (65 28450) (28450 66) ~D)" rows) output) "~D in:~%~A" rows output)))
              (is (every #'probe-file screens) "no screendump")
              (when (every #'probe-file screens)

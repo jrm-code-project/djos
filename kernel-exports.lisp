@@ -42,6 +42,7 @@ label unique.  Keeps every other register."
     ("GENERIC-IMAGE-RELEASE" :image-release)
     ("GENERIC-IMAGE-INSTALL" :image-install)
     ("GENERIC-CONSOLE-FONT" :console-font-address)
+    ("GENERIC-WINDOW-FONT" :window-font-address)
     ("GENERIC-RUNLIGHT" :runlight-set)
     ("GENERIC-THREAD-YIELD" :thread-yield)
     ("GENERIC-PA-YIELD" :pa-yield)

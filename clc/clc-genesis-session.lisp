@@ -81,20 +81,32 @@ screen before a scroll and the rest after it."
                           (progn (setq last picture) (sleep 1/10) nil))))))))
 
 (defun font-glyph (font code)
-  "The cells of CODE's glyph in FONT, the octets of console.font: one or two integers of 128 bits, the top
-row in the highest eight; NIL without a glyph."
+  "The cells of CODE's glyph in FONT, the octets of console.font: one or two integers of a bit a pixel,
+the top row's the highest; NIL without a glyph."
   (flet ((u (at n) (let ((v 0)) (dotimes (i n v) (setf v (logior v (ash (aref font (+ at i)) (* 8 i))))))))
     (let* ((page (if (> code #xFFFF) 0 (u (+ 16 (* 2 (ash code -8))) 2)))
            (entry (if (zerop page) 0 (u (+ 528 (* 1024 (1- page)) (* 4 (logand code 255))) 4))))
       (unless (zerop entry)
-        (mapcar (lambda (cell)
-                  (let ((bits 0))
-                    (dotimes (y 16 bits)
-                      (setf bits (logior (ash bits 8) (aref font (+ (ash entry -1) (* 16 cell) y)))))))
-                (integer-range 0 (1+ (logand entry 1))))))))
+        (let ((small? (logbitp 31 entry)) (wide? (oddp entry)) (start (ash (ldb (byte 31 0) entry) -1)))
+          (mapcar (lambda (cell)
+                    (let ((bits 0))
+                      (dotimes (y djos-constants:+cell-height+ bits)
+                        (setf bits (logior (ash bits djos-constants:+cell-width+)
+                                           (cond ((not small?) (ash (let ((at (+ start (* djos-constants:+cell-bytes+ cell) (* 2 y))))
+                                                                      (logior (ash (aref font at) 8) (aref font (1+ at))))
+                                                                    -6))
+                                                 ;; Unifont's 8x16 or 16x16 in the middle of one cell or two
+                                                 ((<= 2 y 17) (ash (aref font (+ start (* 16 cell) y -2))
+                                                                   (cond ((not wide?) 1) ((= cell 0) 0) (t 2))))
+                                                 (t 0)))))))
+                  (integer-range 0 (if wide? 2 1))))))))
 
 (defvar *screen-glyphs* nil
-  "Tables from the bits of a glyph, 128 of a narrow one or 256 of a wide one, to its first character.")
+  "Tables from the bits of a glyph (WIDE-BITS those of a wide one) to its first character.")
+
+(defun wide-bits (left right)
+  "The bits of the cells LEFT and RIGHT together."
+  (logior (ash left (* djos-constants:+cell-width+ djos-constants:+cell-height+)) right))
 
 (defun screen-glyphs ()
   "*SCREEN-GLYPHS*, made on first use."
@@ -102,29 +114,32 @@ row in the highest eight; NIL without a glyph."
       (let ((font (console-font-file)) (narrow (make-hash-table)) (wide (make-hash-table)))
         (dotimes (code #x10000 (setf *screen-glyphs* (list narrow wide)))
           (destructuring-bind (&optional left right) (font-glyph font code)
-            (cond (right (let ((bits (logior (ash left 128) right)))
+            (cond (right (let ((bits (wide-bits left right)))
                            (unless (gethash bits wide) (setf (gethash bits wide) (code-char code)))))
                   ((and left (not (gethash left narrow)))
                    (setf (gethash left narrow) (code-char code)))))))))
 
 (defun screen-cells (pathname)
-  "The cells of a screendump of the console, an array of ROWS by COLUMNS integers as FONT-GLYPH gives."
+  "The cells of a screendump of the console, an array of ROWS by COLUMNS integers as FONT-GLYPH gives.
+The last one is 0: the runlight covers it, whose letters would read as text."
   (multiple-value-bind (width height rgb) (read-ppm pathname)
-    (let ((cells (make-array (list (floor height 16) (floor width 8)))))
-      (dotimes (row (array-dimension cells 0) cells)
+    (let ((cells (make-array (list (floor height djos-constants:+cell-height+) (floor width djos-constants:+cell-width+)))))
+      (dotimes (row (array-dimension cells 0))
         (dotimes (col (array-dimension cells 1))
           (let ((bits 0))
-            (dotimes (y 16)
-              (dotimes (x 8)
+            (dotimes (y djos-constants:+cell-height+)
+              (dotimes (x djos-constants:+cell-width+)
                 (setf bits (logior (ash bits 1)
                                    ;; text of any color: its brightest component counts
-                                   (let ((at (* 3 (+ (* (+ (* row 16) y) width) (* col 8) x))))
+                                   (let ((at (* 3 (+ (* (+ (* row djos-constants:+cell-height+) y) width) (* col djos-constants:+cell-width+) x))))
                                      (if (> (max (aref rgb at) (aref rgb (+ at 1)) (aref rgb (+ at 2))) 128) 1 0))))))
-            (setf (aref cells row col) bits)))))))
+            (setf (aref cells row col) bits))))
+      (setf (aref cells (1- (array-dimension cells 0)) (1- (array-dimension cells 1))) 0)
+      cells)))
 
 (defun screen-lines (pathname)
   "The text on a screendump of the console: each cell, or two, whose lit pixels match a glyph of the
-console's font exactly (other cells, such as the cursor in inverse video, read as spaces)."
+console's font exactly (other cells read as spaces, the cursor on a space as a full block)."
   (let ((cells (screen-cells pathname)))
     (destructuring-bind (narrow wide) (screen-glyphs)
       (mapcar (lambda (row)
@@ -136,7 +151,7 @@ console's font exactly (other cells, such as the cursor in inverse video, read a
                        (let* ((bits (aref cells row col))
                               (character (gethash bits narrow))
                               (pair (and (not character) (< (1+ col) (array-dimension cells 1))
-                                         (gethash (logior (ash bits 128) (aref cells row (1+ col))) wide))))
+                                         (gethash (wide-bits bits (aref cells row (1+ col))) wide))))
                          (write-char (or character pair #\Space) out)
                          (next (+ col (if pair 2 1)))))))))
               (integer-range 0 (array-dimension cells 0))))))

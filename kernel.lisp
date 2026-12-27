@@ -20,7 +20,7 @@
                 "+GC-COUNT-OFFSET+" "+GC-UNIT+" "+STATIC-ROOT-COUNT+" "+CARD-SHIFT+" "+CARD-BYTES+"
                 "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
                 "+BOOT-MEMBER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
-                "CONSOLE-OFFSET" "INTERRUPT-OFFSET" "CPU-OFFSET" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
+                "CONSOLE-OFFSET" "+CELL-WIDTH+" "+CELL-HEIGHT+" "+CELL-BYTES+" "INTERRUPT-OFFSET" "CPU-OFFSET" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
                 "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+"
                 "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+"
                 "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+"
@@ -686,11 +686,15 @@ in the boot heap, and the PS/2 probe (the status port floats to #xFF without an 
     (mov ,(console :fb-base) :rax)
     (mov :eax (@ (+ :rcx 4)))            ; HorizontalResolution
     (mov ,(console :width) :rax)
-    (shr :rax 3)
+    (xor :edx :edx)
+    (mov :r8d ,+cell-width+)
+    (div :r8)
     (mov ,(console :cols) :rax)
     (mov :eax (@ (+ :rcx 8)))            ; VerticalResolution
     (mov ,(console :height) :rax)
-    (shr :rax 4)
+    (xor :edx :edx)
+    (mov :r8d ,+cell-height+)
+    (div :r8)
     (mov ,(console :rows) :rax)
     (mov :eax (@ (+ :rcx 32)))           ; PixelsPerScanLine
     (shl :rax 2)

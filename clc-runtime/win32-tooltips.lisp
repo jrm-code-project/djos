@@ -456,16 +456,16 @@ point it is for), its title in bold with its icon, its lines."
               (when icon
                 (blend-image canvas x (+ y 1) 16 16 (w-octet-vector (w-icon/pixels icon)) (w-octet-vector (w-icon/alpha icon)))
                 (incf x 20))
-              (draw-string canvas x (+ y 1) title :foreground black :background paper)
-              (draw-string canvas (1+ x) (+ y 1) title :foreground black :background paper)
+              (draw-window-string canvas x (+ y 1) title :foreground black :background paper)
+              (draw-window-string canvas (1+ x) (+ y 1) title :foreground black :background paper)
               (incf y 20)))
           (dolist (line (w-tips/lines tips))
-            (draw-string canvas (+ left pad) y line :foreground black :background paper)
+            (draw-window-string canvas (+ left pad) y line :foreground black :background paper)
             (incf y 16))
           ;; links blue and underlined (D161)
           (dolist (place (w-tip-link-places control))
             (destructuring-bind (lx ly text) place
-              (draw-string canvas lx ly text :foreground (w-color 0 102 204) :background paper)
+              (draw-window-string canvas lx ly text :foreground (w-color 0 102 204) :background paper)
               (fill-rectangle canvas lx (+ ly 14) (* 8 (length text)) 1 (w-color 0 102 204)))))))))
 
 (defun w-inside? (rect x y)

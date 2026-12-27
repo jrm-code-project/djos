@@ -886,27 +886,21 @@ thread's :CPU are under the scheduler lock."
     (coerce bytes 'list))
   "The AP start-up trampoline (OS.md 3.1): a page below 1 MiB, entered in real mode by the SIPI.")
 
-(defparameter *runlight-lambda*
-  ;; a lower case lambda drawn like the console font's letters (ascender at row 1, baseline at row
-  ;; 11, strokes two pixels wide), which has no glyph for it
-  '(#x00 #xC0 #x60 #x30 #x30 #x18 #x18 #x3C #x2C #x66 #x46 #xC3 #x00 #x00 #x00 #x00)
-  "The runlight's 8x16 lambda, top row first, bit 7 the leftmost pixel.")
-
 (defparameter *runlight-states*
-  ;; glyph (a character of the console font, or 16 bitmap bytes), foreground, background
+  ;; glyph (a character of the console font, or its bytes), foreground, background
   ;; (#xRRGGBB) of states 0-4 (D83)
-  `((,*runlight-lambda* #x20C20E #x001800) ; 0 user: Lisp code, a lambda
+  `((,djos-font:*lambda-glyph* #x20C20E #x001800) ; 0 user: Lisp code, a lambda
     (#\S #x00D0FF #x001028)              ; 1 system: an interrupt handler or the scheduler
     (#\I #xFFB000 #x201000)              ; 2 I/O: a driver's request
     (#\G #xFF3333 #x280000)              ; 3 GC: a collection
-    (,*runlight-lambda* #x5A7A5A #x282828))  ; 4 idle: the CPU halts until an interrupt; a dim
+    (,djos-font:*lambda-glyph* #x5A7A5A #x282828)) ; 4 idle: the CPU halts until an interrupt; a dim
                                          ; lambda, so the light is always visible
   "The runlight's states.")
 
 (defun runlight-routines ()
-  "The runlight (D83): a 12x20 pill in the framebuffer's bottom right corner that shows what the
-machine is doing (a lambda while Lisp runs), painted straight into the framebuffer (no back buffer), without a lock and without
-consing, from interrupt handlers, the collector and the idle loop.  A thread's own state is its
+  "The runlight (D83): a pill the size of a text cell in the framebuffer's bottom right corner, the grid's
+last cell at 1280x800, that shows what the machine is doing (a lambda while Lisp runs), painted straight into the
+framebuffer (no back buffer), without a lock and without consing, from interrupt handlers, the collector and the idle loop.  A thread's own state is its
 :RUNLIGHT field (0 user, 2 I/O; the idle threads' 4), which the light shows whenever that thread
 resumes."
   (flet ((swap (rgb) (logior (ash (logand rgb #xFF) 16) (logand rgb #xFF00) (ash rgb -16))))
@@ -939,26 +933,23 @@ resumes."
       (:label :runlight-bgrx)
       (mov :r8d (@ (+ :rsi :rcx)))       ; foreground
       (mov :r9d (@ (+ :rsi :rcx 4)))     ; background
-      (shl :eax 4)
+      (mov :edi ,+cell-bytes+)
+      (imul :rax :rdi)
       (lea :rsi (@ :runlight-bitmaps))
       (add :rsi :rax)
       (mov :rdi ,(console :runlight-address))
       (xor :edx :edx)
-      ;; 20 rows of 12 pixels; the glyph's 8x16 sits 2 pixels in from the top left
       (:label :runlight-row)
       (xor :ecx :ecx)
-      (cmp :edx 2)
-      (jb :runlight-bits)
-      (cmp :edx 18)
-      (jae :runlight-bits)
-      (mov :cl (@ (+ :rsi :rdx -2)))
-      (shl :ecx 2)                       ; pixel c is bit 11 - c
-      (:label :runlight-bits)
+      (mov :cl (@ :rsi))
+      (shl :ecx 8)
+      (mov :cl (@ (+ :rsi 1)))           ; pixel c is bit 15 - c
+      (add :rsi 2)
       (mov :r11 :rdi)
-      (mov :r10d 12)
+      (mov :r10d ,+cell-width+)
       (:label :runlight-pixel)
       (mov :eax :r9d)
-      (test :ecx #x800)
+      (test :ecx #x8000)
       (je :runlight-store)
       (mov :eax :r8d)
       (:label :runlight-store)
@@ -969,7 +960,7 @@ resumes."
       (jne :runlight-pixel)
       (add :rdi ,(console :runlight-stride))
       (add :edx 1)
-      (cmp :edx 20)
+      (cmp :edx ,+cell-height+)
       (jb :runlight-row)
       (:label :runlight-done)
       (pop :r11)
@@ -1005,18 +996,18 @@ resumes."
       (:label :runlight-start)
       (test :byte ,(console :flags) ,+console-framebuffer+)
       (je :runlight-start-none)
-      (cmp :qword ,(console :width) 16)
+      (cmp :qword ,(console :width) ,+cell-width+)
       (jb :runlight-start-none)
-      (cmp :qword ,(console :height) 24)
+      (cmp :qword ,(console :height) ,+cell-height+)
       (jb :runlight-start-none)
       (push :rax)
       (push :rcx)
       (mov :rax ,(console :height))
-      (sub :rax 20)
+      (sub :rax ,+cell-height+)
       (mov :rcx ,(console :stride))
       (imul :rax :rcx)
       (mov :rcx ,(console :width))
-      (sub :rcx 12)
+      (sub :rcx ,+cell-width+)
       (shl :rcx 2)
       (add :rax :rcx)
       (add :rax ,(console :fb-base))
@@ -1042,12 +1033,12 @@ resumes."
                                                *runlight-states*)
                                       (mappend (lambda (state) (list (swap (second state)) (swap (third state))))
                                                *runlight-states*))))
-      (:label :runlight-bitmaps)         ; 16 bytes a state
+      (:label :runlight-bitmaps)         ; +CELL-BYTES+ a state
       (:data :byte ,@(mappend (lambda (state)
                                 (let ((glyph (first state)))
                                   (if (characterp glyph)
-                                      (let ((start (* 16 (- (char-code glyph) djos-font:+first-glyph+))))
-                                        (coerce (subseq djos-font:*glyphs* start (+ start 16)) 'list))
+                                      (let ((start (* +cell-bytes+ (- (char-code glyph) djos-font:+first-glyph+))))
+                                        (coerce (subseq djos-font:*glyphs* start (+ start +cell-bytes+)) 'list))
                                       glyph)))
                               *runlight-states*)))))
 

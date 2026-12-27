@@ -66,22 +66,29 @@ a file is missing or damaged it says so and loads no more."
 
 ;;; ---- the console's font from the boot volume (D188)
 
-(defun console-font-octets (bytes)
-  "The octet vector of BYTES, a console.font file, after checking its magic, length and CRC-32."
+(defun console-font-octets (bytes &optional (magic "DJOSFNT2"))
+  "The octet vector of BYTES, a font file (tools/mkfont.py), after checking its MAGIC, length and CRC-32."
   (let ((data (or (%octet-data bytes) bytes)))
     (unless (and (> (length bytes) 528)
-                 (every (lambda (c i) (= (char-code c) (aref bytes i))) "DJOSFNT1" '(0 1 2 3 4 5 6 7))
+                 (every (lambda (c i) (= (char-code c) (aref bytes i))) magic '(0 1 2 3 4 5 6 7))
                  (= (little-endian-u32 bytes 8) (length bytes))
                  (= (little-endian-u32 bytes 12) (crc32 bytes 16)))
       (error "it is damaged or not a font"))
     data))
 
-(defun console-font-load (&optional (key "/boot-volume/boot/console.font"))
-  "Give the console the glyphs of the font file KEY, unless it has some already or there is no such file.
-True if it has them.  A font that cannot be used is reported, and the console keeps the kernel's."
-  (unless *console-font*
+(defun read-font (name magic)
+  "The octets of the font file NAME, whose magic is MAGIC, on the boot volume, or NIL if there is no such file.  A font that
+cannot be used is reported, and is NIL too: the kernel's few glyphs are drawn then."
+  (let ((key (concatenate 'string "/boot-volume/boot/" name)))
     (handler-case
         (let ((size (file-size key)))
-          (when size (setq *console-font* (console-font-octets (file-read-range key 0 size)))))
-      (error (e) (format t "~&DJOS: console font ~A: ~A~%" key e))))
-  (and *console-font* t))
+          (and size (console-font-octets (file-read-range key 0 size) magic)))
+      (error (e) (format t "~&DJOS: font ~A: ~A~%" key e) nil))))
+
+(defun console-font-load ()
+  "Give the console the glyphs of console.font, unless it has them already."
+  (unless *console-font* (setq *console-font* (read-font "console.font" "DJOSFNT2"))))
+
+(defun window-font-load ()
+  "Give Win32 windows the glyphs of window.font, unless they have them already."
+  (unless *window-font* (setq *window-font* (read-font "window.font" "DJOSFNT1"))))

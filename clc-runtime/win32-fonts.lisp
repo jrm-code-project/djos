@@ -99,9 +99,9 @@ otherwise, as GDI does; else TT-HINT's, in y."
                 (t (make-w-glyph left top width height advance cover)))))))))
 
 (defun w-bitmap-glyph (code cell-width cell-height ascent bold? italic?)
-  "The kernel font's glyph of CODE drawn CELL-WIDTH by CELL-HEIGHT (nearest pixels), BOLD? (each column struck
+  "The glyph of CODE in the kernel's 8x16 font drawn CELL-WIDTH by CELL-HEIGHT (nearest pixels), BOLD? (each column struck
 again to its right) and ITALIC? (rows above the baseline moved right, a pixel every four rows)."
-  (let* ((font (console-font-address)) (code (if (<= 32 code 126) code 63))
+  (let* ((font (window-font-address)) (code (if (<= 32 code 126) code 63))
          (slant (if italic? (ceiling ascent 4) 0))
          (width (+ cell-width slant (if bold? 1 0)))
          (alpha (zero-octets (* width cell-height))))

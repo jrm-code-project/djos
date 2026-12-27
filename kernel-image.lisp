@@ -22,12 +22,17 @@ for one byte followed by K zero bytes, without initial or final inversion."
   `((:label :bundle-crc-panic)
     (serial-message :crc-failure)
     (jmp :halt)
-    ;; CONSOLE-FONT (export GENERIC-CONSOLE-FONT, D82): the address of the 8x16 font, which every
+    ;; CONSOLE-FONT (export GENERIC-CONSOLE-FONT, D82): the address of the 10x20 font, which every
     ;; kernel carries (the console draws with it, and so does the runtime's graphics)
     (:label :console-font-address)
     (lea :rax (@ :console-font))
     (ret)
     (:label :console-font) (:data :byte ,@(coerce djos-font:*glyphs* 'list))
+    ;; WINDOW-FONT (export GENERIC-WINDOW-FONT, D225): the address of the 8x16 font of Win32 windows
+    (:label :window-font-address)
+    (lea :rax (@ :window-font))
+    (ret)
+    (:label :window-font) (:data :byte ,@(coerce djos-font:*window-glyphs* 'list))
     ;; RSI = bytes, RCX = count: the CRC-32 (reflected, polynomial #xEDB88320) in EAX
     (:label :crc32)
     (push :r9)

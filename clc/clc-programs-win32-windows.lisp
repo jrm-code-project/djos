@@ -607,7 +607,7 @@ still work after that."
          (image (build-genesis-disk! directory :name "djos-genesis-windows"))
          (data (merge-pathnames "data.img" directory))
          (shots (mapcar (lambda (k) (merge-pathnames (format nil "shot-~D.ppm" k) directory)) '(0 1 2 3)))
-         (lines "(progn (dotimes (i 60) (format t \"~&LINE ~D ~A~%\" (+ 100 i) (make-string 65 :initial-element #\\m))) (sleep 1/2) (values))"))
+         (lines "(progn (dotimes (i 60) (format t \"~&LINE ~D ~A~%\" (+ 100 i) (make-string 50 :initial-element #\\m))) (sleep 1/2) (values))"))
     (djos-disk-image:write-data-disk data :size-mib 64 :cluster-bytes 512
                                           :files (list (cons "keys.exe" (read-octets-file (djos-build-file "clc-tests/win32/keys.exe")))))
     (unwind-protect
@@ -628,16 +628,16 @@ still work after that."
                   (numbered (path)           ; the numbers of the whole lines that show
                     (mapcar (lambda (line) (parse-integer line :start 5 :junk-allowed t))
                             (remove-if-not (lambda (line)
-                                             (and (eql 0 (search "LINE " line)) (search (make-string 65 :initial-element #\m) line)))
+                                             (and (eql 0 (search "LINE " line)) (search (make-string 50 :initial-element #\m) line)))
                                            (screen-lines path)))))
              (let ((before (window-pixels (first shots))) (lines (screen-lines (second shots))) (after (numbered (third shots))))
                (is (> (length (remove-duplicates before)) 2) "The window does not show")
                (is (equal before (window-pixels (second shots))) "The console drew over the window")
-               ;; rows 3 to 11 are partly covered, columns 3 to 39; the lines end before the mouse pointer, in the middle
-               (is (every (lambda (line) (and (= (length line) 74) (string= (make-string 29 :initial-element #\m) (subseq line 45))))
-                          (subseq lines 3 12))
+               ;; rows 2 to 9 are partly covered, columns 2 to 31; the lines end before the mouse pointer, in the middle
+               (is (every (lambda (line) (and (= (length line) 59) (string= (make-string 26 :initial-element #\m) (subseq line 33))))
+                          (subseq lines 2 10))
                    "Beside the window: ~{~A~%~}" (subseq lines 0 14))
-               (is (> (length after) 40) "~S" after)
+               (is (> (length after) 30) "~S" after)
                (is (equal after (integer-range (first after) 160)) "Lines missing where the window was: ~S" after)
                (let ((back (numbered (fourth shots))))
                  (is (and back (< (first back) (first after))) "Page Up: ~S after ~S" back after)))))

@@ -77,7 +77,7 @@ with :length their count."
 
 (defun console-fon-octets ()
   "A Windows bitmap font file (.fon: an NE module holding a FONTDIR and one version 2 FONT resource, laid out as
-System32's coure.fon is) of the face \"DJOS Console\", the kernel's 8 by 16 font (DJOS-FONT), characters 32-126."
+System32's coure.fon is) of the face \"DJOS Console\", the kernel's 8 by 16 font of Win32 windows (DJOS-FONT), characters 32-126."
   (let* ((face "DJOS Console") (first 32) (last 126) (count (+ (- last first) 2))
          (bits-offset (+ 118 (* 4 count))) (face-offset (+ bits-offset (* 16 count)))
          (size (+ face-offset (length face) 1))
@@ -102,7 +102,7 @@ System32's coure.fon is) of the face \"DJOS Console\", the kernel's 8 by 16 font
       (dotimes (k count)
         (let ((code (+ first k)))
           (dotimes (row 16)
-            (funcall font :u8 (if (<= code last) (aref djos-font:*glyphs* (+ (* 16 (- code first)) row)) 0)))))
+            (funcall font :u8 (if (<= code last) (aref djos-font:*window-glyphs* (+ (* 16 (- code first)) row)) 0)))))
       (funcall font :bytes (map 'vector #'char-code face)) (funcall font :u8 0)
       (let* ((font (funcall font))
              (directory (let ((out (octets-builder)))

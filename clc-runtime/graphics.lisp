@@ -3,7 +3,7 @@
 (in-package "DJOS-SYSTEM")
 
 ;;;; Graphics (D82): the linear framebuffer, Bochs DISPI mode setting, a back buffer with dirty
-;;;; rectangle flushing, and a text terminal drawn with the kernel's 8x16 font.
+;;;; rectangle flushing, and a text terminal drawn with the console's 10x20 font.
 ;;;;
 ;;;; - The framebuffer.  FRAMEBUFFER finds the display.
 ;;;;   - Under QEMU, the Bochs VGA device (PCI 1234:1111, `-vga std`, which OVMF's GOP drives): its
@@ -148,14 +148,14 @@ beyond the low 4 GiB."
   (/= 0 (%word (+ (console-block) 2048))))
 
 (defun runlight-on (&optional (fb (framebuffer)))
-  "Shows the runlight in FB's bottom right corner: a 12x20 pill whose letter says what the machine
+  "Shows the runlight in FB's bottom right corner: a pill the size of a text cell whose letter says what the machine
 is doing (a lambda for Lisp, S an interrupt or the scheduler, I a driver's request, G a collection, a dim
 lambda idle).  A console kernel shows it from boot on the GOP framebuffer.  Returns FB."
-  (unless (and fb (>= (framebuffer/width fb) 16) (>= (framebuffer/height fb) 24))
+  (unless (and fb (>= (framebuffer/width fb) #.djos-constants:+cell-width+) (>= (framebuffer/height fb) #.djos-constants:+cell-height+))
     (error "No framebuffer to show the runlight on: ~S" fb))
   (%console-set64 2048 0)
-  (%console-set64 2056 (+ (framebuffer-memory fb) (* (- (framebuffer/height fb) 20) (framebuffer/pitch fb))
-                          (* 4 (- (framebuffer/width fb) 12))))
+  (%console-set64 2056 (+ (framebuffer-memory fb) (* (- (framebuffer/height fb) #.djos-constants:+cell-height+) (framebuffer/pitch fb))
+                          (* 4 (- (framebuffer/width fb) #.djos-constants:+cell-width+))))
   (%console-set64 2064 (framebuffer/pitch fb))
   (%console-set64 2072 (if (eq (framebuffer/format fb) :bgrx) 1 0))
   (%console-set64 2080 #xFF)
@@ -260,28 +260,34 @@ upper bounds, or NIL for an empty intersection."
   (let ((pixels (canvas/pixels canvas)) (i (* 4 (+ (* (- y (canvas/y canvas)) (canvas/width canvas)) (- x (canvas/x canvas))))))
     (logior (aref pixels i) (ash (aref pixels (+ i 1)) 8) (ash (aref pixels (+ i 2)) 16) (ash (aref pixels (+ i 3)) 24))))
 
-(defun draw-glyph (canvas x y code foreground background)
-  "Rasterize the glyph of CODE, 8 or 16 pixels wide (CONSOLE-COLUMNS) and 16 high, in the two supplied
-colors, clipping to CANVAS and marking the visible part dirty."
-  ;; a cell of 8x16 pixels at a time, clipped; bit 7 of a row's byte is its leftmost pixel
-  (let* ((pixels (canvas/data canvas)) (limit *canvas-clip*) (columns (console-columns code))
+(defun draw-glyph (canvas x y code foreground background window?)
+  "Rasterize the glyph of CODE, one or two cells wide, in the two supplied colors, clipping to CANVAS and marking the
+visible part dirty.  Its font is the console's, or with WINDOW? the 8x16 one of Win32 windows.  Return its width in pixels."
+  (let* ((pixels (canvas/data canvas)) (limit *canvas-clip*)
+         (width (if window? 8 #.djos-constants:+cell-width+)) (height (if window? 16 #.djos-constants:+cell-height+))
+         (columns (font-columns (if window? *window-font* *console-font*) code))
          (ox (canvas/x canvas)) (oy (canvas/y canvas)) (w (canvas/width canvas))
          (left (if limit (max ox (first limit)) ox)) (top (if limit (max oy (second limit)) oy))
          (right (if limit (min (+ ox w) (third limit)) (+ ox w)))
          (bottom (let ((end (+ oy (canvas/height canvas)))) (if limit (min end (fourth limit)) end))))
     (dotimes (half columns)
-      (multiple-value-bind (font glyph) (console-glyph code (= half 1))
-        (dotimes (row 16)
+      (multiple-value-bind (font glyph shift) (if window?
+                                                  (font-cell *window-font* (window-font-address) 16 code (= half 1))
+                                                  (console-glyph code (= half 1)))
+        (dotimes (row height)
           (let ((py (+ y row)))
             (when (and (<= top py) (< py bottom))
-              (let ((bits (if font (%octet-ref font (+ glyph row)) (%mem-ref8 (+ glyph row)))))
-                (dotimes (column 8)
-                  (let ((px (+ x (* 8 half) column)))
+              (let ((bits (cond ((not window?) (console-glyph-row font glyph shift row)) ; 16 bits, the highest leftmost
+                                (font (ash (%octet-ref font (+ glyph row)) 8))
+                                (t (ash (%mem-ref8 (+ glyph row)) 8)))))
+                (dotimes (column width)
+                  (let ((px (+ x (* width half) column)))
                     (when (and (<= left px) (< px right))
                       (%octets-fill32 pixels (* 4 (+ (* (- py oy) w) (- px ox))) 1
-                                      (if (logbitp (- 7 column) bits) foreground background)))))))))))
-    (let ((clip (clip canvas x y (* 8 columns) 16)))
-      (when clip (apply #'mark-dirty canvas clip)))))
+                                      (if (logbitp (- 15 column) bits) foreground background)))))))))))
+    (let ((clip (clip canvas x y (* width columns) height)))
+      (when clip (apply #'mark-dirty canvas clip)))
+    (* width columns)))
 
 ;;; D160: blending, for images with transparency and antialiased text
 
@@ -332,18 +338,25 @@ to CANVAS and *CANVAS-CLIP*, marking what changed dirty."
 
 (defun draw-character (canvas x y character &key (foreground #xE0E0E0) (background 0))
   "Draws CHARACTER in the console's font with its top left corner at X, Y."
-  (with-canvas (canvas) (draw-glyph canvas x y (char-code character) foreground background))
+  (with-canvas (canvas) (draw-glyph canvas x y (char-code character) foreground background nil))
   canvas)
 
-(defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
-  "Draws STRING on one line from X, Y, 8 pixels a character, 16 for a wide one."
+(defun draw-glyphs (canvas x y string foreground background window?)
+  "Draw STRING's glyphs (DRAW-GLYPH) on one line from X, Y and return CANVAS."
   (with-canvas (canvas)
     (let ((px x))
       (dotimes (i (length string))
-        (let ((code (char-code (aref string i))))
-          (draw-glyph canvas px y code foreground background)
-          (incf px (* 8 (console-columns code)))))))
+        (incf px (draw-glyph canvas px y (char-code (aref string i)) foreground background window?)))))
   canvas)
+
+(defun draw-string (canvas x y string &key (foreground #xE0E0E0) (background 0))
+  "Draws STRING in the console's font on one line from X, Y, 10 pixels a character, 20 for a wide one."
+  (draw-glyphs canvas x y string foreground background nil))
+
+(defun draw-window-string (canvas x y string &key foreground background)
+  "Draw STRING on one line from X, Y in the font of Win32 windows: 8x16, the size of Windows' System font, which their
+layout counts on."
+  (draw-glyphs canvas x y string foreground background t))
 
 (defun flush-canvas (canvas)
   "Copy the dirty rectangle to the framebuffer, redraw any overlapping pointer and clear the
@@ -554,8 +567,8 @@ does.  Return CANVAS."
 (defun make-console-picture (width height)
   "A CONSOLE-PICTURE of WIDTH x HEIGHT pixels, nothing drawn yet, or NIL for a console without a text grid."
   (when (logtest (console-flags) 2)
-    (let ((columns (min (floor width 8) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :cols)))))
-          (rows (min (floor height 16) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :rows)))))
+    (let ((columns (min (floor width #.djos-constants:+cell-width+) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :cols)))))
+          (rows (min (floor height #.djos-constants:+cell-height+) (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :rows)))))
           (canvas (make-canvas :framebuffer nil :width width :height height)))
       (clear-canvas canvas (%mem-ref32 (+ (console-block) #.(djos-constants:console-offset :background))))
       (build-console-picture canvas columns rows (make-array (* columns rows) :initial-element -1) (make-array columns)))))
@@ -569,15 +582,15 @@ drawn; without, it draws on the framebuffer again."
 (defun draw-console-cell (canvas column row cell ink paper)
   "Draw CELL, one of the console's (text-console.lisp), at COLUMN and ROW of CANVAS.  Marks nothing dirty."
   (let* ((data (canvas/data canvas)) (pitch (* 4 (canvas/width canvas)))
-         (at (+ (* row 16 pitch) (* column 32))) (code (logand cell +cell-code+)))
-    (dotimes (y 16) (%octets-fill32 data (+ at (* y pitch)) 8 paper))
+         (at (+ (* row #.djos-constants:+cell-height+ pitch) (* column #.(* 4 djos-constants:+cell-width+)))) (code (logand cell +cell-code+)))
+    (dotimes (y #.djos-constants:+cell-height+) (%octets-fill32 data (+ at (* y pitch)) #.djos-constants:+cell-width+ paper))
     (unless (= code 32)
-      (multiple-value-bind (font glyph) (console-glyph code (logtest cell +cell-right+))
-        (dotimes (y 16)
-          (let ((bits (if font (%octet-ref font (+ glyph y)) (%mem-ref8 (+ glyph y)))))
+      (multiple-value-bind (font glyph shift) (console-glyph code (logtest cell +cell-right+))
+        (dotimes (y #.djos-constants:+cell-height+)
+          (let ((bits (console-glyph-row font glyph shift y)))
             (unless (zerop bits)
-              (dotimes (x 8)
-                (when (logbitp (- 7 x) bits) (%octets-fill32 data (+ at (* y pitch) (* 4 x)) 1 ink))))))))))
+              (dotimes (x #.djos-constants:+cell-width+)
+                (when (logbitp (- 15 x) bits) (%octets-fill32 data (+ at (* y pitch) (* 4 x)) 1 ink))))))))))
 
 (defun console-picture-row (picture row)
   "Take the cells that ROW of the screen shows, the scrollback's while it is shown, into PICTURE's line."
@@ -615,7 +628,7 @@ one thread only."
                       (draw-console-cell canvas x row cell paper ink)
                       (draw-console-cell canvas x row cell ink paper)))
                 (setq left (min left x) right (max right (1+ x)) top (or top row) bottom (1+ row)))))))
-      (and top (list (* 8 left) (* 16 top) (* 8 right) (* 16 bottom))))))
+      (and top (list (* #.djos-constants:+cell-width+ left) (* #.djos-constants:+cell-height+ top) (* #.djos-constants:+cell-width+ right) (* #.djos-constants:+cell-height+ bottom))))))
 
 (defstruct (terminal (:conc-name terminal/) (:predicate terminal?)
                      (:constructor build-terminal (canvas columns rows cells)) (:copier nil))
@@ -627,8 +640,9 @@ and the foreground and background colors for drawing."
   (foreground #xE0E0E0 :read-only t) (background 0 :read-only t))
 
 (defun make-terminal (&optional (canvas (make-canvas)))
-  "A text terminal filling CANVAS with 8x16 cells."
-  (let ((columns (floor (canvas/width canvas) 8)) (rows (floor (canvas/height canvas) 16)))
+  "A text terminal filling CANVAS with cells of the console's size."
+  (let ((columns (floor (canvas/width canvas) #.djos-constants:+cell-width+))
+        (rows (floor (canvas/height canvas) #.djos-constants:+cell-height+)))
     (build-terminal canvas columns rows (make-string (* columns rows) :initial-element #\Space))))
 
 (defun terminal-line (terminal row)
@@ -641,13 +655,14 @@ and the foreground and background colors for drawing."
 area dirty."
   (let* ((canvas (terminal/canvas terminal)) (columns (terminal/columns terminal)) (rows (terminal/rows terminal))
          (cells (terminal/cells terminal)) (pixels (canvas/pixels canvas))
-         (row-bytes (* 16 4 (canvas/width canvas))))
+         (row-bytes (* #.djos-constants:+cell-height+ 4 (canvas/width canvas)))
+         (right (* #.djos-constants:+cell-width+ columns)) (bottom (* #.djos-constants:+cell-height+ rows)))
     (replace cells cells :start2 columns)
     (fill cells #\Space :start (* columns (1- rows)))
     (with-canvas (canvas)
       (replace pixels pixels :start2 row-bytes :end2 (* rows row-bytes))
-      (fill-pixels canvas 0 (* 16 (1- rows)) (* 8 columns) (* 16 rows) (terminal/background terminal))
-      (mark-dirty canvas 0 0 (* 8 columns) (* 16 rows)))))
+      (fill-pixels canvas 0 (- bottom #.djos-constants:+cell-height+) right bottom (terminal/background terminal))
+      (mark-dirty canvas 0 0 right bottom))))
 
 (defun terminal-write-char (terminal char)
   "Write CHAR to the grid and canvas, interpreting newline and return and wrapping or scrolling
@@ -665,7 +680,7 @@ as needed. Return CHAR."
                  (let* ((col (terminal/column terminal)) (row (terminal/row terminal)) (end (+ col width))
                         (cells (terminal/cells terminal)) (start (* row columns)))
                    (flet ((draw (col char)
-                            (draw-character (terminal/canvas terminal) (* 8 col) (* 16 row) char
+                            (draw-character (terminal/canvas terminal) (* #.djos-constants:+cell-width+ col) (* #.djos-constants:+cell-height+ row) char
                                             :foreground (terminal/foreground terminal)
                                             :background (terminal/background terminal))))
                      ;; blank the halves of wide characters that this one cuts in two

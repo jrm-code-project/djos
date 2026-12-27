@@ -431,7 +431,8 @@ are left out, a dead owner's being taken over (BEGIN-BOOT-THREADS)."
     "*administrators-sid*" "*users-sid*"
     ;; the user's: the listener's history, files in memory, trust, the registry, atoms, fonts read
     "*" "**" "***" "+" "++" "+++" "-" "*logical-hosts*" "*files*" "*directories*" "*tls-trusted-roots*" "*w-registry*"
-    "*w-atoms*" "*w-font-faces*" "*w-font-files*" "*w-system-font*" "*w-dialog-class*" "*console-font*" "*netvsc-trace*"
+    "*w-atoms*" "*w-font-faces*" "*w-font-files*" "*w-system-font*" "*w-dialog-class*" "*console-font*" "*window-font*"
+    "*netvsc-trace*"
     ;; numbers that only have to differ from those before
     "*gensym-counter*" "*gentemp-counter*" "*random-state*" "*identity-counter*" "*file-clock*" "*file-revision*"
     "*load-ref-counter*" "*next-pid*" "*page-cache-generation*" "*w-next-handle*" "*w-fronts*" "*w-next-port*"

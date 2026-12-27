@@ -263,9 +263,15 @@ pointer in RSI and byte count in RCX to GENERIC-CRC32, returning its unsigned re
   (pa-end) (single ctx))
 
 (defprim djos-system::console-font-address (0) (args ctx)
+  "Return the address of the kernel's 10x20 font. Each glyph occupies 40 bytes, two a row, top row first,
+with bit 7 of a row's first byte representing the leftmost pixel."
+  (emit '(call :generic-console-font) '(shl :rax 1))
+  (single ctx))
+
+(defprim djos-system::window-font-address (0) (args ctx)
   "Return the address of the kernel's 8x16 font. Each glyph occupies 16 bytes, top row first,
 with bit 7 representing the leftmost pixel."
-  (emit '(call :generic-console-font) '(shl :rax 1))
+  (emit '(call :generic-window-font) '(shl :rax 1))
   (single ctx))
 
 (defprim djos-system::%runlight (1) (args ctx)

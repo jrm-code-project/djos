@@ -111,6 +111,8 @@ is NIL, or how a file of integers other than octets stores them (pathnames.lisp 
 (defvar *console-changed* nil "Set when a cell of the redirected console is to be drawn again (boot state).")
 (defvar *console-font* nil
   "The octets of console.font (D188), once CONSOLE-FONT-LOAD has read it, or NIL.  An image keeps them.")
+(defvar *window-font* nil
+  "The octets of window.font (D225), once WINDOW-FONT-LOAD has read it, or NIL.  An image keeps them.")
 (defvar *console-utf-8-code* 0 "The bits so far of the UTF-8 sequence the screen is given (boot state).")
 (defvar *console-utf-8-left* 0 "How many of that sequence's bytes are still to come (boot state).")
 

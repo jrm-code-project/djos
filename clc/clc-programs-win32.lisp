@@ -441,7 +441,7 @@ saves its settings in the registry.  The screendump shows the title and the same
             (is (= 640 width))
             (is (= 480 height))
             (when (and (= width 640) (= height 480))
-              (is (search "WineMine" (nth 7 (ppm-text-lines width height rgb))) "~S" (ppm-text-lines width height rgb))
+              (is (search "WineMine" (nth 7 (window-text-lines width height rgb))) "~S" (window-text-lines width height rgb))
               (let ((sum 0))
                 (dotimes (y 144)
                   (dotimes (x 144)

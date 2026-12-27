@@ -888,7 +888,7 @@ Its hooks assume rings, though: "S" at SYSCALL entry and "U" before SYSRET. DJOS
 privilege level (D24) and no system calls.
 
 **Decision.** The kernel paints it (`runlight-routines`).
-- A 12x20 pill in the bottom right corner shows the 8x16 glyph of the state, 2 pixels in:
+- A pill the size of a text cell (10x20 since D225; first 12x20) in the bottom right corner shows the glyph of the state:
   - λ (green): Lisp code, a lower case lambda;
   - S (cyan): an interrupt handler or the scheduler;
   - I (amber): a driver's request;
@@ -915,10 +915,9 @@ privilege level (D24) and no system calls.
   thread 0 exists and before interrupts are on). `runlight-on` (graphics.lisp) places it on any
   framebuffer, `set-framebuffer-mode` moves it, and `runlight-off` and `runlight-counts` are there
   too.
-- Each state's glyph is a 16-byte bitmap in the kernel (`:runlight-bitmaps`, no SIMD constants).
-  S, I and G are the console font's. Lisp's λ is drawn by hand (`*runlight-lambda*`),
-  since the font holds only ASCII: ascender at row 1, baseline at row 11, strokes two pixels wide,
-  like the font's letters. Painting the 240 pixels takes about a microsecond, twice a timer tick.
+- Each state's glyph is a 40-byte bitmap in the kernel (`:runlight-bitmaps`, no SIMD constants).
+  S, I and G are the console font's. Lisp's λ is the font's too, drawn by hand
+  (`djos-font:*lambda-glyph*`, D225). Painting the 200 pixels takes about a microsecond, twice a timer tick.
 
 **Consequences.**
 - Under load the pill flickers between U and S, as a runlight does. A hung machine leaves its last
@@ -3966,6 +3965,8 @@ row that scrolled off the screen was lost.
 
 **Problem.** The console could decode any character and draw 95.
 
+*D225 replaced the console's 8x16 glyphs described here with 10x20 ones; Win32 windows keep these. The rest stands.*
+
 **Decision.**
 
 - **Two fonts.** `tools/mkfont.py` rasterizes Inconsolata at 8x16 and takes GNU Unifont's glyph for each character Inconsolata lacks or an
@@ -4407,3 +4408,32 @@ the colors off.
 
 **Limits.** What is printed before the first prompt has the usual color. A program that ends its own color with `ESC [ 0 m` prints
 the rest of its output in the usual one. The debugger's prompt keeps its red.
+
+## D225. The console's font is 10x20 (D83, D160, D188)
+
+**Problem.** The console's text was almost unreadable. An outline font made into one bit a pixel at 8x16 has strokes of uneven
+width, and on a 1280x800 screen 160 columns of it are small.
+
+**Decision.** A cell is 10x20 pixels, so 1280x800 is a grid of 128 by 40. The size is `+cell-width+` and `+cell-height+` in
+constants.lisp, which the kernel, the runtime and the tests use.
+
+- **The glyphs** are those of misc-fixed 10x20 (X.org, public domain): drawn by hand for this cell, strokes two pixels wide, and
+  5,204 characters in one style, among them all of Latin, IPA, arrows, mathematical operators, box drawing, block elements and
+  geometric shapes, and nearly all of Greek and Cyrillic. Each takes one cell. The other 51,817 are GNU Unifont's, centered in
+  one cell or two and moved to the same baseline.
+- **The lambda** is drawn in `tools/mkfont.py`: misc-fixed's looks like a partial differential.
+- **`console.font`** has two bytes a row and the magic `DJOSFNT2`. It holds Unifont's glyphs as they are, 16 bytes a cell, with a
+  flag in their entries, and `console-glyph-row` puts them in place: 2.0 MB instead of 4.4, as the font stays in the heap and in
+  every image. The kernel's part, codes 32 to 126, is 3,800 bytes.
+- **The runlight** is one cell of 10x20 instead of 12x20: at 1280x800 it covers the grid's last cell and nothing else. Text there is
+  hidden, as before.
+- **Win32 windows keep the 8x16 font.** Their layout counts on the size of Windows' System font, and tests compare it with Windows'
+  own. The old `console.font` is now `window.font`, byte for byte, which the first window reads from the boot volume. The kernel
+  keeps its codes 32 to 126 too (`GENERIC-WINDOW-FONT`). `draw-window-string` draws with it, `draw-string` with the console's.
+
+**Limits.** An image saved before any window was opened does not hold `window.font`. On a disk without that file, its windows show
+a question mark for what is not ASCII.
+
+**Alternatives.**
+- *Inconsolata at 20 pixels:* one bit a pixel leaves its strokes uneven here too, and it has no Greek but one letter.
+- *Terminus 10x20:* as clear, but 1,356 characters, without the sum, the product or the circled operators.

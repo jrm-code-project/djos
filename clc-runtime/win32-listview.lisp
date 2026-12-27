@@ -720,7 +720,7 @@ on white, its cell's corner put at POINT; 0 when there is no item K (D161)."
           (let ((*canvas-clip* nil))
             (when (and (/= handle 0) (>= (w-lvitem/image item) 0))
               (w-image-list-paint canvas handle (w-lvitem/image item) (if icon? (floor (- width size) 2) 0) 0))
-            (draw-string canvas (if icon? (floor (- width (* 8 (length text))) 2) (+ size 4)) (if icon? size 0) text
+            (draw-window-string canvas (if icon? (floor (- width (* 8 (length text))) 2) (+ size 4)) (if icon? size 0) text
                          :foreground (w-color 0 0 0) :background (w-color 255 255 255)))
           (dotimes (j (* width height)) (%octet-set alpha j 255))
           (let ((pixels (w-new-octets (* 4 width height))) (data (canvas/data canvas)))

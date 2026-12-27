@@ -11,7 +11,7 @@
   "Get or create the desktop canvas, starting display and mouse handling when available. Use a 640
 by 480 canvas without a framebuffer.  From then on the console's text is the desktop, under the windows (D199)."
   (or *w-screen*
-      (let* ((fb (framebuffer))
+      (let* ((fb (progn (window-font-load) (framebuffer)))
              (canvas (if fb (make-canvas) (make-canvas :framebuffer nil :width 640 :height 480))))
         (setq *w-screen* canvas)
         (when fb
@@ -262,12 +262,12 @@ and else left alone."
             (dolist (piece pieces)
               (destructuring-bind (x1 y1 x2 y2) (w-intersection piece (list x y (+ x w) (+ y h)))
                 (when (and (< x1 x2) (< y1 y2)) (fill-rectangle canvas x1 y1 (- x2 x1) (- y2 y1) color)))))
-          (draw-string (canvas x y string &rest options)
+          (draw-window-string (canvas x y string &rest options)
             (when (some (lambda (piece)
                           (destructuring-bind (x1 y1 x2 y2) piece
                             (and (<= x1 x) (<= y1 y) (<= (+ x (* 8 (length string))) x2) (<= (+ y 16) y2))))
                         pieces)
-              (apply #'draw-string canvas x y string options))))
+              (apply #'draw-window-string canvas x y string options))))
     (fill-rectangle canvas x y w h gray)
     (when (w-has-border? style)
       (fill-rectangle canvas x y w 1 white)
@@ -287,7 +287,7 @@ and else left alone."
           (let* ((tx (round-up (+ left 3) 8))
                  (room (max 0 (floor (- close-x 2 tx) 8)))
                  (title (w-window/title window)))
-            (draw-string canvas tx top (subseq title 0 (min (length title) room)) :foreground white :background navy))
+            (draw-window-string canvas tx top (subseq title 0 (min (length title) room)) :foreground white :background navy))
           ;; the close box
           (fill-rectangle canvas close-x (+ top 2) 16 14 gray)
           (fill-rectangle canvas close-x (+ top 2) 16 1 white)
@@ -301,7 +301,7 @@ and else left alone."
           (let ((mx (+ left 6)))
             (dolist (item menu)
               (let ((text (remove #\& (w-menu-item/text item))))
-                (draw-string canvas mx (+ top 1) text :foreground black :background gray)
+                (draw-window-string canvas mx (+ top 1) text :foreground black :background gray)
                 (incf mx (+ 16 (* 8 (length text)))))))))))))
 
 ;;; ---- surfaces: a top-level window and its descendants are drawn on a canvas of its own, whose pixels stay while others

@@ -142,38 +142,52 @@ place of Dvorak's [ ] and { }, and { } on shift-9 and shift-0."
                (djos-constants:keymap-octets)))))
 
 (test font-covers-ascii
-  (is (= (* 16 (1+ (- djos-font:+last-glyph+ djos-font:+first-glyph+))) (length djos-font:*glyphs*)))
-  (is (every #'zerop (subseq djos-font:*glyphs* 0 16)) "space is blank")
-  (is (notevery #'zerop (subseq djos-font:*glyphs* (* 16 (- (char-code #\A) 32)) (* 16 (- (char-code #\B) 32))))))
+  (mapc (lambda (glyphs bytes)
+          (flet ((glyph (code) (subseq glyphs (* bytes (- code 32)) (* bytes (- code 31)))))
+            (is (= (* bytes (1+ (- djos-font:+last-glyph+ djos-font:+first-glyph+))) (length glyphs)))
+            (is (every #'zerop (glyph 32)) "space is blank")
+            (is (notevery #'zerop (glyph (char-code #\A))))))
+        (list djos-font:*glyphs* djos-font:*window-glyphs*) (list djos-constants:+cell-bytes+ 16)))
 
-(test console-font-file
-  "fonts/console.font (D188), read as tools/mkfont.py describes it: its length and CRC-32, a sound index, the
-kernel's glyphs for ASCII, known glyphs of Unifont, and nothing where there is no character."
-  (let ((font (with-open-file (in (asdf:system-relative-pathname "djos-disk" "fonts/console.font")
-                                  :element-type '(unsigned-byte 8))
-                (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v))))
-    (flet ((entry (code)
-             (let ((page (djos-disk-image::get-integer font (+ 16 (* 2 (ash code -8))) 2)))
-               (if (zerop page) 0 (djos-disk-image::get-integer font (+ 528 (* 1024 (1- page)) (* 4 (logand code 255))) 4)))))
-      (flet ((glyph (code)
-               (let ((entry (entry code)))
-                 (and (plusp entry) (coerce (subseq font (ash entry -1) (+ (ash entry -1) (if (oddp entry) 32 16))) 'list)))))
-        (is (string= "DJOSFNT1" (map 'string #'code-char (subseq font 0 8))))
-        (is (= (length font) (djos-disk-image::get-integer font 8 4)))
-        (is (= (djos-disk-image::crc32 font 16 (length font)) (djos-disk-image::get-integer font 12 4)))
-        (is (every (lambda (code)
-                     (equal (glyph code) (coerce (subseq djos-font:*glyphs* (* 16 (- code 32)) (* 16 (- code 31))) 'list)))
-                   (integer-range 32 127)))
-        (is (= 57021 (count-if #'plusp (integer-range 0 #x10000) :key #'entry)))
-        (is (every (lambda (code)
-                     (let ((e (entry code)))
-                       (or (zerop e) (<= (+ 528 (ash e -1)) (+ 528 (length font) (if (oddp e) -32 -16))))))
-                   (integer-range 0 #x10000)))
-        (is (equal '(0 0 0 0 #x20 #x20 #x10 #x10 #x08 #x18 #x24 #x24 #x42 #x42 0 0) (glyph 955)) "lambda")
-        (is (equal (append '(0 0 0 0 0 0 0 #xFF 0 0 0 0 0 0 0 0) '(0 0 0 0 0 0 0 #xFE 0 0 0 0 0 0 0 0)) (glyph #x4E00))
-            "a wide glyph, its left cell first")
-        (is (= 16 (length (glyph #xFFFD))))
-        (is (every (lambda (code) (null (glyph code))) '(0 10 127 #x9F #xD800 #xE000 #xFFFF)))))))
+(test font-files
+  "fonts/console.font and fonts/window.font (D188, D225), read as tools/mkfont.py describes them: length and CRC-32, a
+sound index, the kernel's glyphs for ASCII, known glyphs, and nothing where there is no character."
+  (flet ((check (name magic bytes ascii narrow wide)
+           (let ((font (with-open-file (in (asdf:system-relative-pathname "djos-disk" name) :element-type '(unsigned-byte 8))
+                         (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence v in) v))))
+             (labels ((entry (code)
+                        (let ((page (djos-disk-image::get-integer font (+ 16 (* 2 (ash code -8))) 2)))
+                          (if (zerop page)
+                              0
+                              (djos-disk-image::get-integer font (+ 528 (* 1024 (1- page)) (* 4 (logand code 255))) 4))))
+                      (start (entry) (ash (ldb (byte 31 0) entry) -1))
+                      (end (entry) (+ (start entry) (* (if (oddp entry) 2 1) (if (logbitp 31 entry) 16 bytes))))
+                      (glyph (code)
+                        (let ((entry (entry code)))
+                          (and (plusp entry) (coerce (subseq font (start entry) (end entry)) 'list)))))
+               (is (string= magic (map 'string #'code-char (subseq font 0 8))))
+               (is (= (length font) (djos-disk-image::get-integer font 8 4)))
+               (is (= (djos-disk-image::crc32 font 16 (length font)) (djos-disk-image::get-integer font 12 4)))
+               (is (every (lambda (code)
+                            (equal (glyph code) (coerce (subseq ascii (* bytes (- code 32)) (* bytes (- code 31))) 'list)))
+                          (integer-range 32 127)))
+               (is (= 57021 (count-if #'plusp (integer-range 0 #x10000) :key #'entry)))
+               (is (every (lambda (code) (let ((entry (entry code))) (or (zerop entry) (<= (end entry) (length font)))))
+                          (integer-range 0 #x10000)))
+               (is (equal narrow (glyph 955)) "lambda")
+               (is (equal wide (glyph #x4E00)) "a wide glyph, its left cell first")
+               (is (= bytes (length (glyph #xFFFD))))
+               (is (every (lambda (code) (null (glyph code))) '(0 10 127 #x9F #xD800 #xE000 #xFFFF)))
+               #'glyph)))
+         (row (bytes before after) (append (make-list before :initial-element 0) bytes (make-list after :initial-element 0))))
+    (check "fonts/window.font" "DJOSFNT1" 16 djos-font:*window-glyphs*
+           '(0 0 0 0 #x20 #x20 #x10 #x10 #x08 #x18 #x24 #x24 #x42 #x42 0 0) (append (row '(#xFF) 7 8) (row '(#xFE) 7 8)))
+    (let ((glyph (check "fonts/console.font" "DJOSFNT2" djos-constants:+cell-bytes+ djos-font:*glyphs*
+                        djos-font:*lambda-glyph* (append (row '(#xFF) 7 8) (row '(#xFE) 7 8)))))
+      ;; Greek, mathematics and the symbols of drawing are in the font, and none takes two cells
+      (is (every (lambda (range)
+                   (every (lambda (code) (= djos-constants:+cell-bytes+ (length (funcall glyph code)))) (apply #'integer-range range)))
+                 '((#x391 #x3A2) (#x3A3 #x3CF) (#x2190 #x2300) (#x2500 #x2600)))))))
 
 (test data-disk-structures
   ;; read back through the on-disk structures only, as the ESP tests do

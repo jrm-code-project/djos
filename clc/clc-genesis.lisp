@@ -45,9 +45,13 @@ which find the boot volume; the modules after it are files on that volume.")
   (mapcar (lambda (file) (cons (concatenate 'string "/zlib/" (car file)) (cdr file)))
           (zlib-worker-files)))
 
+(defun font-file (name)
+  "The octets of NAME in fonts/ (D188, D225), made by tools/mkfont.py."
+  (read-octets-file (asdf:system-relative-pathname "djos-clc" (concatenate 'string "fonts/" name))))
+
 (defun console-font-file ()
-  "The octets of fonts/console.font (D188), made by tools/mkfont.py."
-  (read-octets-file (asdf:system-relative-pathname "djos-clc" "fonts/console.font")))
+  "The octets of console.font."
+  (font-file "console.font"))
 
 (defun genesis-disk-files (&key (final-forms *listener-forms*) (final-name "LISTENER") extra-files console
                                 image-file kernel-options boot-volume)
@@ -139,7 +143,8 @@ in its initrd."
                                                        (if (stringp selfhost) selfhost *fixed-point-script*))
                                                  extra-files))
           (genesis-disk-files :console t :image-file *image-file* :kernel-options kernel-options :boot-volume t
-                              :extra-files (append (list (cons "/boot/console.font" (console-font-file)))
+                              :extra-files (append (list (cons "/boot/console.font" (console-font-file))
+                                                         (cons "/boot/window.font" (font-file "window.font")))
                                                    (and quicklisp (quicklisp-genesis-files)) extra-files)))
     (let* ((directory (uiop:ensure-directory-pathname directory))
            (image (merge-pathnames (format nil "~A.img" name) directory))

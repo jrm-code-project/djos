@@ -413,7 +413,7 @@ Initialised at H0, used by boot and by the emergency printer
 - **UART 16550**: COM1 at 0x3F8 (or the address in the ACPI SPCR table),
   115200 8N1, polled transmit with a bounded spin.
 - **Framebuffer**: UEFI GOP linear framebuffer from the boot info block, mapped
-  write-combining; an embedded 8x16 bitmap font; fixed text grid; scrolls
+  write-combining; an embedded 10x20 bitmap font; fixed text grid; scrolls
   by `memmove` of the framebuffer.
 - **Paravirtual**: QEMU `isa-debugcon` port 0xE9 and Hyper-V/KVM debug
   channels, if detected, as extra sinks.
