@@ -29,17 +29,13 @@
   "The colors of the debugger's text on the console: for each kind of text the parameters of ANSI's ESC [ ... m (D216).  A
 kind without an entry is not colored, and with NIL nothing is.")
 
-(defun write-color (parameters)
-  "Send the console ESC [ PARAMETERS m, past the stream's column, which FRESH-LINE looks at: it takes no room."
-  (map nil #'write-utf-8 (format nil "~C[~Am" (code-char 27) parameters)))
-
 (defun call-with-color (kind thunk)
   "Call THUNK with what it prints in the color *DEBUGGER-COLORS* has for KIND, if standard output is the console itself:
 text collected in a string, or sent to a file, gets no escape sequences."
   (let ((parameters (cdr (assoc kind *debugger-colors*))))
     (if (and parameters (eq *standard-output* *console*))
         (unwind-protect (progn (write-color parameters) (funcall thunk))
-          (write-color 0))
+          (end-color))
         (funcall thunk))))
 
 (defmacro with-color ((kind) &body body)
@@ -530,7 +526,7 @@ level BELOW has too, the FRAMES with their KINDS, the index of the CURRENT one, 
          (heading (format nil "---- Debugger level ~D ---- ~S~@[ in thread ~S~] " (debugger/level debugger)
                           (condition-title condition) (if (equal name "main thread") nil name))))
     (when (and *debugger-colors* (eq *standard-output* *console*))
-      (write-color 0))                  ; Ctrl-C may have stopped a program in the middle of its own
+      (end-color))                      ; Ctrl-C may have stopped a program in the middle of its own
     (format t "~&~%")
     (with-color (:heading)
       (format t "~A~A" heading (make-string (max 4 (- 76 (length heading))) :initial-element #\-)))
@@ -926,4 +922,4 @@ QUICKLOAD does with :SILENT, would otherwise stop at a prompt that nobody sees (
         (debugger-resume debugger)
         (next)))))
 
-(import '(backtrace-names *debugger-colors*) "COMMON-LISP-USER")
+(import '(backtrace-names *debugger-colors* *listener-colors*) "COMMON-LISP-USER")

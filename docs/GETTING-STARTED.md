@@ -365,7 +365,8 @@ as it stays unambiguous.
 
 The debugger uses color, in the window and in the terminal on COM1, by ANSI escape sequences. `*debugger-colors*` holds the
 parameters for each kind of text, such as `(:heading . "1;91")`; `(setq *debugger-colors* nil)` turns color off, for example
-in `.djosrc`. Programs can color their own text in the window the same way (`ESC [ 31 m` and so on, D216).
+in `.djosrc`. The listener's prompt is yellow, what you type green and what Lisp prints magenta: `*listener-colors*` holds
+these three as `((:prompt . "33") (:input . "32") (:output . "35"))`, and NIL turns them off (D224). Programs can color their own text in the window the same way (`ESC [ 31 m` and so on, D216).
 
 | Going on | |
 |---|---|

@@ -836,6 +836,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
       (block nil                        ; end of file returns
         (let next ()
           (report-first-prompt)
+          (set-listener-color :prompt)
           (fresh-line)
           (write-string
            (fold-left (lambda (best nickname)
@@ -849,17 +850,20 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
                   (setq - form)
                   (let ((values (multiple-value-list (evaluate-typed-form form))))
                     (setq +++ ++ ++ + + form *** ** ** * * (car values))
+                    (set-listener-color :output) ; the program may have changed it
                     (if values
                         (dolist (v values) (fresh-line) (prin1 v))
                         (progn (fresh-line) (write-string ";; No values"))))))
             (abort ()
               :report "Return to the listener."
               (setq *console-line* nil)
+              (set-listener-color :output)
               (fresh-line)
               (write-string ";; back in the listener")))
           (next))))
     (stop-console-monitor)
     (setq *listener-frame* nil)
+    (let ((*listener-colors* nil)) (set-listener-color :output)) ; leave the terminal as it was
     (fresh-line)
     ;; USB devices of other machines go back to them
     (boot-step "USB" 'usbip-detach)
@@ -894,7 +898,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*scrollback*) (*scrollback-next* . 0) (*scrollback-count* . 0) (*console-view* . 0)
     (*console-redirected*) (*console-changed*) (*w-desktop*)
-    (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*)
+    (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*) (*listener-colored*)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)

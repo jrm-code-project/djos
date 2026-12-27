@@ -145,6 +145,29 @@ is NIL, or how a file of integers other than octets stores them (pathnames.lisp 
                (out (logior #x80 (logand (ash code -6) #x3F))) (out (logior #x80 (logand code #x3F))))))
     c))
 
+(defvar *listener-colors* '((:prompt . "33") (:input . "32") (:output . "35"))
+  "The colors of the listener's prompt, of what is typed on the console and of what Lisp prints, as the parameters of ANSI's
+ESC [ ... m (D224).  A kind without an entry is not colored, and with NIL nothing is.")
+
+(defvar *listener-colored* nil "Whether SET-LISTENER-COLOR's last color is in force (boot state).")
+
+(defun write-color (parameters)
+  "Send the console ESC [ PARAMETERS m, past the stream's column, which FRESH-LINE looks at: it takes no room."
+  (map nil #'write-utf-8 (format nil "~C[~Am" (code-char 27) parameters)))
+
+(defun set-listener-color (kind)
+  "Print from now on in the color *LISTENER-COLORS* has for KIND, or in the usual one if it has none.  NIL if there was
+nothing to send."
+  (let ((parameters (cdr (assoc kind *listener-colors*))))
+    (when (or parameters *listener-colored*)
+      (setq *listener-colored* (and parameters t))
+      (write-color (if parameters (format nil "0;~A" parameters) 0))
+      t)))
+
+(defun end-color ()
+  "Go back from a color to that of Lisp's output, or to the usual one where that has none."
+  (unless (set-listener-color :output) (write-color 0)))
+
 (defun make-console ()
   "Create a UTF-8 console stream that reports end of input until reading is enabled."
   (let ((s (make-console-stream)))
@@ -445,6 +468,8 @@ Keep explicit Lisp syntax, numeric literals and standalone bound variables."
     (let ((last-entry (nthcdr 63 *console-history*)))
       (when last-entry (setf (cdr last-entry) nil))))
   (when automatic (setq *console-line-ending* :auto))
+  ;; before the newline: tests and scripts look for output at the start of a line
+  (set-listener-color :output)
   (write-utf-8 #\Newline)
   (when (and *listener-reading* (not automatic)
              (or (not (eq *listener-reading* :start))
@@ -461,7 +486,7 @@ Keep explicit Lisp syntax, numeric literals and standalone bound variables."
   "Edit a physical line before making it available to the reader. LEFT is in reverse order;
 RIGHT starts at the cursor. Both lists may share tails with saved history positions."
   (let ((left nil) (right nil) (killed nil)
-        (older (and *listener-reading* *console-history*)) (newer nil))
+        (older (and *listener-reading* *console-history*)) (newer nil) (colored nil))
     (flet ((erase-left (rest)
              (let ((n (- (length left) (length rest))))
                (when (plusp n)
@@ -482,6 +507,11 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
                        (:auto (and (or *listener-reading* *prompt-reading*) (member key '(10 13)))))))
           (setq *console-line-ending* (when (eql key 13) :cr))
           (unless skip
+            ;; not before the first key: a prompt is known by being the last output (D216); and NIL is a key
+            ;; that scrolled back, which any output would undo
+            (when (and key (not colored))
+              (setq colored t)
+              (set-listener-color :input))
             (case key
               ((10 13)
                (console-echo-chars right)
@@ -497,7 +527,7 @@ RIGHT starts at the cursor. Both lists may share tails with saved history positi
                    (console-redraw-tail right width))))
               ((4 :delete)
                (cond (right (let ((width (console-width (list (pop right))))) (console-redraw-tail right width)))
-                     ((and (eql key 4) (null left)) (return-from console-read-line-chars :eof))))
+                     ((and (eql key 4) (null left)) (set-listener-color :output) (return-from console-read-line-chars :eof))))
               (11 (when right (setq killed right right nil) (console-redraw-tail nil (console-width killed))))
               (21 (erase-left nil))
               (23 (erase-left (member #\Space (member-if-not (lambda (c) (char= c #\Space)) left))))

@@ -4388,3 +4388,20 @@ output got the debugger's text in it, and one that read from a string had the de
 **Decision.** `run-debugger` and the stepper's `step-command` bind `*standard-input*`, `*standard-output*` and
 `*error-output*` to `*debug-io*`, the console unless something binds it. Forms typed at the prompt use these streams as well. The
 program has its own streams again when it goes on. A script that feeds the stepper commands binds `*debug-io*`.
+
+## D224. The listener's colors (D208, D216)
+
+**Problem.** The prompt, what was typed and what Lisp printed looked alike.
+
+**Decision.** `*listener-colors*` gives `:prompt` (yellow), `:input` (green) and `:output` (magenta) their parameters; NIL turns
+the colors off.
+- **Input** is any line edited on the console, also one a program or the debugger reads. Its color starts at the first key, so
+  that a prompt stays the last output, by which scripts and tests know it, and Page Up is not undone.
+- **Output** starts before the newline that ends the input, so that text at the start of a line stays there, and again before
+  the values, as the program may have changed the color. The debugger's colored text goes back to it, not to the usual color.
+- **The prompt's** color goes out before `fresh-line`. At column 0 it still comes between the newline and the prompt, so the
+  Hyper-V tests look for `CL-USER> ` without the newline.
+- The listener's end sets the usual color again.
+
+**Limits.** What is printed before the first prompt has the usual color. A program that ends its own color with `ESC [ 0 m` prints
+the rest of its output in the usual one. The debugger's prompt keeps its red.
