@@ -42,8 +42,7 @@ EXECUTABLE-KERNEL, which the target saves itself with, makes of KERNEL, then IMA
   "The PE32+ file that LAP writes of SECTIONS (LAP's PE-SECTIONs) with the entry point ENTRY-RVA and DIRECTORIES,
 a list of (index rva size), for SUBSYSTEM.  Its header says whether it is a DLL, and whether its relocations were
 STRIPPED?, which LAP says of programs only."
-  (let ((file (merge-pathnames (format nil "djos-pe-~D.bin" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-pe" "bin")))
     (unwind-protect
          (progn
            (with-open-file (s file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
@@ -102,7 +101,7 @@ or NIL for the truth, and an entry is (type offset)."
         (next (rest rest) (rest lengths) (+ at (first lengths)))))
     octets))
 
-(defun pe-library (library program exports &key stripped? relocations (image-base #x140000000))
+(defun pe-library (library program exports &key stripped? relocations)
   "The DLL named LIBRARY, without an entry point, of the LAP code PROGRAM, which must not depend on where it is.
 EXPORTS are (ordinal name target), TARGET a label of PROGRAM or a forwarder.  RELOCATIONS are the blocks of its
 relocation table (PE-RELOCATION-SECTION); without them it has none, and its header says so when it is STRIPPED?."
@@ -116,7 +115,7 @@ relocation table (PE-RELOCATION-SECTION); without them it has none, and its head
       (pe-octets (append (list (lap::make-pe-section ".text" #x1000 code #x60000020)
                                (lap::make-pe-section ".edata" #x2000 edata #x40000040))
                          (and reloc (list (lap::make-pe-section ".reloc" #x3000 reloc #x42000040))))
-                 0 image-base :console
+                 0 #x140000000 :console
                  (append (list (list 0 #x2000 (length edata))) (and reloc (list (list 5 #x3000 (length reloc)))))
                  :dll? t :stripped? stripped?))))
 

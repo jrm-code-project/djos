@@ -21,14 +21,14 @@ external test suites.")
 (lap:deflapconstant clc-card-dirty (symbol-value djos-constants:+card-dirty+))
 
 (lap:deflapmacro clc-pa-enter ()
-  '(add :qword clc-pa-depth 1))
+  `(add :qword ,(thread-operand +pa-offset+) 1))
 
 (lap:deflapmacro clc-pa-leave (slow done)
-  `((sub :qword clc-pa-depth 1)
+  `((sub :qword ,(thread-operand +pa-offset+) 1)
     (jne ,done)
-    (cmp :qword clc-preemption-pending 0)
+    (cmp :qword ,(thread-operand #.(djos-constants:thread-offset :preemption-pending)) 0)
     (jne ,slow)
-    (cmp :qword clc-interrupt-pending 0)
+    (cmp :qword ,(thread-operand #.(djos-constants:thread-offset :interrupt-pending)) 0)
     (je ,done)
     (:label ,slow)
     (call :generic-pa-yield)
@@ -43,15 +43,12 @@ external test suites.")
     (lea ,scratch ,address)
     (clc-mark-card ,scratch)))
 
-(defconstant +error-handler-slot+ 11
-  "Static root slot of the Lisp function the runtime routines call on an error:
-(handler code datum extra); codes in *ERROR-CODES*.")
-
 (defparameter *error-codes*
   '((:type-error . 0) (:undefined-function . 1) (:unbound-variable . 2) (:arity-error . 3)
     (:not-a-function . 4) (:no-catch . 5) (:dead-exit . 6) (:tls-exhausted . 7)
     (:stack-exhausted . 8) (:heap-exhausted . 9))
-  "Map compiler error keywords to the numeric codes passed to the target Lisp error handler. Keep
+  "Map compiler error keywords to the numeric codes passed to the target Lisp error handler, the static root
+:RUNTIME-ERROR, a function (handler code datum extra). Keep
 these values in sync with the runtime's dispatch.")
 
 (defconstant +stack-rearm-bytes+ (* 16 1024)
@@ -67,7 +64,7 @@ registered."
 Without a handler, prints MESSAGE-LABEL's string and aborts."
   (let ((none (new-label "NOHANDLER")))
     `((push :rax) (push :r8)
-      (mov :r9 ,(+ djos-constants:+static-base+ 1024 (* 8 +error-handler-slot+)))
+      (mov :r9 ,(djos-constants:static-root-address :runtime-error))
       (mov :r9 (@ :r9))
       (mov :r10d :r9d) (and :r10d ,djos-constants:+lowtag-mask+)
       (cmp :r10d ,djos-constants:+fun-lowtag+) (jne ,none)
@@ -177,7 +174,7 @@ if it is no fixnum."
     (mov :r9 (@ :r9))
     (jmp :clc-unwind-check)
     (:label :clc-unwind-start)
-    (add :dword ,(thread-operand +interrupt-mask-offset+) 1)
+    ,(mask-interrupts)
     (:label :clc-unwind-loop)
     (mov :r9 ,(thread-operand +chain-offset+))
     (test :r8b 6) (je :clc-unwind-entry)
@@ -585,13 +582,17 @@ binding, multiple values and nonlocal transfers.  The second value is the litera
 ;;; ------------------------------------------------------------------------------------------
 ;;; Constant building
 
+(defun uninterned? (x)
+  "Whether X is a symbol without a home package, which the loader makes afresh for each unit."
+  (and (symbolp x) (null (symbol-package x))))
+
 (defun uninterned-symbols-in (constants)
   "Collect uninterned symbols in reverse discovery order, visiting shared subtrees only once
 across the entire unit. Interned symbols and other atomic constants need no table entries."
   (let ((seen (make-hash-table :test #'eq)) (symbols nil))
     (labels ((visit (x)
                (when (and (or (consp x) (simple-vector-p x)
-                              (and (symbolp x) x (not (eq x t)) (null (symbol-package x))))
+                              (uninterned? x))
                           (not (gethash x seen)))
                  (setf (gethash x seen) t)
                  (cond ((consp x) (visit (car x)) (visit (cdr x)))
@@ -678,7 +679,7 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
            (n (length constants)))
       (labels ((ref (x)
                  (cond ((immediate-constant? x) (const x))
-                       ((and (symbolp x) (null (symbol-package x)))
+                       ((uninterned? x)
                         (make-prim-node 'svref (list (make-ref-node vector-var) (const (gethash x *unit-constants*)))))
                        (t (build x))))
                (build-top (x)
@@ -706,20 +707,18 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
                                                                                            (list (make-ref-node tmp) (const i) (ref (svref x i))))
                                                                            sets)))
                                                                  (list (make-ref-node tmp)))))))
-                       ((and (consp x) (eq (car x) :ltv)) +nil-node+)
                        ((typep x '(or integer ratio double-float complex))
                         (multiple-value-bind (widetag elements) (number-constant-layout x)
-                          (object x widetag elements)))
+                          (object widetag elements)))
                        ((stringp x)
                         ;; a string with characters from 256 up (the others are literals in the
                         ;; code): a SIMPLE-CHARACTER-STRING, a word per character
-                        (object x (djos-constants:widetag :simple-character-string) (coerce x 'list)))
+                        (object (djos-constants:widetag :simple-character-string) (coerce x 'list)))
                        (*skip-failing-forms*
                         (push (cons x "undumpable constant") *skipped-forms*)
                         +nil-node+)
                        (t (error "CLC cannot yet dump the constant ~S" x))))
-               (object (x widetag elements)
-                 (declare (ignore x))
+               (object (widetag elements)
                  (let ((tmp (make-var (gensym "N") nil builder)))
                    (make-bind-node (list tmp)
                                    (list (make-prim-node (sys "%MAKE-OBJECT") (list (const widetag) (const (length elements)))))
@@ -739,13 +738,13 @@ Reverse prefix order lets the loader rebuild even long lists without recursion."
                                 (let ((i -1))
                                   (mapcan (lambda (x)
                                             (incf i)
-                                            (when (and (symbolp x) x (null (symbol-package x)))
+                                            (when (uninterned? x)
                                               (list (make-prim-node (sys "%SVSET") (list (make-ref-node vector-var) (const i) (build x))))))
                                           constants))
                                 (let ((i -1))
                                   (mapcan (lambda (x)
                                             (incf i)
-                                            (unless (or (and (symbolp x) x (null (symbol-package x)))
+                                            (unless (or (uninterned? x)
                                                         (and (consp x) (eq (car x) :ltv)))
                                               (list (make-prim-node (sys "%SVSET") (list (make-ref-node vector-var) (const i) (build-top x))))))
                                           constants))
@@ -982,10 +981,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
             (dolist (chunk chunks) (setf code (nconc chunk code)))
             (setf top-code (nconc top-code code)))
           (append
-           `((:alias clc-pa-depth (@ (+ :r13 (symbol-value +pa-offset+))))
-             (:alias clc-preemption-pending (@ (+ :r13 ,(djos-constants:thread-offset :preemption-pending))))
-             (:alias clc-interrupt-pending (@ (+ :r13 ,(djos-constants:thread-offset :interrupt-pending))))
-             (:align 16)
+           `((:align 16)
              (:global ,entry)
              (:label ,entry)
              (push :rbp)

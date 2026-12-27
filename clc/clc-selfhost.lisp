@@ -109,6 +109,22 @@ at zero, alias DJOS-LAP to LAP and emit macro definitions for target loading."
                                        (read-target-source (compiler-source-text)))
                                  :name "COMPILER")))
 
+(defvar *compiler-fasl* nil
+  "COMPILER-FASL's result, made once per process; clear it to force a rebuild.")
+
+(defun compiler-fasl ()
+  "The stage-0 compiler as a FASL bundle, /warm/compiler.fasl."
+  (unless *compiler-fasl*
+    (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
+    (setf *compiler-fasl* (fasl-bundle (list (host-compiler-unit)))))
+  *compiler-fasl*)
+
+(defun compiler-files (script)
+  "The initrd files of a boot that runs SCRIPT, text, as /src/script.lisp with the compiler: its source and COMPILER-FASL."
+  (list (cons "/src/script.lisp" script)
+        (cons "/src/compiler.lisp" (compiler-source-text))
+        (cons "/warm/compiler.fasl" (compiler-fasl))))
+
 (defun run-initrd-script-form (name)
   "The runtime's last form: reads and evaluates the initrd file NAME, form by form, on the target."
   `(progn (in-package "DJOS-CL-USER")
@@ -124,26 +140,16 @@ is true and a single runtime unit otherwise.  Return serial output from the
 boot harness, passing EXPECT as its marker and TIMEOUT in seconds."
   (when *genesis-boot*
     ;; genesis (D43) loads the warm runtime modules, then the stage-0 compiler, then the script's unit
-    (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
-    (let ((compiler (host-compiler-unit)))
-      (return-from selfhost-boot
-        (boot-split (list (run-initrd-script-form "/src/script.lisp"))
-                    :unit-name "SCRIPT" :timeout timeout :expect expect :memory 4096
-                    :dma-pool-bytes *selfhost-dma-pool-bytes*
-                    :extra-files (append (list (cons "/src/script.lisp" script)
-                                               (cons "/src/compiler.lisp" (compiler-source-text))
-                                               (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
-                                         extra-files)))))
+    (return-from selfhost-boot
+      (boot-split (list (run-initrd-script-form "/src/script.lisp"))
+                  :unit-name "SCRIPT" :timeout timeout :expect expect :memory 4096
+                  :dma-pool-bytes *selfhost-dma-pool-bytes*
+                  :extra-files (append (compiler-files script) extra-files))))
   (let* ((runtime (djos-clc::unit-object-bytes (append (runtime-forms) (list (run-initrd-script-form "/src/script.lisp")))
                                                :name "RT" :runtime t))
-         (compiler (host-compiler-unit))
-         (initrd (initrd-bytes (append (list (cons "/src/script.lisp" script)
-                                             (cons "/src/compiler.lisp" (compiler-source-text))
-                                             (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
-                                       extra-files))))
-    (format t "~&; runtime ~D bytes, stage-0 compiler ~D bytes, initrd ~D bytes~%"
-            (length runtime) (length compiler) (length initrd))
-    (boot-bundle (member-frame runtime 0) :timeout timeout :expect expect :initrd initrd
+         (initrd (initrd-bytes (append (compiler-files script) extra-files))))
+    (format t "~&; runtime ~D bytes, initrd ~D bytes~%" (length runtime) (length initrd))
+    (boot-bundle (fasl-bundle (list runtime)) :timeout timeout :expect expect :initrd initrd
                  :memory 2048 :dma-pool-bytes (* 96 1024 1024))))
 
 (defparameter *fixed-point-script*
@@ -261,8 +267,8 @@ binding's record, pushed arguments).  Found when corpus specials saw a binding n
 ASSEMBLE-PE-EXECUTABLE for the genesis kernel, with and without the console, and for the listener
 disk's kernel, which also looks for an image (D67)."
   (dolist (options '((:console nil) (:console t) (:console t :image-file "\\djos.core")))
-    (let ((bundle (member-frame (djos-clc::asm-object-bytes
-                                 '((:global :probe) (:label :probe) (call :generic-gc) (ret))) 0)))
+    (let ((bundle (fasl-bundle (list (djos-clc::asm-object-bytes
+                                      '((:global :probe) (:label :probe) (call :generic-gc) (ret)))))))
       (uiop:with-temporary-file (:pathname pathname :prefix "clc-asm-kernel-" :type "efi")
         (apply #'djos-kernel::build-kernel! pathname :bundle bundle :warm :esp options)
         (is (equalp (read-octets-file pathname)
@@ -630,12 +636,9 @@ macros; a function redefined, undefined or advised since, or not declaimed, is c
 (format t \"~&FILES-AGAIN ~S~%\" (ib-shape 8))
 "
                  :extra-files *inline-files*)))
-    (has output "FILES-CALLS ((2 20 7) (:BELOW -1) (2 3 7) T 3)")
-    (has output "FILES-KEPT (2 20 7) (:NEW 3 NIL) (:NEW 4)")
+    (has output "FILES-CALLS ((2 20 7) (:BELOW -1) (2 3 7) T 3)" "FILES-KEPT (2 20 7) (:NEW 3 NIL) (:NEW 4)")
     (is (not (search "FILES-ADVISED (5)" output)))
-    (has output "FILES-ADVISED (6)")
-    (has output "FILES-SET (:SET 7) (:NEW 2 NIL)")
-    (has output "FILES-AGAIN (:SHAPE 8)")))
+    (has output "FILES-ADVISED (6)" "FILES-SET (:SET 7) (:NEW 2 NIL)" "FILES-AGAIN (:SHAPE 8)")))
 
 (test native-compile-file
   "Boot stage 0 and exercise native COMPILE-FILE and FASLOAD on the guest.
@@ -710,12 +713,8 @@ and that no label of the compiled file stays behind as a keyword."
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
     (is (search "RESTRICTED 104 T" output) "~A" (text-tail output 1500))
     (is (search "LOAD-FORM (QUOTE NAMESPACE) T T" output) "~A" (text-tail output 1500))
-    (is (search "WIDE-NAMES T NIL T" output) "~A" output)
-    (is (search "SYMBOL-MACROS (NIL T) 42" output) "~A" output)
-    (is (search "EMPTY-OPTIONS 42 43" output) "~A" output)
-    (is (search "INHERITED-SLOTS (A . 42) T :JSON" output) "~A" output)
-    (is (search "COMPILER-LET 42 NIL" output) "~A" output)
-    (is (search "OFFSETS 2 11 11" output) "~A" output)
+    (has output "WIDE-NAMES T NIL T" "SYMBOL-MACROS (NIL T) 42" "EMPTY-OPTIONS 42 43"
+                "INHERITED-SLOTS (A . 42) T :JSON" "COMPILER-LET 42 NIL" "OFFSETS 2 11 11")
     (is (search "LAP-SWAP 78563412" output))
     (is (search "LAP-STORES (11 . 22)" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (text-tail output))))

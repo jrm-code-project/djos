@@ -216,9 +216,7 @@ order, first thing in its body): a list of (var . closure-node).  Else NIL."
       (and (set-node? node) (member (set-node/var node) vars) t)
       (and (value-cell-node? node) (member (value-cell-node/var node) vars) t)
       (and (closure-node? node) (refers-to-any? (fn/body (closure-node/fn node)) vars))
-      (block children
-        (map-children (lambda (child) (when (refers-to-any? child vars) (return-from children t))) node)
-        nil)))
+      (some-child? (lambda (child) (refers-to-any? child vars)) node)))
 
 (defun remove-functions (node doomed)
   "The BIND NODE without the local functions DOOMED (variables of its own), their bindings and
@@ -240,8 +238,7 @@ their assignments (at the head of its body)."
   "True if FN's body can replace a call of FN with NARGS arguments: its lambda list accepts them,
 and its frame primitives have constant indexes."
   (and (not (fn/raw fn))
-       (>= nargs (fn/nreq fn))
-       (or (fn/rest? fn) (<= nargs (+ (fn/nreq fn) (fn/nopt fn))))
+       (accepts-count? fn nargs)
        (labels ((ok? (node)
                   (and (or (not (prim-node? node))
                            (not (member (prim-node/name node) *frame-primitive-names*))
@@ -250,9 +247,7 @@ and its frame primitives have constant indexes."
                              (and (const-node? index) (typep (const-node/value index) '(integer 0)))))
                        ;; a closure's frame primitives read its own frame
                        (or (closure-node? node)
-                           (block children
-                             (map-children (lambda (child) (unless (ok? child) (return-from children nil))) node)
-                             t)))))
+                           (not (some-child? (lambda (child) (not (ok? child))) node))))))
          (ok? (fn/body fn)))))
 
 (defun inline-body (fn args)
@@ -276,10 +271,8 @@ bound to ARGS."
                                 ((eq name 'djos-system::%arg-supplied?) (make-const-node (< k n)))
                                 (t (rest-list (nthcdr k temps)))))
                         (map-node #'rewrite node))))
-                 ((:bind) (dolist (v (bind-node/vars node)) (setf (var/owner v) owner)) (map-node #'rewrite node))
-                 ((:mvbind) (dolist (v (mvbind-node/vars node)) (setf (var/owner v) owner)) (map-node #'rewrite node))
-                 ((:block) (setf (blk/owner (block-node/blk node)) owner) (map-node #'rewrite node))
-                 ((:tagbody) (setf (tb/owner (tagbody-node/tb node)) owner) (map-node #'rewrite node))
+                 ((:bind :mvbind) (dolist (v (node-variables node)) (setf (var/owner v) owner)) (map-node #'rewrite node))
+                 ((:block :tagbody) (setf (exit-scope/owner (node-exit-scope node)) owner) (map-node #'rewrite node))
                  ((:closure) (setf (fn/parent (closure-node/fn node)) owner) node)
                  (t (map-node #'rewrite node)))))
       (let ((body (rewrite (fn/body fn))))
@@ -291,8 +284,7 @@ bound to ARGS."
 (defun count-uses (node)
   "Sets the use counts of the variables bound and the blocks in NODE (closures included)."
   (case (node/kind node)
-    ((:bind) (dolist (v (bind-node/vars node)) (setf (var/uses v) 0)))
-    ((:mvbind) (dolist (v (mvbind-node/vars node)) (setf (var/uses v) 0)))
+    ((:bind :mvbind) (dolist (v (node-variables node)) (setf (var/uses v) 0)))
     ((:block) (setf (blk/returns (block-node/blk node)) 0))
     ((:ref) (incf (var/uses (ref-node/var node))))
     ((:set) (incf (var/uses (set-node/var node))))
@@ -372,9 +364,7 @@ difference to INIT, or INIT to it; else NIL."
 (defun assigns? (node var)
   "Does NODE itself, apart from the functions it makes, assign VAR?"
   (or (and (set-node? node) (eq (set-node/var node) var))
-      (block children
-        (map-children (lambda (child) (when (assigns? child var) (return-from children t))) node)
-        nil)))
+      (some-child? (lambda (child) (assigns? child var)) node)))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Clearing the analysis
@@ -383,10 +373,8 @@ difference to INIT, or INIT to it; else NIL."
   "Empties the analysis fields of the bindings in NODE and of the functions it makes closures of."
   (flet ((clear-var (var) (setf (var/captured var) nil (var/assigned var) (and (var/shared var) t))))
     (case (node/kind node)
-      ((:bind) (mapc #'clear-var (bind-node/vars node)))
-      ((:mvbind) (mapc #'clear-var (mvbind-node/vars node)))
-      ((:block) (let ((blk (block-node/blk node))) (setf (blk/nonlocal blk) nil (blk/idvar blk) nil)))
-      ((:tagbody) (let ((tb (tagbody-node/tb node))) (setf (tb/nonlocal tb) nil (tb/idvar tb) nil)))
+      ((:bind :mvbind) (mapc #'clear-var (node-variables node)))
+      ((:block :tagbody) (let ((scope (node-exit-scope node))) (setf (exit-scope/nonlocal scope) nil (exit-scope/idvar scope) nil)))
       ((:return) (setf (return-node/id node) nil))
       ((:go) (setf (go-node/id node) nil))
       ((:closure)

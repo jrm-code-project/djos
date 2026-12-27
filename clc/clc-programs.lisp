@@ -18,7 +18,7 @@ binary used by the process and volume tests.  BUSYBOX-OCTETS checks the pin befo
 
 (defun sha256-hex (octets)
   "The SHA-256 of OCTETS (a vector of bytes) as 64 lower-case hex digits."
-  (format nil "~(~{~2,'0X~}~)" (coerce (djos-system::sha256-octets octets) 'list)))
+  (octets-hex (djos-system::sha256-octets octets)))
 
 ;;; Files pinned by their SHA-256, fetched once into build/
 
@@ -111,11 +111,11 @@ build/go/ when its source is newer."
 (test sha256-matches-fips
   "Check SHA256-HEX against known digests for the empty input, abc and the 56-byte
 FIPS example whose padding requires a second compression block."
-  (is (string= (sha256-hex (map 'vector #'char-code "abc"))
+  (is (string= (sha256-hex (text-octets "abc"))
                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
   (is (string= (sha256-hex #())
                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
-  (is (string= (sha256-hex (map 'vector #'char-code "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+  (is (string= (sha256-hex (text-octets "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")))
 
 ;;; busybox on FAT32 and LFS
@@ -165,13 +165,13 @@ Use this to compare wc output without depending on numeric column padding."
 host computes, and `echo` writes a file that Lisp then reads."
   (let* ((busybox (busybox-octets))
          (directory (uiop:temporary-directory))
-         (fat (merge-pathnames (format nil "djos-bb-fat-~D.img" (random 1000000 (make-random-state t))) directory))
-         (lfs (merge-pathnames (format nil "djos-bb-lfs-~D.img" (random 1000000 (make-random-state t))) directory))
+         (fat (temporary-path "djos-bb-fat" "img" directory))
+         (lfs (temporary-path "djos-bb-lfs" "img" directory))
          (readme (format nil "hello from the host~%second line, five words~%"))
          (big (fat-test-pattern 100000))
          (poem (format nil "one two three~%four five~%~%six~%")))
     (djos-disk-image:write-disk-image
-     fat (list (cons "README.TXT" (map 'vector #'char-code readme))
+     fat (list (cons "README.TXT" (text-octets readme))
                (cons "BIG.BIN" big)
                (cons "bin/busybox" busybox))
      :size-mib 64)
@@ -202,10 +202,7 @@ host computes, and `echo` writes a file that Lisp then reads."
                           (djos-system::unmount))
                         :timeout 600 :memory 1024
                         ;; SMEP and SMAP on: the kernel reaches ring 3's memory only through frames
-                        :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring fat))
-                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"
-                                              "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring lfs))
-                                              "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
+                        :qemu-arguments (append '("-cpu" "max") (virtio-disk-arguments fat) (virtio-disk-arguments lfs :id "blk1")))))
            (let ((results (busybox-results output)))
              (flet ((ran (arguments status text &key fields)
                       "Check status and output for ARGUMENTS, ignoring field padding when FIELDS is true."
@@ -272,8 +269,7 @@ goroutine's alternate stack, rt_sigreturn) all work, and its lines match what th
              "Return the log from GO-START, or its last 4000 characters if startup failed."
              (text-from output "GO-START")))
       (unless (search "GO-DONE" output) (format t "~&~A~%" (tail)))
-      (dolist (line '("GO-CPUS 4" "GO-SIEVE 500 3571" "GO-CHURN 640000" "GO-MUTEX 160000"
-                      "GO-TIMERS true true true" "GO-PREEMPT true" "GO-GC true" "GO-DONE"
-                      "GO-STATUS (0 NIL)" "GO-LISP-COLLECTIONS T"))
-        (has output line))
+      (has output "GO-CPUS 4" "GO-SIEVE 500 3571" "GO-CHURN 640000" "GO-MUTEX 160000"
+                  "GO-TIMERS true true true" "GO-PREEMPT true" "GO-GC true" "GO-DONE"
+                  "GO-STATUS (0 NIL)" "GO-LISP-COLLECTIONS T")
       (is (not (search "DJOS lacks system call" output)) "~A" (tail)))))

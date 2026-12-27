@@ -104,7 +104,7 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
                    (djos-system::%io-out32 #xCF8 #x80000000)
                    (format t "~&KP-PCI ~X~%" (logand (djos-system::%io-in32 #xCFC) #xFFFF)))
                  :timeout 300)))
-    (is (search "KP-COUNT T 1" output) "~A" output)
+    (has output "KP-COUNT T 1")
     (is (search "KP-PROMOTE (0 1 2 3 3) (1 2 3) 0" output))
     (is (search "KP-IMMEDIATE -1 -1 -1" output))
     (is (search "KP-OBJECT-SET 42 42" output))
@@ -136,13 +136,13 @@ bigger than the arena is \"arena exhausted\"."
         (exhausted (boot-split '((in-package "DJOS-CL-USER")
                                  (format t "~&KS-HUGE ~S~%" (length (make-array 30000000))))
                                :expect "arena exhausted" :timeout 120)))
-    (is (search "KS-BEFORE" panic) "~A" panic)
+    (has panic "KS-BEFORE")
     (is (search "DJOS: PANIC: exception 6" panic))
     (is (not (search "KS-AFTER" panic)))
-    (is (search "CONTROL-STACK-EXHAUSTED: Control stack exhausted" overflow) "~A" overflow)
-    (is (not (search "DJOS: stack overflow" overflow)) "~A" overflow)
+    (has overflow "CONTROL-STACK-EXHAUSTED: Control stack exhausted")
+    (lacks overflow "DJOS: stack overflow")
     (is (not (search "KS-DEEP" overflow)))
-    (is (search "DJOS: arena exhausted" exhausted) "~A" exhausted)
+    (has exhausted "DJOS: arena exhausted")
     (is (not (search "KS-HUGE" exhausted)))))
 
 (test stack-guards
@@ -206,16 +206,12 @@ Afterwards the timer still ticks, threads still run, the heap verifies and only 
              (format t "~&SG-VERIFY ~S~%SG-THREADS ~D~%"
                      (djos-system::gc-verify) (djos-system::interrupt-field 88)))
            :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (is (search "SG-GC (:OK :DIED :DIED :DIED :DIED)" output) "~A" output)
-    (is (search "SG-CONS (300000 :DIED :DIED)" output) "~A" output)
-    (is (search "SG-INTERRUPT :DIED" output) "~A" output)
-    (is (search "SG-LISP (:DIED :DIED :DIED)" output) "~A" output)
-    (is (search "SG-ROUNDS 30" output) "~A" output)
+    (has output "SG-GC (:OK :DIED :DIED :DIED :DIED)" "SG-CONS (300000 :DIED :DIED)" "SG-INTERRUPT :DIED"
+                "SG-LISP (:DIED :DIED :DIED)" "SG-ROUNDS 30")
     (is (< 100 (or (output-number "SG-TICKS" output) 0)) "~A" output)
-    (is (search "SG-WORK (200000 200000 200000 200000)" output) "~A" output)
-    (is (search "SG-VERIFY 0" output) "~A" output)
+    (has output "SG-WORK (200000 200000 200000 200000)" "SG-VERIFY 0")
     (is (eql 1 (output-number "SG-THREADS" output)) "~A" output)
-    (is (not (search "DJOS: stack overflow" output)) "~A" output)
+    (lacks output "DJOS: stack overflow")
     (is (search "DJOS: compiled code returned" output))))
 
 (test stack-exhausted
@@ -277,13 +273,11 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
     (let ((caught "(:CAUGHT \"CONTROL-STACK-EXHAUSTED\" 0)"))
       (is (search (format nil "SE-MAIN (T ~A T ~A :CLEANED ~A :GLOBAL T ~A T)" caught caught caught caught) output) "~A" output)
       (is (search (format nil "SE-THREAD (T ~A T ~A :CLEANED ~A :GLOBAL T ~A T)" caught caught caught caught) output) "~A" output)
-      (is (search "SE-UNHANDLED :DIED" output) "~A" output)
-      (is (search "failed: Control stack exhausted" output) "~A" output)
-      (is (search "SE-AGAIN :DIED" output) "~A" output)
+      (has output "SE-UNHANDLED :DIED" "failed: Control stack exhausted" "SE-AGAIN :DIED")
       (is (search (format nil "SE-AFTER ~A 3" caught) output) "~A" output))
-    (is (search "SE-VERIFY 0" output) "~A" output)
+    (has output "SE-VERIFY 0")
     (is (eql 1 (output-number "SE-THREADS" output)) "~A" output)
-    (is (not (search "DJOS: stack overflow" output)) "~A" output)
+    (lacks output "DJOS: stack overflow")
     (is (search "DJOS: compiled code returned" output))))
 
 (test hash-table-literal
@@ -302,7 +296,7 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                                      (eq nested (gethash :self nested))
                                      (eq other (gethash :other nested))
                                      (hash-table-count other) (hash-table-test other))))))))
-      (is (search "HASH (42 T T T 0 EQ)" output) "~A" output))))
+      (has output "HASH (42 T T T 0 EQ)"))))
 
 (test packed-integer-tree
   "Large literal tables preserve strings, symbol identity, nesting and the fixnum/bignum boundary."
@@ -314,7 +308,7 @@ recurses again ends the thread through the kernel's reserves (D114).  The machin
                     (defvar *packed-table* ',table)
                     (format t "~&TABLE ~S ~S~%" (length *packed-table*)
                             (every (lambda (r) (equal r ',row)) *packed-table*))))))
-    (is (search "TABLE 4096 T" output) "~A" output)))
+    (has output "TABLE 4096 T")))
 
 (test heap-exhausted
   "Filling the heap with live data signals HEAP-EXHAUSTED, a STORAGE-CONDITION, in the allocating
@@ -340,12 +334,9 @@ following collection ends the episode, and the heap can be filled and recovered 
              (format t "~&HE-AFTER ~S~%" (length (make-array 1000)))
              (format t "~&HE-VERIFY ~S~%" (djos-system::gc-verify)))
            :timeout 600)))
-    (is (search "HE-ONE (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
-    (is (search "HE-YOUNG 3" output) "~A" output)
-    (is (search "HE-TWO (:CAUGHT \"HEAP-EXHAUSTED\" T)" output) "~A" output)
-    (is (search "HE-AFTER 1000" output) "~A" output)
-    (is (search "HE-VERIFY 0" output) "~A" output)
-    (is (not (search "DJOS: arena exhausted" output)) "~A" output)))
+    (has output "HE-ONE (:CAUGHT \"HEAP-EXHAUSTED\" T)" "HE-YOUNG 3" "HE-TWO (:CAUGHT \"HEAP-EXHAUSTED\" T)"
+                "HE-AFTER 1000" "HE-VERIFY 0")
+    (lacks output "DJOS: arena exhausted")))
 
 (test data-no-execute
   "D107, D108: static space, the arena and the DMA pool's buffers are no-execute, and code memory is
@@ -375,16 +366,12 @@ at its own address."
                               (format t "~&NX-STATIC ~S~%"
                                       (on-thread (lambda () (call-address #.djos-constants:+nil-address+))))
                               (format t "~&NX-AFTER ~S~%" (+ 1 2))))))
-    (is (search "NX-CODE T :RETURNED :DIED" output) "~A" output)
-    (is (search "NX-CODE-BYTE C3" output) "~A" output)
-    (is (search "NX-DMA :DIED" output) "~A" output)
-    (is (search "NX-HEAP :DIED 195" output) "~A" output)
-    (is (search "NX-STATIC :DIED" output) "~A" output)
+    (has output "NX-CODE T :RETURNED :DIED" "NX-CODE-BYTE C3" "NX-DMA :DIED" "NX-HEAP :DIED 195"
+                "NX-STATIC :DIED")
     ;; each by a page fault (without D107, the heap's RET returns and NIL's words are an invalid opcode)
-    (is (= 4 (let next ((p (search "DJOS: a thread took exception 14" output)) (n 0))
-               (if p (next (search "DJOS: a thread took exception 14" output :start2 (1+ p)) (1+ n)) n)))
+    (is (= 4 (count-matches "DJOS: a thread took exception 14" output))
         "~A" output)
-    (is (search "NX-AFTER 3" output) "~A" output)))
+    (has output "NX-AFTER 3")))
 
 (test iommu
   "D110: under QEMU's intel-iommu, IOMMU-START finds the VT-d unit in the DMAR table and turns
@@ -395,10 +382,8 @@ the same); the disk reads again afterwards.  D111: virtio-blk and virtio-net wit
 (VIRTIO_F_ACCESS_PLATFORM accepted) work through the domain, a disk write and read back and DHCP and a
 ping; a virtio-blk read into a frame outside the pool is a fault from the virtio function.  D113: the
 remapping tables are outside the DMA pool, and a read aimed at the root table is blocked."
-  (let ((file (merge-pathnames (format nil "djos-iommu-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
-    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (write-sequence (make-array (* 4096 512) :element-type '(unsigned-byte 8) :initial-element 7) out))
+  (let ((file (temporary-path "djos-iommu" "img")))
+    (write-octets-file file (make-array (* 4096 512) :element-type '(unsigned-byte 8) :initial-element 7))
     (unwind-protect
          (let ((output
                  (boot-split
@@ -464,22 +449,10 @@ remapping tables are outside the DMA pool, and a read aimed at the root table is
                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on,iommu_platform=on"
                         "-netdev" "user,id=net0"
                         "-device" "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on"))))
-           (has output "DJOS: IOMMU: 1 VT-d unit")
-           (has output "IOMMU 3 T T")
-           (has output "READ 55")
-           (has output "AHCI-OUTSIDE 12345678")
-           (has output "AGAIN 55")
-           (has output "FAULTS-CLEAR NIL")
-           (has output "TABLES-OUTSIDE T")
-           (has output "ROOT-KEPT T (T)")
-           (has output "ROOT-AGAIN 55")
-           (has output "BLK 7 T")
-           (has output "BLK-OUTSIDE 12345678 ((0 T T))")
-           (has output "BLK-AGAIN 7")
-           (has output "NET 10.0.2.15")
-           (has output "PING 2")
-           (has output "NET-FAULTS NIL")
-           (has output "DJOS: compiled code returned")
+           (has output "DJOS: IOMMU: 1 VT-d unit" "IOMMU 3 T T" "READ 55" "AHCI-OUTSIDE 12345678" "AGAIN 55"
+                       "FAULTS-CLEAR NIL" "TABLES-OUTSIDE T" "ROOT-KEPT T (T)" "ROOT-AGAIN 55" "BLK 7 T"
+                       "BLK-OUTSIDE 12345678 ((0 T T))" "BLK-AGAIN 7" "NET 10.0.2.15" "PING 2" "NET-FAULTS NIL"
+                       "DJOS: compiled code returned")
            (let ((p (search "DJOS: IOMMU:" output)))
              (when p (format t "~&; ~A~%" (subseq output p (position #\Newline output :start p))))))
       (delete-file-patiently file))))
@@ -552,18 +525,13 @@ traps in a thread inside one (D190): the kernel stops with its message."
                                      (djos-system::%lap () (nil :pa nil) (:data :byte #x0F #x0B))))))
                                (format t "~&KL-AFTER-TRAP~%"))
                              :expect "PANIC: exception 6" :timeout 60)))
-    (is (search "KL-FLAGS (1 0 0 1)" output) "~A" output)
-    (is (search "KL-ERROR (1 \"boom\")" output) "~A" output)
-    (is (search "KL-SIGNAL NIL" output) "~A" output)
-    (is (search "KL-OWN :OWN" output) "~A" output)
-    (is (search "KL-THROW (0 1)" output) "~A" output)
-    (is (search "KL-VALUES (1 2 3)" output) "~A" output)
+    (has output "KL-FLAGS (1 0 0 1)" "KL-ERROR (1 \"boom\")" "KL-SIGNAL NIL" "KL-OWN :OWN" "KL-THROW (0 1)"
+                "KL-VALUES (1 2 3)")
     (is (eql 8000 (output-number "KL-COUNT" output)) "~A" output)
-    (is (search "DJOS: a trap in a thread that holds the kernel lock (D190)" trapped) "~A" trapped)
-    (is (search "DJOS: PANIC: exception 6" trapped) "~A" trapped)
+    (has trapped "DJOS: a trap in a thread that holds the kernel lock (D190)" "DJOS: PANIC: exception 6")
     (is (not (search "KL-AFTER-TRAP" trapped)))
     (is (search "DJOS: compiled code returned" output))
-    (is (search "DJOS: a thread yielded or waited while it held the kernel lock (D96)" blocked) "~A" blocked)))
+    (has blocked "DJOS: a thread yielded or waited while it held the kernel lock (D96)")))
 
 ;;; ---- ACPI and the MADT (HAL.md H2, 6; D51)
 
@@ -585,12 +553,7 @@ it."
                                 (format t "~&NMI-LINT ~S~%" (mapcar #'second (djos-system::madt/nmis m)))
                                 (format t "~&COM1-VECTOR ~:[NONE~;SOME~]~%" (plusp (djos-system::console-interrupts-start)))))
                             :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (has output "DJOS: 2 CPUs online")
-    (has output "TABLES FACP APIC")
-    (has output "LAPIC FEE00000 PCAT T")
-    (has output "CPUS ((:APIC-ID 0 :ENABLED T :ONLINE T) (:APIC-ID 1 :ENABLED T :ONLINE T))")
-    (has output "IOAPICS ((4273995776 0 24))")
-    (has output "IRQ0 2")
-    (has output "NMI-LINT (1)")
-    (has output "COM1-VECTOR SOME")
-    (has output "DJOS: compiled code returned")))
+    (has output "DJOS: 2 CPUs online" "TABLES FACP APIC" "LAPIC FEE00000 PCAT T"
+                "CPUS ((:APIC-ID 0 :ENABLED T :ONLINE T) (:APIC-ID 1 :ENABLED T :ONLINE T))"
+                "IOAPICS ((4273995776 0 24))" "IRQ0 2" "NMI-LINT (1)" "COM1-VECTOR SOME"
+                "DJOS: compiled code returned")))

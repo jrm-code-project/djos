@@ -239,7 +239,7 @@ must tail-forward through both NEXT forms and the refreshed GF discriminator."
                        (flet ((bump (x) (incf n x)))
                          (declare (inline bump))
                          (list (bump 2) (bump 4) (locally (declare (notinline bump)) (bump 1)) n))))))))
-    (is (search "INLINE (5 4) 104 ((3 1) (0 7) 102 2)" output) "~A" output)
+    (has output "INLINE (5 4) 104 ((3 1) (0 7) 102 2)")
     (is (search "SETTER 42" output))
     (is (search "PROCLAIM 101 2" output))
     (is (search "RECURSIVE :DONE :DONE" output))
@@ -376,8 +376,7 @@ from bodies that were saved and copied (D202)."
                            (eval '(djos-let:compiler-let ((*clt-mode* 17))
                                     (symbol-value '*clt-mode*)))
                            *clt-mode*))))))
-    (is (search "CLT (7 (42 8 7 NIL 99) 7)" output) "~A" output)
-    (is (search "CLT-EVAL (T 17 99)" output) "~A" output)))
+    (has output "CLT (7 (42 8 7 NIL 99) 7)" "CLT-EVAL (T 17 99)")))
 
 (test continuations
   "Copy live frames and TLS across collection and repeated invocation, crossing
@@ -486,21 +485,14 @@ only distinct dynamic extents. Entry hooks see their own outer bindings."
                        (djos-system::%interrupt-mask))
                      (djos-system::%interrupt-mask)))
            :timeout 60)))
-    (has output "CC-VALUES (:FIRST NIL) (:LOCAL)")
-    (has output "CC-VALUES (17 25) (:LOCAL)")
-    (has output "CC-VALUES NIL (:LOCAL)")
-    (has output "CC-WIND ((:LEAVE :OTHER) (:OPEN :OUTER) (:IN :MIDDLE) (:PLAIN :CHANGED) (:OUT :MIDDLE) (:CLOSE :OUTER))")
-    (has output "CC-END :GLOBAL 0 0")
-    (has output "CC-ESCAPE 42")
-    (has output "CC-COMMON ((:ENTER :GLOBAL) (:UNWIND :GLOBAL) (:EXIT :GLOBAL))")
-    (has output "CC-THREAD :REJECTED")
-    (has output "CC-EVAL :OK")
-    (has output "CC-OVERRIDE :CLEANUP")
-    (has output "CC-HOOK :ESCAPED ((:BEFORE :GLOBAL) (:AFTER :GLOBAL) (:BEFORE :GLOBAL))")
-    (has output "CC-LOCK (:AGAIN T) NIL")
-    (has output "CC-KERNEL :REJECTED")
-    (has output "CC-SIBLING (:OPEN :LEFT :OUT :RIGHT :OUT :LEFT :OUT :CLOSE)")
-    (has output "CC-MASK 1 0")))
+    (has output "CC-VALUES (:FIRST NIL) (:LOCAL)" "CC-VALUES (17 25) (:LOCAL)" "CC-VALUES NIL (:LOCAL)"
+                "CC-WIND ((:LEAVE :OTHER) (:OPEN :OUTER) (:IN :MIDDLE) (:PLAIN :CHANGED) (:OUT :MIDDLE) (:CLOSE :OUTER))"
+                "CC-END :GLOBAL 0 0" "CC-ESCAPE 42"
+                "CC-COMMON ((:ENTER :GLOBAL) (:UNWIND :GLOBAL) (:EXIT :GLOBAL))" "CC-THREAD :REJECTED"
+                "CC-EVAL :OK" "CC-OVERRIDE :CLEANUP"
+                "CC-HOOK :ESCAPED ((:BEFORE :GLOBAL) (:AFTER :GLOBAL) (:BEFORE :GLOBAL))"
+                "CC-LOCK (:AGAIN T) NIL" "CC-KERNEL :REJECTED"
+                "CC-SIBLING (:OPEN :LEFT :OUT :RIGHT :OUT :LEFT :OUT :CLOSE)" "CC-MASK 1 0")))
 
 (test amb
   "Enumerate a search in depth-first order and retry across a GC, dynamic
@@ -576,7 +568,7 @@ bindings and a nested search. Workers must not inherit the listener's choices."
              (format t "~&INDEX ~S~%"
                      (mapcar (lambda (i) (handler-case (at-index #(7) i) (type-error () :bad)))
                              '(0 -1 1 :not-an-index)))))))
-    (is (search "LIMITS (4611686018427387904 4611686018427387904 -4611686018427387905)" output) "~A" output)
+    (has output "LIMITS (4611686018427387904 4611686018427387904 -4611686018427387905)")
     (is (search "BOUNDS (65025 1275 T) (65025 765 NIL)" output))
     (is (search "GENERIC (T NIL 3/2 3/2 6)" output))
     (is (search "INDEX (7 :BAD :BAD :BAD)" output))))
@@ -609,7 +601,7 @@ bindings and a nested search. Workers must not inherit the listener's choices."
              (let ((count 0))
                (format t "~&CHECKED-VALUES ~S ~D~%"
                        (multiple-value-list (the fixnum (values (incf count) :second))) count))))))
-    (is (search "CHECK ((:BAD FIXNUM) (-1 (UNSIGNED-BYTE 8)) (256 (UNSIGNED-BYTE 8)) 258)" output) "~A" output)
+    (has output "CHECK ((:BAD FIXNUM) (-1 (UNSIGNED-BYTE 8)) (256 (UNSIGNED-BYTE 8)) 258)")
     (is (search "STORE (:BAD FIXNUM) 5" output))
     (is (search "UNUSED (:BAD FIXNUM) (:BAD FIXNUM)" output))
     (is (search "MVB (:BAD FIXNUM)" output))
@@ -642,7 +634,7 @@ fast and slow paths. Corpus declared-floats has the rest."
              (format t "~&MVB ~S~%"
                      (rejection (lambda (x) (multiple-value-bind (a b) (values 1.0 x) (declare (single-float a b)) (+ a b))) 2))
              (format t "~&FLOAT-VALUES ~S~%" (multiple-value-list (the single-float (values 1.0 :second))))))))
-    (is (search "PARAMETERS (6.0 (1 SINGLE-FLOAT) (2.0d0 SINGLE-FLOAT) 4.0d0 (1.0 DOUBLE-FLOAT) (NIL (DOUBLE-FLOAT 0.0d0)))" output) "~A" output)
+    (has output "PARAMETERS (6.0 (1 SINGLE-FLOAT) (2.0d0 SINGLE-FLOAT) 4.0d0 (1.0 DOUBLE-FLOAT) (NIL (DOUBLE-FLOAT 0.0d0)))")
     (is (search "RESULTS (2.5 3.0 0.5 (2.0d0 SINGLE-FLOAT) (#C(1.0 2.0) SINGLE-FLOAT) (:BAD " output))
     (is (search "STORE (1.0 DOUBLE-FLOAT) 1.0d0" output))
     (is (search "UNUSED (1.0d0 SINGLE-FLOAT) (1.0 DOUBLE-FLOAT)" output))
@@ -664,8 +656,7 @@ fast and slow paths. Corpus declared-floats has the rest."
              (format t "~&FINE ~S~%"
                      (mapcar #'outcome '((fails-to-expand 2) (tagbody nil nil) (let ((x :symbol)) (declare (unheard-of x)) x)
                                          (flet ((f () 1) (f () 2)) (declare (ignorable (function f))) 3))))))))
-    (is (search "MALFORMED NIL" output) "~A" output)
-    (is (search "FINE (2 NIL :SYMBOL 3)" output) "~A" output)))
+    (has output "MALFORMED NIL" "FINE (2 NIL :SYMBOL 3)")))
 
 (test declaration-policy
   "Declared types are checked only at safety 3 (D223): elsewhere a wrong one passes, in compiled code and in the evaluator.
@@ -694,12 +685,10 @@ PROCLAIM sets the evaluator's quality, a function keeps what it was defined unde
                (format t "~&LOADED ~S~%" (list djos-system::*safety* djos-system::*speed*))
                (proclaim '(optimize (safety 1)))
                (format t "~&KEPT ~S~%" (list (evaluated '(defined-strictly :a)) (evaluated '(defined-strictly 1)))))))))
-    (is (search "DEFAULT (:A :A :A :A :A :A 3)" output) "~A" output)
-    (is (search "TRUSTED (:A :A :TYPE-ERROR)" output) "~A" output)
-    (is (search "EVALUATED (:A :A :A :TYPE-ERROR :A)" output) "~A" output)
-    (is (search "PROCLAIMED (:TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :A)" output) "~A" output)
-    (is (search "LOADED (3 1)" output) "~A" output)
-    (is (search "KEPT (:TYPE-ERROR :TYPE-ERROR)" output) "~A" output)))
+    (has output "DEFAULT (:A :A :A :A :A :A 3)" "TRUSTED (:A :A :TYPE-ERROR)"
+                "EVALUATED (:A :A :A :TYPE-ERROR :A)"
+                "PROCLAIMED (:TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :TYPE-ERROR :A)" "LOADED (3 1)"
+                "KEPT (:TYPE-ERROR :TYPE-ERROR)")))
 
 (test binding-parity
   "Run identical binding forms through CLC and EVAL, checking both against explicit results."
@@ -734,7 +723,7 @@ PROCLAIM sets the evaluator's quality, a function keeps what it was defined unde
                                     `(format t "~&PARITY ~D ~S ~S~%" ,index
                                              (equal ,form ',expected) (equal (eval ',form) ',expected))))
                                 cases '(0 1 2 3 4 5))))))
-    (is (search "MISSING-BINDINGS :REJECTED" output) "~A" output)
+    (has output "MISSING-BINDINGS :REJECTED")
     (dotimes (i (length cases))
       (is (search (format nil "PARITY ~D T T" i) output) "~A" output))))
 
@@ -774,13 +763,13 @@ scope; a bare variable is bound to NIL; (LET () ...) is still CL's."
                                       (eq (find-symbol "NAMED-LET" "COMMON-LISP-USER") 'djos-system::named-let))))))
     (is (eql 499999500000 (output-number "NL-SUM" output)) "~A" output)
     (is (eql 2432902008176640000 (output-number "NL-FACT" output)) "~A" output)
-    (is (search "NL-SCOPE (7 7)" output) "~A" output)
+    (has output "NL-SCOPE (7 7)")
     (is (eql 40 (output-number "NL-INIT" output)) "an initial value saw the loop's name:~%~A" output)
     (is (eql 5 (output-number "NL-LET" output)) "LET with a name, compiled:~%~A" output)
     (is (eql 1 (output-number "NL-EVAL" output)) "LET with a name, interpreted:~%~A" output)
-    (is (search "NL-PLAIN :EMPTY" output) "~A" output)
+    (has output "NL-PLAIN :EMPTY")
     (is (search "NL-FOLDS ((3 2 1) (1 2 3) 32 ((1 . 4) (2 . 5)) 100000 T)" output) "the folds:~%~A" output)
-    (is (search "NL-USER T" output) "~A" output)
+    (has output "NL-USER T")
     (is (search "DJOS: compiled code returned" output))))
 
 (test inline-lap
@@ -812,12 +801,8 @@ register survives the collections a loop's allocation causes; the interpreter re
                                 (format t "~&LAP-GC ~D ~D~%" (length x) (second x)))
                               (format t "~&LAP-EVAL ~A~%"
                                       (handler-case (eval '(djos-system::%lap () nil)) (error (e) (princ-to-string e))))))))
-    (is (search "LAP-CAS 7 9" output) "~A" output)
-    (is (search "LAP-CAS-FAIL 9 9" output) "~A" output)
-    (is (search "LAP-LABELS (3 5)" output) "~A" output)
-    (is (search "LAP-EFFECT NIL :SYM" output) "~A" output)
-    (is (search "LAP-GC 600000 299999" output) "~A" output)
-    (is (search "is for compiled code only" output) "~A" output)
+    (has output "LAP-CAS 7 9" "LAP-CAS-FAIL 9 9" "LAP-LABELS (3 5)" "LAP-EFFECT NIL :SYM" "LAP-GC 600000 299999"
+                "is for compiled code only")
     (is (search "DJOS: compiled code returned" output))))
 
 (test failed-links
@@ -883,11 +868,11 @@ register survives the collections a loop's allocation causes; the interpreter re
                                 (and (= (1+ (first before)) (first (link-usage)))
                                      (= #xfffffffb (djos-system::%mem-ref32 (1+ address)))))))))))
             :extra-files (list (cons "/extra/bad" object)))))
-    (is (search "REL32 6 T" output) "~A" output)
+    (has output "REL32 6 T")
     (is (search "NO-OBJECT 9 T" output))
     (is (search "NO-TABLE 12 T" output))
     (is (search "LINK-FAILED 18 T" output))
-    (is (search "LINK-RECOVERED T" output) "~A" output)))
+    (has output "LINK-RECOVERED T")))
 
 (test boot-link
   "D125: the last member calls an earlier one by an eight-byte inline name
@@ -912,8 +897,8 @@ to the result of TWICE, keeping one operand live across the nested call.")
 (test restricted-entry
   "A restricted unit runs directly as the embedded payload, without any CLC runtime."
   (let* ((bytes (djos-clc::unit-object-bytes *restricted-probe* :restricted-stack-bytes 112))
-         (output (boot-bundle (member-frame bytes 0) :expect "DJOS: compiled code returned 42")))
-    (is (search "DJOS: compiled code returned 42" output) "~A" output)))
+         (output (boot-bundle (fasl-bundle (list bytes)) :expect "DJOS: compiled code returned 42")))
+    (has output "DJOS: compiled code returned 42")))
 
 (test restricted-iteration
   "Run 100,000 named-LET iterations in a restricted unit with a 192-byte stack budget.
@@ -923,5 +908,5 @@ Returning 42 checks that the back edge reuses the frame and swaps both values in
                       (if (djos-system::%fx= n 0) left
                           (next (djos-system::%fx- n 1) right left))))))
          (bytes (djos-clc::unit-object-bytes forms :restricted-stack-bytes 192))
-         (output (boot-bundle (member-frame bytes 0) :expect "DJOS: compiled code returned 42")))
-    (is (search "DJOS: compiled code returned 42" output) "~A" output)))
+         (output (boot-bundle (fasl-bundle (list bytes)) :expect "DJOS: compiled code returned 42")))
+    (has output "DJOS: compiled code returned 42")))

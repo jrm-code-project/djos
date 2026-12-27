@@ -54,11 +54,10 @@ the open filesystem.  Formatting uses the same logged callbacks as later writes.
   (multiple-value-bind (read write flush blocks) (memory-disk-functions disk)
     (djos-lfs::lfs-format read write flush blocks :label label)))
 
-(defun lfs-open-memory (disk &key read-only)
-  "Open the existing LFS volume on DISK through its block callbacks.
-Pass READ-ONLY through to the filesystem rather than formatting a new volume."
+(defun lfs-open-memory (disk)
+  "Open the existing LFS volume on DISK through its block callbacks."
   (multiple-value-bind (read write flush blocks) (memory-disk-functions disk)
-    (djos-lfs::lfs-open read write flush blocks :read-only read-only)))
+    (djos-lfs::lfs-open read write flush blocks)))
 
 (defun lfs-tree (fs)
   "Everything on the volume FS, comparable with EQUAL: the directories and (path . contents) of
@@ -261,13 +260,6 @@ free map; edits that would leave a file in too many pieces write it whole."
 
 (in-suite clc-qemu)
 
-(defun write-octets-file (path octets)
-  "Write OCTETS verbatim to a binary file at PATH, replacing any previous
-contents.  Return PATH after closing the file so QEMU can open the image."
-  (with-open-file (out path :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-    (write-sequence octets out))
-  path)
-
 (defun memory-disk-from (octets)
   "Copy the complete 4 KiB blocks of OCTETS into a memory disk for inspection.
 Ignore any trailing partial block and disable write logging on the new disk."
@@ -283,8 +275,8 @@ delete, directory; LFS-CHECK verifies it.  It formats a blank second disk with F
 there.  The host then opens both images with the same core: the trees are what the target made, and
 every CRC holds."
   (let* ((directory (uiop:temporary-directory))
-         (a (merge-pathnames (format nil "djos-lfs-a-~D.img" (random 1000000 (make-random-state t))) directory))
-         (b (merge-pathnames (format nil "djos-lfs-b-~D.img" (random 1000000 (make-random-state t))) directory)))
+         (a (temporary-path "djos-lfs-a" "img" directory))
+         (b (temporary-path "djos-lfs-b" "img" directory)))
     (write-octets-file a (lfs-image-bytes 4096 `(("readme.txt" . ,(format nil "hello from the host~%second line~%"))
                                                  ("src/hello.lisp" . "(defun lfs-hello () (list :hello 55))"))
                                           :label "lfsdata" :directories '("src/")))
@@ -339,28 +331,16 @@ every CRC holds."
                             (format t "~&AT-DATA ~D~%" (count "/data/" djos-system::*mounts* :key #'car :test #'string=))
                             (djos-system::unmount)))
                         :timeout 300
-                        :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring a))
-                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"
-                                              "-drive" (format nil "file=~A,if=none,format=raw,id=blk1" (namestring b))
-                                              "-device" "virtio-blk-pci,drive=blk1,disable-legacy=on"))))
+                        :qemu-arguments (append (virtio-disk-arguments a) (virtio-disk-arguments b :id "blk1")))))
            (has output "DEVICES 3")                           ; and the ESP, AHCI port 0
-           (has output "DJOS: mounted virtio-blk at ")
-           (has output "(LFS \"lfsdata\", 16 MiB, commit 4) at /lfsdata/")
-           (has output "README \"hello from the host\" \"second line\"")
-           (has output "LOADED (:HELLO 55)")
-           (has output "CHANGED T")
-           (has output "PROBE NIL T")
-           (has output "DATE SOME")
-           (has output "AFTER (\"/lfsdata/notes.txt\" \"/lfsdata/out/Result File.txt\" \"/lfsdata/out/deeper/data.bin\" \"/lfsdata/out/readme-moved.txt\")")
-           (has output "CHECK 4 4")
-           (has output "FORMATTED 2048")
-           (has output "MOUNT-B \"/fresh/\"")
-           (has output "FRESH (\"/fresh/a.txt\")")
-           (has output ", mounted at /lfsdata/")               ; what DISKS prints
-           (has output ", mounted at /fresh/")
-           (has output "AT-DATA 1")
-           (has output "DJOS: unmounted /lfsdata/")
-           (has output "DJOS: compiled code returned")
+           (has output "DJOS: mounted virtio-blk at " "(LFS \"lfsdata\", 16 MiB, commit 4) at /lfsdata/"
+                       "README \"hello from the host\" \"second line\"" "LOADED (:HELLO 55)" "CHANGED T"
+                       "PROBE NIL T" "DATE SOME"
+                       "AFTER (\"/lfsdata/notes.txt\" \"/lfsdata/out/Result File.txt\" \"/lfsdata/out/deeper/data.bin\" \"/lfsdata/out/readme-moved.txt\")"
+                       "CHECK 4 4" "FORMATTED 2048" "MOUNT-B \"/fresh/\"" "FRESH (\"/fresh/a.txt\")"
+                       ", mounted at /lfsdata/")               ; what DISKS prints
+           (has output ", mounted at /fresh/" "AT-DATA 1" "DJOS: unmounted /lfsdata/"
+                       "DJOS: compiled code returned")
            (let* ((fs (lfs-open-memory (memory-disk-from (read-octets-file a))))
                   (files (djos-lfs::lfs-files fs "" t)))
              (is (null (djos-lfs::lfs-volume/read-only fs)))

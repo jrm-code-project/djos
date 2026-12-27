@@ -13,7 +13,7 @@
   "Pairs of ntoskrnl.exe export names and import address table labels used to assemble
 the N0 DriverEntry probe for printing, Unicode string initialization and IRQL queries.")
 
-(defun nt-driver-pe (program imports &key (image-base #x140000000) pointer)
+(defun nt-driver-pe (program imports &key pointer &aux (image-base #x140000000))
   "A PE32+ driver (subsystem NATIVE) assembled with LAP, and the RVAs of its labels (an alist).
 PROGRAM, called with the labels' addresses of a first assembly (NIL the first time), gives the LAP
 code: .text from RVA #x1000, then its label :RDATA at #x2000 and :DATA at #x3000, up to #x4000.
@@ -145,22 +145,28 @@ could only run at its preferred base (D214), and neither leaves a region behind.
               :extra-files (list (cons "/extra/test.sys" driver) (cons "/extra/missing.sys" missing)
                                   (cons "/extra/stripped.sys" (pe-without-relocations driver)))
               :timeout 300)))
-      (has output "NT-PROTECTION (:READ :READ-EXECUTE :READ :READ-WRITE :READ-WRITE :READ)")
-      (has output "NT-STATUS 0")
-      (has output "NT-MESSAGES (\"DjosTest: DriverEntry\")")
-      (has output "NT-UNICODE 10 12 T")
-      (has output "NT-IRQL 0")
-      (has output "NT-RELOCATED 1")
-      (has output "NT-UNLOAD T")
-      (has output "NT-DISPATCH C0000010")
-      (has output "NT-TEXT-WRITE :FAULT")
-      (has output "NT-MISSING Cannot load the driver Missing: missing import ntoskrnl.exe!NoSuchExport")
-      (has output "NT-STRIPPED Cannot load the driver Stripped: its relocations were stripped, so it runs only at 140000000")
+      (has output "NT-PROTECTION (:READ :READ-EXECUTE :READ :READ-WRITE :READ-WRITE :READ)" "NT-STATUS 0"
+                  "NT-MESSAGES (\"DjosTest: DriverEntry\")" "NT-UNICODE 10 12 T" "NT-IRQL 0" "NT-RELOCATED 1"
+                  "NT-UNLOAD T" "NT-DISPATCH C0000010" "NT-TEXT-WRITE :FAULT"
+                  "NT-MISSING Cannot load the driver Missing: missing import ntoskrnl.exe!NoSuchExport"
+                  "NT-STRIPPED Cannot load the driver Stripped: its relocations were stripped, so it runs only at 140000000")
       (let ((p (search "NT-REGIONS " output)))
         (is (and p (with-input-from-string (in output :start (+ p 11)) (= (read in) (read in))))
             "a refused driver left a region: ~A" (and p (subseq output p (min (length output) (+ p 30)))))))))
 
 ;;; ---- NT drivers: N1, the bridge (D120)
+
+(defun spin-lock-lap (lock)
+  "LAP that takes the KSPIN_LOCK whose word is the operand LOCK, spinning until it is free; once in a routine, for its labels."
+  `((:label :try)
+    (lock (bts :qword ,lock 0))
+    (jae :taken)                        ; CF clear: taken
+    (:label :wait)
+    (pause)
+    (test :byte ,lock 1)
+    (jne :wait)
+    (jmp :try)
+    (:label :taken)))
 
 (defun nt-bridge-lap ()
   "The LAP source of the bridge's stubs (WINDRV.md 4; clc-runtime/nt.lisp, D120), by name: what
@@ -289,26 +295,10 @@ returned, or the export frame's address plus 1 when the driver called a Lisp exp
        (mov :rax :cr8)
        (mov :edx 2)
        (mov :cr8 :rdx)
-       (:label :try)
-       (lock (bts :qword (@ :rcx) 0))
-       (jae :taken)                     ; CF clear: taken
-       (:label :wait)
-       (pause)
-       (test :byte (@ :rcx) 1)
-       (jne :wait)
-       (jmp :try)
-       (:label :taken)
+       ,@(spin-lock-lap '(@ :rcx))
        (ret))
       (:spin-acquire                    ; KeAcquireSpinLockAtDpcLevel (lock)
-       (:label :try)
-       (lock (bts :qword (@ :rcx) 0))
-       (jae :taken)                     ; CF clear: taken
-       (:label :wait)
-       (pause)
-       (test :byte (@ :rcx) 1)
-       (jne :wait)
-       (jmp :try)
-       (:label :taken)
+       ,@(spin-lock-lap '(@ :rcx))
        (ret))
       (:spin-try                        ; KeTryToAcquireSpinLockAtDpcLevel (lock): TRUE if taken
        (lock (bts :qword (@ :rcx) 0))
@@ -372,15 +362,7 @@ returned, or the export frame's address plus 1 when the driver called a Lisp exp
        (mov :rsi :cr8)
        (mov :rax (@ (+ :rbx #x10)))
        (mov :cr8 :rax)
-       (:label :try)
-       (lock (bts :qword (@ (+ :rbx 8)) 0))
-       (jae :taken)                     ; CF clear: taken
-       (:label :wait)
-       (pause)
-       (test :byte (@ (+ :rbx 8)) 1)
-       (jne :wait)
-       (jmp :try)
-       (:label :taken)
+       ,@(spin-lock-lap '(@ (+ :rbx 8)))
        (mov :rcx :r8)
        (call :rdx)
        (mov :qword (@ (+ :rbx 8)) 0)
@@ -393,15 +375,7 @@ returned, or the export frame's address plus 1 when the driver called a Lisp exp
        (push :rbx)
        (sub :rsp 32)
        (mov :rbx :rcx)
-       (:label :try)
-       (lock (bts :qword (@ (+ :rbx 8)) 0))
-       (jae :taken)                     ; CF clear: taken
-       (:label :wait)
-       (pause)
-       (test :byte (@ (+ :rbx 8)) 1)
-       (jne :wait)
-       (jmp :try)
-       (:label :taken)
+       ,@(spin-lock-lap '(@ (+ :rbx 8)))
        (mov :rcx :rbx)
        (mov :rdx (@ (+ :rbx #x20)))
        (call (@ (+ :rbx #x18)))
@@ -697,14 +671,9 @@ thread only.  DriverUnload frees the block and deletes the device."
               :extra-files (list (cons "/extra/bridge.sys" driver))
               :qemu-arguments '("-smp" "2")
               :timeout 300)))
-      (has output "NT-ENTRY 0 (\"DjosTest: entry N1 -5 beef \\\\Registry\\\\Machine\\\\System\\\\CurrentControlSet\\\\Services\\\\DjosBridge\")")
-      (has output "NT-DEVICES (\"\\\\Device\\\\DjosTest\")")
-      (has output "NT-IOCTL 0 5 (2 3 4 251 0) T (\"DjosTest: ioctl 222000 5\")")
-      (has output "NT-POOL (1 2 3 250 255 90)")
-      (has output "NT-INVALID C0000010")
-      (has output "NT-ROUNDS 0 40 40 \"tick 0\" \"tick 39\" T T")
-      (has output "NT-BUGCHECK (57005 (1 2 3 4))")
-      (has output "NT-AFTER (10)")
-      (has output "NT-PARALLEL 7 0")
-      (has output "NT-FAULT :ENDED 48")
-      (has output "NT-UNLOAD T (\"DjosTest: unload\") NIL T"))))
+      (has output "NT-ENTRY 0 (\"DjosTest: entry N1 -5 beef \\\\Registry\\\\Machine\\\\System\\\\CurrentControlSet\\\\Services\\\\DjosBridge\")"
+                  "NT-DEVICES (\"\\\\Device\\\\DjosTest\")"
+                  "NT-IOCTL 0 5 (2 3 4 251 0) T (\"DjosTest: ioctl 222000 5\")" "NT-POOL (1 2 3 250 255 90)"
+                  "NT-INVALID C0000010" "NT-ROUNDS 0 40 40 \"tick 0\" \"tick 39\" T T"
+                  "NT-BUGCHECK (57005 (1 2 3 4))" "NT-AFTER (10)" "NT-PARALLEL 7 0" "NT-FAULT :ENDED 48"
+                  "NT-UNLOAD T (\"DjosTest: unload\") NIL T"))))

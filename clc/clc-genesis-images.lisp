@@ -19,9 +19,8 @@ not an image is reported and the initrd boots as usual."
          ;; another kernel: thread 0's stack 12 MiB instead of 8
          (disk-b (build-genesis-disk! directory :name "djos-genesis-image-b"
                                                 :kernel-options (list :stack-bytes (* 12 1024 1024))))
-         (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory))
-         (drive (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
-                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))
+         (data (temporary-path "djos-data" "img" directory))
+         (drive (virtio-disk-arguments data))
          (handover "DJOS: starting the image's own kernel"))
     (djos-disk-image:write-data-disk data :size-mib 256 :cluster-bytes 2048)
     (unwind-protect
@@ -35,8 +34,7 @@ not an image is reported and the initrd boots as usual."
                                                  "(defun image-greeting (name) (format nil \"hello ~A from ~S\" name *saved-at*))"
                                                  "(defparameter *table* (let ((h (make-hash-table :test 'equal))) (setf (gethash \"key\" h) 'value) h))"
                                                  "(save-lisp-and-die \"/data/djos.core\")"))))
-             (has output "DJOS: genesis: initrd of")
-             (has output "DJOS: saved image /data/djos.core, "))
+             (has output "DJOS: genesis: initrd of" "DJOS: saved image /data/djos.core, "))
            ;; 2. disk B: its kernel starts the image's (A's), which boots the image; saved again there
            (let ((output (session disk-b 45944 '("(boot-timings)"
                                                  "(image-greeting \"you\")"
@@ -46,19 +44,14 @@ not an image is reported and the initrd boots as usual."
                                                  "(defvar *second-boot* :yes)"
                                                  "(save-lisp-and-die \"/data/djos.core\")"))))
              (has output handover)
-             (has output "DJOS: image staged, ")
-             (has output "DJOS: genesis: image of ")
-             (has output "DJOS: image started")
+             (has output "DJOS: image staged, " "DJOS: genesis: image of " "DJOS: image started")
              (is (< 0 (or (first-prompt-seconds output) 0) 600) "an image's boot reports its own time")
-             (has output "INSTALL-HEAP ")
-             (has output "LISTENER-READY ")
-             (lacks output "RESTORE-STACK ")
-             (lacks output "DJOS: genesis: initrd of")
+             (has output "INSTALL-HEAP " "LISTENER-READY ")
+             (lacks output "RESTORE-STACK " "DJOS: genesis: initrd of")
              (has output "\"hello you from (:SAVED 42)\"")
              (has output (format nil "VALUE~%T"))
              (has output (format nil "21)~%42"))
-             (has output "at /data/")
-             (has output "\"djos\")")                 ; OVMF may have written NvVars there too
+             (has output "at /data/" "\"djos\")")                 ; OVMF may have written NvVars there too
              (has output "DJOS: saved image /data/djos.core, "))
            ;; 2b. an image-only disk (M8): that image and the kernel it carries, no initrd, no data disk
            (let* ((core (djos-disk-image:read-disk-file
@@ -77,16 +70,14 @@ not an image is reported and the initrd boots as usual."
              (is (equalp core (executable-image-core (djos-disk-image:read-disk-file
                                                       (read-octets-file only) "EFI/BOOT/BOOTX64.EFI")))
                  "the disk's only file carries the image")
-             (has output "DJOS: the image is a section of this kernel's own file")
-             (has output "DJOS: image staged, ")
+             (has output "DJOS: the image is a section of this kernel's own file" "DJOS: image staged, ")
              (lacks output "DJOS: warm bundle staged")
              (lacks output handover)
              (has output "DJOS: genesis: image of ")
              (lacks output "DJOS: genesis: initrd of")
              (has output "(\"hello only from (:SAVED 42)\" :YES VALUE)")
              (has output (format nil "14)~%42"))
-             (has output "(:RESTORED-ZLIB \"1.3.1\" T)")
-             (has output "DJOS: listener done"))
+             (has output "(:RESTORED-ZLIB \"1.3.1\" T)" "DJOS: listener done"))
            ;; 3. disk A: the image saved under the started kernel carries A's kernel, so A boots it
            ;; itself
            (let ((output (session disk-a 45948 '("(list (image-greeting \"A\") *second-boot*)"
@@ -96,14 +87,13 @@ not an image is reported and the initrd boots as usual."
              (lacks output handover)
              (has output "DJOS: genesis: image of ")
              (lacks output "DJOS: genesis: initrd of")
-             (has output "(\"hello A from (:SAVED 42)\" :YES)")
-             (has output "DJOS: listener done"))
+             (has output "(\"hello A from (:SAVED 42)\" :YES)" "DJOS: listener done"))
            ;; 4. a \djos.core that is not an image: B's own initrd boots
            (let ((output (session disk-b 45952 '("(+ 1 2)" "(quit)"))))
              (has output "DJOS: image staged, 12 bytes")
              (lacks output handover)
-             (has output "DJOS: genesis: not booting the image staged from a volume: it is not an image")
-             (has output "DJOS: genesis: initrd of")
+             (has output "DJOS: genesis: not booting the image staged from a volume: it is not an image"
+                         "DJOS: genesis: initrd of")
              (has output (format nil "(+ 1 2)~%3"))
              (has output "DJOS: listener done")))
       (ignore-errors (delete-file data)))))
@@ -117,7 +107,7 @@ kernel finds the image in itself: no initrd, the session's definitions back, the
 That boot saves an executable image over its own file, and the next boot starts from it."
   (let* ((directory (merge-pathnames "djos-image-disk-target/" (uiop:temporary-directory)))
          (listener-disk (build-genesis-disk! directory :name "djos-genesis-image-target"))
-         (blank (merge-pathnames (format nil "djos-blank-~D.img" (random 1000000 (make-random-state t))) directory))
+         (blank (temporary-path "djos-blank" "img" directory))
          ;; room for the executable image twice: the last boot saves a new one over its own file
          (sectors (* 192 2048))
          (in-itself "DJOS: the image is a section of this kernel's own file"))
@@ -138,11 +128,9 @@ That boot saves an executable image over its own file, and the next boot starts 
                                                    "(defun disk-greeting (name) (format nil \"~A from ~S\" name *made-on*))"
                                                    (format nil "(save-image-disk (find ~D (djos-system::block-devices) :key #'djos-system::block-device/sectors))" sectors))
                                              :port (djos-kernel::qemu-port 45958) :timeout 900
-                                             :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blank" (namestring blank))
-                                                                   "-device" "virtio-blk-pci,drive=blank,disable-legacy=on"))))
-               (has output "DJOS: genesis: initrd of")
-               (has output "at /image-disk/")
-               (has output "DJOS: saved image /image-disk/EFI/BOOT/BOOTX64.EFI, "))
+                                             :qemu-arguments (virtio-disk-arguments blank))))
+               (has output "DJOS: genesis: initrd of" "at /image-disk/"
+                           "DJOS: saved image /image-disk/EFI/BOOT/BOOTX64.EFI, "))
              (let* ((disk (read-octets-file blank))
                     (executable (djos-disk-image:read-disk-file disk "EFI/BOOT/BOOTX64.EFI"))
                     (core (and executable (executable-image-core executable))))
@@ -160,8 +148,7 @@ That boot saves an executable image over its own file, and the next boot starts 
                                          "(save-lisp-and-die \"/djos/EFI/BOOT/BOOTX64.EFI\" :executable t)"))))
                (has output in-itself)
                (has output "DJOS: image staged, ")
-               (lacks output "DJOS: warm bundle staged")
-               (lacks output "DJOS: starting the image's own kernel")
+               (lacks output "DJOS: warm bundle staged" "DJOS: starting the image's own kernel")
                (has output "DJOS: genesis: image of ")
                (lacks output "DJOS: genesis: initrd of")
                (has output "\"hello from (:TARGET 42)\"")
@@ -175,8 +162,7 @@ That boot saves an executable image over its own file, and the next boot starts 
              (let ((output (boot 45962 '("(list (disk-greeting \"third\") *second*)" "(quit)"))))
                (has output in-itself)
                (lacks output "DJOS: genesis: initrd of")
-               (has output "(\"third from (:TARGET 42)\" :AGAIN)")
-               (has output "DJOS: listener done")))
+               (has output "(\"third from (:TARGET 42)\" :AGAIN)" "DJOS: listener done")))
         (ignore-errors (delete-file blank))))))
 
 ;;; ---- M8's exit: save, reboot, restore elsewhere, run the suite
@@ -214,8 +200,7 @@ UTF-8 list in FILE, replacing any previous contents.  Return the form count."
   "HOST-RESULT of every form of the corpora NAMES, computed in a fresh SBCL: in this one, earlier tests
 (CORPORA) have already evaluated them in DJOS-CL-USER, so methods would be added twice and packages
 made again."
-  (let ((file (merge-pathnames (format nil "djos-host-results-~D.sexp" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-host-results" "sexp")))
     (unwind-protect
          (progn
            (uiop:run-program
@@ -260,9 +245,8 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
   (let* ((directory (merge-pathnames "djos-m8-exit/" (uiop:temporary-directory)))
          (listener-disk (build-genesis-disk! directory :name "djos-genesis-m8"))
          (image-disk (merge-pathnames "djos-m8-image.img" directory))
-         (data (merge-pathnames (format nil "djos-m8-data-~D.img" (random 1000000 (make-random-state t))) directory))
-         (drive (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
-                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on"))
+         (data (temporary-path "djos-m8-data" "img" directory))
+         (drive (virtio-disk-arguments data))
          (in-itself "DJOS: the image is a section of this kernel's own file"))
     (djos-disk-image:write-data-disk
      data :size-mib 512 :cluster-bytes 4096      ; the root directory is one cluster, for all the corpora
@@ -278,8 +262,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
                                                            "(save-lisp-and-die \"/data/djos.efi\" :executable t)")
                                            :port (djos-kernel::qemu-port 45964) :timeout 900 :memory 2048
                                            :qemu-arguments drive)))
-             (has output "DJOS: genesis: initrd of")
-             (has output "DJOS: saved image /data/djos.efi, "))
+             (has output "DJOS: genesis: initrd of" "DJOS: saved image /data/djos.efi, "))
            ;; 2. a disk holding only that file
            (let ((executable (djos-disk-image:read-disk-file (read-octets-file data) "djos.efi")))
              (is-true (and executable (executable-image-core executable)) "djos.efi is an executable image")
@@ -305,8 +288,7 @@ values must be SBCL's (HOST-RESULT, in a fresh SBCL: CORPORA-HOST-RESULTS)."
              (dolist (o (list same output))
                (has o in-itself)
                (lacks o "DJOS: genesis: initrd of")
-               (has o "(:SAVED-AT 2048)")
-               (has o "DJOS: listener done"))
+               (has o "(:SAVED-AT 2048)" "DJOS: listener done"))
              (is (and same-moves moves (every #'integerp same-moves) (every #'integerp moves))
                  "no moves reported:~%~A~%~A" same-moves moves)
              (is (and moves (or (/= 0 (first moves)) (/= 0 (second moves)))) "the heap did not move on 1.5 GiB: ~S" moves)

@@ -45,20 +45,19 @@ closes over VAR."
 (defun exit-identity (thing)
   "THING (a blk or tb) is exited non-locally from the function being analyzed: the REF node of its
 identity variable."
-  (let ((var (if (blk? thing) (blk/idvar thing) (tb/idvar thing))))
+  (let ((var (exit-scope/idvar thing)))
     (unless var
       ;; MAKE-SYMBOL, not GENSYM: the analysis must not change the names later gensyms get
-      (setf var (make-var (make-symbol "EXIT") nil (if (blk? thing) (blk/owner thing) (tb/owner thing))))
-      (if (blk? thing)
-          (setf (blk/idvar thing) var (blk/nonlocal thing) t)
-          (setf (tb/idvar thing) var (tb/nonlocal thing) t)))
+      (setf var (make-var (make-symbol "EXIT") nil (exit-scope/owner thing))
+            (exit-scope/idvar thing) var
+            (exit-scope/nonlocal thing) t))
     (note-reference var)
     (make-ref-node var)))
 
 (defun nonlocal-exit? (thing)
   "Test whether reaching the enclosing block or tagbody THING crosses a function or dynamic-state
 boundary and therefore needs unwinding."
-  (let ((owner (if (blk? thing) (blk/owner thing) (tb/owner thing)))
+  (let ((owner (exit-scope/owner thing))
         (level (cdr (or (assoc thing *exit-levels*)
                         (error "CLC analysis: an exit from outside its BLOCK or TAGBODY.")))))
     (or (not (eq owner *analysis-fn*)) (> *dynamic-level* level))))

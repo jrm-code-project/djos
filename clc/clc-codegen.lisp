@@ -139,12 +139,25 @@ file and must not depend on what was compiled before."
   "Emit a pop into REG and remove one word from the compile-time stack depth."
   (emit `(pop ,reg)) (decf *depth*))
 
-(defun absolute (address)
-  "Construct a LAP memory operand that dereferences the fixed target ADDRESS rather than loading it."
-  `(@ ,address))
 (defun thread-operand (offset)
   "Construct a LAP memory operand for the current thread's field at byte OFFSET from R13."
   `(@ (+ :r13 ,offset)))
+
+(defun mask-interrupts ()
+  "The instruction that keeps interrupts posted to this thread from being delivered (D135); it nests."
+  `(add :dword ,(thread-operand +interrupt-mask-offset+) 1))
+(defun unmask-interrupts ()
+  "The instruction that undoes one MASK-INTERRUPTS. It leaves an interrupt posted meanwhile pending; UNMASK-AND-YIELD
+delivers it."
+  `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
+(defun unmask-and-yield (done)
+  "The instructions that undo one MASK-INTERRUPTS and deliver what is pending; they go to the label DONE, which the
+caller places, if there is nothing to deliver."
+  `(,(unmask-interrupts)
+    (jne ,done)
+    (cmp :qword ,(thread-operand (djos-constants:thread-offset :interrupt-pending)) 0)
+    (je ,done)
+    (call :generic-pa-yield)))
 
 (defun fn-entry-label (fn)
   "Return FN's cached entry label, assigning a stable raw name or a fresh local label on first use."
@@ -381,15 +394,14 @@ list in reverse order: its spine is consumed, but the instructions may be shared
           (next remaining (rplacd tail code))))))
 
 (defun save-dynamic-base (slot)
-  "Save RSP relative to RBP so a listener checkpoint can move the frame."
-  (emit '(mov :r11 :rsp) '(sub :r11 :rbp) `(mov ,(slot slot) :r11)))
+  "Save RSP relative to RBP in SLOT, so a listener checkpoint can move the frame; SLOT."
+  (emit '(mov :r11 :rsp) '(sub :r11 :rbp) `(mov ,(slot slot) :r11))
+  slot)
 
-(defmacro with-dynamic-base ((slot-var) &body body)
+(defmacro with-dynamic-base (&body body)
   "Runs BODY (which emits code) with the stack base moved to the current RSP, saved in a new slot."
-  `(let ((,slot-var (new-slot)))
-     (save-dynamic-base ,slot-var)
-     (let ((*base* ,slot-var) (*depth* 0))
-       ,@body)))
+  `(let ((*base* (save-dynamic-base (new-slot))) (*depth* 0))
+     ,@body))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Multiple values
@@ -482,8 +494,8 @@ the entries it leaves off the chain."
     (when (plusp extra)
       (let ((outermost (nth (1- extra) *unwind-entries*)))
         ;; Do not let an interrupt reuse the discarded stack before unlinking it.
-        (emit `(add :dword ,(thread-operand +interrupt-mask-offset+) 1))
+        (emit (mask-interrupts))
         (set-rsp (car outermost) (cdr outermost))
         (emit '(mov :r8 (@ :rsp)) `(mov ,(thread-operand +chain-offset+) :r8)
-              `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))))
+              (unmask-interrupts))))
     (set-rsp base depth)))

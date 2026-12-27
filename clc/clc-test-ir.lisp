@@ -160,7 +160,7 @@ and a build that interned its labels came within 2 MB of filling it."
   "Compile the runtime as one unit, and each of *SEPARATE-RUNTIME-FILES* and each corpus separately, with IR verification
 enabled before and after analysis.  Require every compilation to emit a nonempty object."
   (let ((djos-clc::*verify-ir* t))
-    (split-runtime)                     ; the runtime's macros, for the corpora
+    ;; first: its macros expand the corpora's forms
     (is (plusp (length (djos-clc::unit-object-bytes (runtime-forms) :name "RT" :runtime t))))
     (dolist (file *separate-runtime-files*)
       (is (plusp (length (djos-clc::unit-object-bytes (runtime-file-forms file) :name "RT" :runtime t)))))
@@ -500,11 +500,7 @@ preemption, whatever their bits look like."
                                             (handler-case (uc-polynomial '(1d0 2) 2d0) (type-error (c) (list :type (type-error-datum c))))))
              (format t "~&VERIFY ~S~%" (djos-system::gc-verify)))
            :memory 2048 :timeout 200)))
-    (is (search "LOOPS (0 0 0 0)" output) "~A" output)
-    (is (search "HELD (T T T)" output) "~A" output)
-    (is (search "THREADS (T T T T)" output) "~A" output)
-    (is (search "WRONG (4.0d0 (:TYPE 2))" output) "~A" output)
-    (is (search "VERIFY 0" output) "~A" output)))
+    (has output "LOOPS (0 0 0 0)" "HELD (T T T)" "THREADS (T T T T)" "WRONG (4.0d0 (:TYPE 2))" "VERIFY 0")))
 
 (test optimizer-inline-policy
   "Check call boundaries and declaration shadowing directly in optimized IR."

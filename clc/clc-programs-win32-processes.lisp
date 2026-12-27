@@ -83,8 +83,7 @@ pipes for its standard handles; with another argument it ignores Ctrl-C for 1.5 
 (defun check-guest-lines (output &rest expected)
   "Check that OUTPUT, its CR LFs as line ends, has each of EXPECTED, showing its end when not."
   (let ((output (remove #\Return output)))
-    (dolist (s expected)
-      (has output s))))
+    (apply #'has output expected)))
 
 (defun guest-run-forms (runs)
   "Forms that call RUN-PROGRAM with each of RUNS, (label program . options), under :ROOT /w, and print
@@ -142,7 +141,7 @@ commands from /c and from stdin, starts find and hostname, and redirects their o
      "CMD-EXIT (7 NIL)" (format nil "two apples~%CMD-PIPE (0 NIL)") (format nil "item 1~%item 2~%item 3~%CMD-FOR (0 NIL)")
      (format nil "DJOS~%from Windows_NT") "CMD-REDIRECT (0 NIL)" "value 5" "C:\\sub" "CMD-STDIN (3 NIL)" "ABSENT (\"File error"
      "FRAMES 0" "IGNORED :RUNNING" "INTERRUPTED :SIGNALED 2" "CAPTURED \"child of 5: [a b] [c\\\"d] [e\\\\]" "OCTETS (5 NIL)")
-    (is (not (search "which DJOS lacks" output)) "~A" output)))
+    (lacks output "which DJOS lacks")))
 
 (defparameter *ripgrep*
   '(:url "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-pc-windows-msvc.zip"
@@ -177,7 +176,7 @@ exit codes 0 for a match and 1 for none.  1 GiB, since LOAD-WARM-MODULES keeps t
     (check-guest-lines output "ripgrep 15.1.0" "VERSION (0 NIL)"
                        (format nil "C:\\d\\a.txt:2:two apples~%C:\\d\\e\\b.txt:1:apply~%TREE (0 NIL)")
                        (format nil "an apple~%STDIN (0 NIL)") "NONE (1 NIL)" "FRAMES 0")
-    (is (not (search "ended: exception" output)) "~A" output)))
+    (lacks output "ended: exception")))
 
 ;;; ---- threads, exceptions and sockets (D151): the programs of clc-tests/win32/, whose build.bat makes them
 
@@ -324,12 +323,8 @@ semaphores shared with a child process.  Each check prints ok, as on Windows."
   (let ((output (boot-split (guest-run-forms '(("ASYNC" "/async.exe")))
                             :extra-files (win32-fixture-files '("async")) :qemu-arguments '("-smp" "2") :timeout 300)))
     (check-guest-lines output "port ok" "child 7" "ASYNC (31 NIL)" "FRAMES 0")
-    (is (not (search "FAILED" output)) "~A" output)
+    (lacks output "FAILED")
     (is (= 54 (count-matches " ok" output)) "~A" output)))
-
-(defun count-matches (pattern text)
-  "How many times PATTERN occurs in TEXT."
-  (do ((at (search pattern text) (search pattern text :start2 (1+ at))) (n 0 (1+ n))) ((null at) n)))
 
 (defun host-openssl ()
   "The host's openssl.exe (Git's, or one on the PATH), or NIL."
@@ -375,56 +370,66 @@ key and a P-256 key: ca-rsa.pem leaf-rsa.pem leaf-rsa.key, ca-ec.pem leaf-ec.pem
         (openssl-run "x509" "-req" "-in" (format nil "leaf-~A.csr" kind) "-CA" (format nil "ca-~A.pem" kind) "-CAkey" (format nil "ca-~A.key" kind)
              "-CAcreateserial" "-out" (format nil "leaf-~A.pem" kind) "-days" "365" "-extfile" "ext.cnf")))))
 
+(defun call-with-tls-servers (function)
+  "Call FUNCTION with a new directory that holds MAKE-TEST-PKI's files and a function that starts a TLS server
+there, with the arguments of LAUNCH-TLS-SERVER from the port on; end the servers and delete the directory afterwards.
+Skip the test on a host without openssl."
+  (let ((openssl (host-openssl)))
+    (if (null openssl)
+        (skip "no openssl on the host")
+        (let ((directory (merge-pathnames (format nil "djos-tls-~36R/" (random (expt 36 8) (make-random-state t)))
+                                          (uiop:temporary-directory)))
+              (servers '()))
+          (ensure-directories-exist directory)
+          (make-test-pki openssl directory)
+          (unwind-protect
+               (funcall function directory
+                        (lambda (port kind &rest options)
+                          (push (apply #'launch-tls-server openssl directory port kind options) servers)))
+            (dolist (server servers) (ignore-errors (uiop:terminate-process server :urgent t)))
+            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
+
 (test win32-tls
   "D152: Windows' own TLS against OpenSSL's s_server on the host: tls.exe through Schannel (TLS 1.3 with an RSA
 certificate, TLS 1.2 with an ECDSA one: the handshake, the server's certificate and CRYPT32's chain and policy, a
 wrong name refused, Encrypt- and DecryptMessage, close_notify); a Go program's HTTPS, whose certificate Go checks with
 CRYPT32's chains; and this Windows' curl.exe, which uses Schannel."
-  (let ((openssl (host-openssl)))
-    (if (null openssl)
-        (skip "no openssl on the host")
-        (let* ((directory (merge-pathnames (format nil "djos-pki-~36R/" (random (expt 36 8) (make-random-state t))) (uiop:temporary-directory)))
-               (ports (list (unused-tcp-port) (unused-tcp-port)))
-               (servers '()))
-          (ensure-directories-exist directory)
-          (make-test-pki openssl directory)
-          (unwind-protect
-               (progn
-                 (mapc (lambda (port server)
-                         (destructuring-bind (kind . options) server
-                           (push (apply #'launch-tls-server openssl directory port kind "-www" options) servers)))
-                       ports '(("rsa") ("ec" "-tls1_2")))
-                 (wait-for-tls-servers directory ports)
-                 (let* ((curl (probe-file "C:/Windows/System32/curl.exe"))
-                        (output (boot-split
-                                 ;; after GUEST-RUN-FORMS' first two, which install the initrd's files
-                                 (w-after-warm-load
-                                  `((djos-system::network-start)
-                                    (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-rsa.pem")))
-                                    (format t "~&ROOTS ~D~%" (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-ec.pem")))))
-                                         (guest-run-forms
-                                          `(("TLS13" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (first ports)) "localhost"))
-                                            ("TLS12" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (second ports)) "localhost" "tls12"))
-                                            ("GO" "/go-net.exe" :arguments '(,(format nil "10.0.2.2:~D" (first ports))))
-                                            ,@(when curl
-                                                `(("CURL" "/curl.exe" :arguments '("-sS" "--ssl-no-revoke" "--resolve" ,(format nil "localhost:~D:10.0.2.2" (first ports))
-                                                                                    ,(format nil "https://localhost:~D/" (first ports))))
-                                                  ("CURL-NAME" "/curl.exe" :arguments '("-sS" "--resolve" ,(format nil "wrong:~D:10.0.2.2" (first ports))
-                                                                                         ,(format nil "https://wrong:~D/" (first ports)))))))))
-                                 :extra-files (append (win32-fixture-files '("tls"))
-                                                      (list (cons "/w/go-net.exe" (go-program-octets "go-net" "windows" "-ldflags=-s"))
-                                                            (cons "/w/ca-rsa.pem" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
-                                                            (cons "/w/ca-ec.pem" (read-octets-file (merge-pathnames "ca-ec.pem" directory))))
-                                                      (when curl (list (cons "/w/curl.exe" (read-octets-file curl)))))
-                                 :memory 2048 :qemu-arguments *qemu-network-arguments* :timeout 400)))
-                   (check-guest-lines output "ROOTS 2"
-                                      (format nil "protocol TLS 1.3~%protocol ok") "issuer Test CA rsa" "policy other.example: 800B010F"
-                                      (format nil "passed 17~%TLS13 (17 NIL)")
-                                      (format nil "protocol TLS 1.2~%protocol ok") "issuer Test CA ec" (format nil "passed 17~%TLS12 (17 NIL)")
-                                      (format nil "udp: datagram~%https localhost: 200 ok true localhost true~%https wrong.example: true~%GO (29 NIL)"))
-                   (when curl
-                     (check-guest-lines output "Ciphers supported in s_server binary" "CURL (0 NIL)" "SEC_E_WRONG_PRINCIPAL")
-                     (is (search "CURL-NAME (60 NIL)" output) "~A" output))
-                   (is (not (search "FAILED" output)) "~A" output)))
-            (dolist (server servers) (ignore-errors (uiop:terminate-process server :urgent t)))
-            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
+  (call-with-tls-servers
+   (lambda (directory launch)
+     (let ((ports (list (unused-tcp-port) (unused-tcp-port))))
+       (mapc (lambda (port server)
+               (destructuring-bind (kind . options) server
+                 (apply launch port kind "-www" options)))
+             ports '(("rsa") ("ec" "-tls1_2")))
+       (wait-for-tls-servers directory ports)
+       (let* ((curl (probe-file "C:/Windows/System32/curl.exe"))
+              (output (boot-split
+                       ;; after GUEST-RUN-FORMS' first two, which install the initrd's files
+                       (w-after-warm-load
+                        `((djos-system::network-start)
+                          (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-rsa.pem")))
+                          (format t "~&ROOTS ~D~%" (djos-system::trust-certificates (map (quote string) (function code-char) (djos-system::w-file-octets "/w/ca-ec.pem")))))
+                               (guest-run-forms
+                                `(("TLS13" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (first ports)) "localhost"))
+                                  ("TLS12" "/tls.exe" :arguments '("10.0.2.2" ,(princ-to-string (second ports)) "localhost" "tls12"))
+                                  ("GO" "/go-net.exe" :arguments '(,(format nil "10.0.2.2:~D" (first ports))))
+                                  ,@(when curl
+                                      `(("CURL" "/curl.exe" :arguments '("-sS" "--ssl-no-revoke" "--resolve" ,(format nil "localhost:~D:10.0.2.2" (first ports))
+                                                                          ,(format nil "https://localhost:~D/" (first ports))))
+                                        ("CURL-NAME" "/curl.exe" :arguments '("-sS" "--resolve" ,(format nil "wrong:~D:10.0.2.2" (first ports))
+                                                                               ,(format nil "https://wrong:~D/" (first ports)))))))))
+                       :extra-files (append (win32-fixture-files '("tls"))
+                                            (list (cons "/w/go-net.exe" (go-program-octets "go-net" "windows" "-ldflags=-s"))
+                                                  (cons "/w/ca-rsa.pem" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
+                                                  (cons "/w/ca-ec.pem" (read-octets-file (merge-pathnames "ca-ec.pem" directory))))
+                                            (when curl (list (cons "/w/curl.exe" (read-octets-file curl)))))
+                       :memory 2048 :qemu-arguments *qemu-network-arguments* :timeout 400)))
+         (check-guest-lines output "ROOTS 2"
+                            (format nil "protocol TLS 1.3~%protocol ok") "issuer Test CA rsa" "policy other.example: 800B010F"
+                            (format nil "passed 17~%TLS13 (17 NIL)")
+                            (format nil "protocol TLS 1.2~%protocol ok") "issuer Test CA ec" (format nil "passed 17~%TLS12 (17 NIL)")
+                            (format nil "udp: datagram~%https localhost: 200 ok true localhost true~%https wrong.example: true~%GO (29 NIL)"))
+         (when curl
+           (check-guest-lines output "Ciphers supported in s_server binary" "CURL (0 NIL)" "SEC_E_WRONG_PRINCIPAL")
+           (has output "CURL-NAME (60 NIL)"))
+         (lacks output "FAILED"))))))

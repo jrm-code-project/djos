@@ -55,11 +55,6 @@ generator.")
                         *stress-common-forms* forms)
                 :timeout (+ 120 (* 4 seconds)) :expect expect :qemu-arguments '("-smp" "4"))))
 
-(defun check-stress-lines (output lines)
-  "Check that OUTPUT has each of LINES, showing its end if not."
-  (dolist (line lines)
-    (has output line)))
-
 (defparameter *hash-stress-forms*
   '((defun make-key (test n)
       (case (mod n 4)
@@ -245,8 +240,8 @@ garbage.")
   "Run the hash-table stress on TESTS and check what it printed, and that it did enough to mean something."
   (let ((output (hash-stress-output tests)))
     (dolist (test tests)
-      (check-stress-lines output (list (format nil "HS-~A NIL" test) (format nil "HS-BUSY-~A T" test))))
-    (check-stress-lines output '("HS-VERIFY 0"))
+      (has output (format nil "HS-~A NIL" test) (format nil "HS-BUSY-~A T" test)))
+    (has output "HS-VERIFY 0")
     (is (< 20 (or (output-number "HS-COLLECTIONS" output) 0)))))
 
 (test hash-table-stress-address
@@ -340,5 +335,5 @@ destroyed.")
 inside, and around page-table changes that flush every TLB, while others are destroyed and a thread collects
 garbage: only one is ever inside, no section is lost or half done, RFLAGS.IF comes back as it was, every thread gets
 its turns, and no CPU is counted as waiting at the end."
-  (check-stress-lines (boot-stress *lock-stress-forms* "LS-VERIFY")
-                      '("LS-ERRORS NIL" "LS-BROKEN 0 0" "LS-TOTALS T" "LS-BUSY T" "LS-WAITERS 0" "LS-FRAMES 0" "LS-VERIFY 0")))
+  (has (boot-stress *lock-stress-forms* "LS-VERIFY")
+       "LS-ERRORS NIL" "LS-BROKEN 0 0" "LS-TOTALS T" "LS-BUSY T" "LS-WAITERS 0" "LS-FRAMES 0" "LS-VERIFY 0"))

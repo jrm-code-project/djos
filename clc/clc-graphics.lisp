@@ -74,11 +74,10 @@
 scrolling and the runlight, then print DRAWN and hold the display steady
 while the host requests a QEMU screendump.")
 
-(defun ppm-text-lines (width height rgb &key (columns (floor width 8)))
-  "Decode COLUMNS of 8x16 cells per complete row of a WIDTH by HEIGHT RGB
-raster.  A channel above 128 lights a pixel.  Map unknown glyphs to spaces
+(defun ppm-text-lines (width height rgb)
+  "Decode the 8x16 cells of a WIDTH by HEIGHT RGB raster.  A channel above 128 lights a pixel.  Map unknown glyphs to spaces
 and return the lines in screen order with trailing spaces stripped."
-  (let ((glyphs (make-hash-table :test #'equalp)))
+  (let ((columns (floor width 8)) (glyphs (make-hash-table :test #'equalp)))
     (do ((code djos-font:+first-glyph+ (1+ code))) ((> code djos-font:+last-glyph+))
       (let ((start (* 16 (- code djos-font:+first-glyph+))))
         (setf (gethash (subseq djos-font:*glyphs* start (+ start 16)) glyphs) (code-char code))))
@@ -117,22 +116,13 @@ background flusher; the screendump shows the mode, the red rectangle and the tex
                                            (when (zerop (mod (incf calls) 20))
                                              (ignore-errors
                                               (let ((m (or monitor (setq monitor (monitor-stream port)))))
-                                                (format m "screendump ~A~%" (substitute #\/ #\\ (namestring ppm)))
-                                                (finish-output m))))))
+                                                (request-screendump m ppm))))))
                     (when monitor (ignore-errors (close monitor))))))
-      (has output "FB :BOCHS :BGRX")
-      (has output "MODE 640 480 2560")
-      (has output "DIRTY (0 0 640 480)")
-      (has output "FLUSH (0 0 640 480) NIL")
-      (has output "MISMATCHED 0")
-      (has output "ONE (5 470 6 471)")
-      (has output "TERMINAL \"LINE 6\" \"LINE 34\" \"\"")
-      (has output "BACKGROUND NIL")
-      (has output "PILL 1800 20C20E 201000 FFB000")
+      (has output "FB :BOCHS :BGRX" "MODE 640 480 2560" "DIRTY (0 0 640 480)" "FLUSH (0 0 640 480) NIL"
+                  "MISMATCHED 0" "ONE (5 470 6 471)" "TERMINAL \"LINE 6\" \"LINE 34\" \"\"" "BACKGROUND NIL"
+                  "PILL 1800 20C20E 201000 FFB000")
       (has output (format nil "LAMBDA ~S" djos-kernel::*runlight-lambda*))
-      (has output "RUNLIGHT (T (T NIL T T))")
-      (has output "DRAWN")
-      (has output "DJOS: compiled code returned")
+      (has output "RUNLIGHT (T (T NIL T T))" "DRAWN" "DJOS: compiled code returned")
       (is (wait-for-screendump ppm) "no screendump")
       (when (probe-file ppm)
         (multiple-value-bind (width height rgb) (read-ppm ppm)

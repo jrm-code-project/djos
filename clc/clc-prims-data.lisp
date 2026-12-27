@@ -80,7 +80,7 @@ so the caller can choose between byte and descriptor access."
           `(cmp :r8d ,(djos-constants:widetag :simple-base-string)) `(je ,ok)
           `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,ok)
           `(:label ,bad))
-    (type-error-trap (check-type-code :simple-string))
+    (type-error-trap :simple-string)
     (emit `(:label ,ok))))
 
 (defun read-base-char ()
@@ -112,11 +112,11 @@ Write a byte or a full descriptor as appropriate and return the character."
   (let ((wide (new-label "WIDESET")) (done (new-label "SETSCHAR")) (ok (new-label "BASEOK")) (charok (new-label "CHAROK")))
     ;; the new value must be a character; a base string takes only codes below 256
     (emit `(cmp :r9b ,(djos-constants:widetag :character)) `(je ,charok) '(mov :rax :r9))
-    (type-error-trap (check-type-code :character))
+    (type-error-trap :character)
     (emit `(:label ,charok)
           `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(je ,wide)
           '(mov :r8 :r9) '(shr :r8 8) '(cmp :r8 256) `(jb ,ok) '(mov :rax :r9))
-    (type-error-trap (check-type-code :base-char))
+    (type-error-trap :base-char)
     (emit `(:label ,ok)
           '(sar :rcx 1) `(mov (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))) :r8b) `(jmp ,done)
           `(:label ,wide) `(mov (@ (+ :rax (* :rcx 4) ,(element-offset 0))) :r9)
@@ -135,7 +135,7 @@ the backing vector's representation, not any index or range supplied by the call
           `(mov :r8 (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
           `(cmp :r8d ,(djos-constants:widetag :simple-array-unsigned-byte-8)) `(je ,ok)
           `(:label ,bad))
-    (type-error-trap (check-type-code :octets))
+    (type-error-trap :octets)
     (emit `(:label ,ok))))
 
 (defprim djos-system::%make-octets (1) (args ctx)
@@ -165,7 +165,7 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   (let ((ok (new-label "OCTETOK")) (bad (new-label "OCTETBAD")))
     ;; the new value must be a fixnum from 0 to 255 (510 tagged; negative ones compare above)
     (emit '(test :r9b 1) `(jne ,bad) '(cmp :r9 510) `(jbe ,ok) `(:label ,bad) '(mov :rax :r9))
-    (type-error-trap (check-type-code :octet))
+    (type-error-trap :octet)
     (emit `(:label ,ok) '(mov :r8 :r9) '(shr :r8 1) '(sar :rcx 1)
           `(mov (@ (+ :rax :rcx ,(- 16 djos-constants:+other-lowtag+))) :r8b) '(mov :rax :r9)))
   (single ctx))
@@ -175,7 +175,7 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   (cg-args args)
   (let ((ok (new-label "CHOK")))
     (emit `(cmp :al ,(djos-constants:widetag :character)) `(je ,ok))
-    (type-error-trap (check-type-code :character))
+    (type-error-trap :character)
     (emit `(:label ,ok) '(shr :rax 7) '(and :eax -2)))
   (single ctx))
 
@@ -283,8 +283,7 @@ in RCX and the first element or NIL in RAX."
           `(:label ,done)
           `(mov :eax ,+nil+) '(test :rcx :rcx) `(je ,single-label)
           '(mov :rax (@ :r11))
-          `(:label ,single-label)))
-  (unless (eq ctx :mv) nil))
+          `(:label ,single-label))))
 
 ;;; raw calls (to raw functions, which need no closure)
 
@@ -342,9 +341,10 @@ policy. Return the designated output register or NIL when none is specified."
 
 (defprim djos-system::%apply (2) (args ctx)
   "Call a function designator with a list's elements as arguments. CG-NODE handles tail calls separately."
-  (cg-apply args ctx))
+  (declare (ignore ctx))
+  (cg-apply args))
 
-(defun cg-apply (args ctx &optional tail)
+(defun cg-apply (args &optional tail)
   "Push the supplied list's elements while checking stack space and counting arguments; a tail that
 is no list signals a type error. Coerce the saved function designator and emit either a counted tail jump or a stack-restoring call."
   (let ((count (new-slot)) (outer-base *base*) (outer-depth *depth*)
@@ -367,12 +367,7 @@ is no list signals a type error. Coerce the saved function designator and emit e
           '(mov :rax (@ (+ :rsp (* :r8 4)))))
     (check-function-in-rax)
     (emit `(mov :rcx ,(slot count)))
-    (if tail
-        (emit-tail-call-counted)
-        (progn (emit `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-               (set-rsp outer-base outer-depth)))
-    (setf *depth* outer-depth)
-    (unless (eq ctx :mv) nil)))
+    (finish-counted-call tail outer-base outer-depth)))
 
 ;;; symbols' cells
 

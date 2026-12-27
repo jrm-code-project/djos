@@ -39,7 +39,7 @@ CPU meanwhile; device vectors are handed out from 49."
                            (djos-system::allocate-vector) (djos-system::allocate-vector)))
                  :timeout 300)))
     (is (search "BEFORE NIL" output) "the waiter did not block:~%~A" output)
-    (is (search "WOKEN 7" output) "~A" output)
+    (has output "WOKEN 7")
     (let ((ticks (output-number "TIMEOUT" output)))
       (is (and ticks (<= 50 ticks 80)) "a 50-tick wait took ~A ticks" ticks))
     (is (search "SPUN YES" output))
@@ -154,18 +154,10 @@ two packets at once; a worker's thread that ends frees its slot; ISSUE-IO return
 once, and its packets arrive in order with the operation's values, an error, and a continuation; 2000
 packets against workers with 1 ms timeouts arrive once each."
   (let ((output (boot-split *completion-port-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (has output "QUEUED 20")
-    (has output "FIFO T")
-    (has output "RUNNING 1")
-    (has output "TIMEOUT NIL NIL T 0")
-    (has output "LIFO T T (:B :FIRST) (:A :SECOND)")
-    (has output "CEILING 2 60 (T T T T T T) 0")
-    (has output "DEAD-SLOT 2")
-    (has output "IO :PENDING (:READ :FAIL :WRITE) :SUCCESS 512 ((:RESUMED 512)) :ERROR \"device gone\" (4 :WRITTEN)")
-    (has output "SAME-STATUS T")
-    (has output "CLOSED NIL")
-    (has output "STRESS 2000 1999000 0 0")
-    (has output "DJOS: compiled code returned")))
+    (has output "QUEUED 20" "FIFO T" "RUNNING 1" "TIMEOUT NIL NIL T 0" "LIFO T T (:B :FIRST) (:A :SECOND)"
+                "CEILING 2 60 (T T T T T T) 0" "DEAD-SLOT 2"
+                "IO :PENDING (:READ :FAIL :WRITE) :SUCCESS 512 ((:RESUMED 512)) :ERROR \"device gone\" (4 :WRITTEN)"
+                "SAME-STATUS T" "CLOSED NIL" "STRESS 2000 1999000 0 0" "DJOS: compiled code returned")))
 
 (defparameter *hang-forms*
   '((in-package "DJOS-CL-USER")
@@ -293,15 +285,14 @@ worker thrown out of GET-COMPLETION leaves its packet to another; a wake word th
 held; an interrupt or an error's handler never runs with a device's mutex held; waiting for one's own mutex is an
 error."
   (let ((output (boot-split *hang-forms* :qemu-arguments '("-smp" "2"))))
-    (dolist (line '("REUSED-BLOCK T" "STALE-TASK 0 0 0" "LIVE-TASK 1 1"
-                    "RIVAL (:DONE ((1 2 0 3)))" "NONE (:TIMEOUT NIL)" "SHUT (:CLOSED NIL)"
-                    "THROWN :FIRST :SECOND 0 1" "TAIL :THIRD"
-                    "POOR :REFUSED :REFUSED 0" "LOCKS NIL NIL" "AFTER :AFTER"
-                    "INTERRUPTED (:RELEASED :FREE)" "HANDLER (\"device gone\" NIL)"
-                    "AGAIN \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
-                    "NESTED \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
-                    "TRY NIL :RECURSIVE T" "FREE :RAN"))
-      (has output line))))
+    (has output "REUSED-BLOCK T" "STALE-TASK 0 0 0" "LIVE-TASK 1 1"
+                "RIVAL (:DONE ((1 2 0 3)))" "NONE (:TIMEOUT NIL)" "SHUT (:CLOSED NIL)"
+                "THROWN :FIRST :SECOND 0 1" "TAIL :THIRD"
+                "POOR :REFUSED :REFUSED 0" "LOCKS NIL NIL" "AFTER :AFTER"
+                "INTERRUPTED (:RELEASED :FREE)" "HANDLER (\"device gone\" NIL)"
+                "AGAIN \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
+                "NESTED \"This thread already holds the mutex \\\"mine\\\": waiting for it would never end.\""
+                "TRY NIL :RECURSIVE T" "FREE :RAN")))
 
 (defparameter *answer-forms*
   '((in-package "DJOS-CL-USER")
@@ -418,12 +409,11 @@ entries hear of data that replaced as much; DbgPrint's precision and * work; a k
 window thread ends; IStream::Seek goes backwards; stat in a CFFI library's process finds no device open would refuse;
 a store that cannot be written does not keep a Hyper-V shutdown from unmounting and powering off."
   (multiple-value-bind (output code) (boot-split *answer-forms*)
-    (dolist (line '("EPOLL-PIPE (4) (1 4)" "EPOLL-KEYS NIL (1)" "EDGE-PIPE (1) NIL (1)" "EDGE-EVENT (1) NIL (1)"
-                    "PRINT 1 abc|7" "PRINT 2 ab|7" "PRINT 3 ab    |abc|" "PRINT 4 42   |-0042|    7|"
-                    "PRINT 5     -005|00be||" "PRINT 6 xy|uvw|"
-                    "KILLED-ASKER 0" "SEEK (0 6) (0 2) (0 5)" "STAT-NULL T NIL"
-                    "DJOS: store: the disk is gone" "UNMOUNTING"))
-      (has output line))
+    (has output "EPOLL-PIPE (4) (1 4)" "EPOLL-KEYS NIL (1)" "EDGE-PIPE (1) NIL (1)" "EDGE-EVENT (1) NIL (1)"
+                "PRINT 1 abc|7" "PRINT 2 ab|7" "PRINT 3 ab    |abc|" "PRINT 4 42   |-0042|    7|"
+                "PRINT 5     -005|00be||" "PRINT 6 xy|uvw|"
+                "KILLED-ASKER 0" "SEEK (0 6) (0 2) (0 5)" "STAT-NULL T NIL"
+                "DJOS: store: the disk is gone" "UNMOUNTING")
     (is (eql code 0) "the guest did not power off:~%~A" (text-tail output))))
 
 (defparameter *driver-failure-forms*
@@ -478,13 +468,8 @@ over; a completion port whose I/O thread crashes fails the request it was runnin
 DRIVER-FAILURE, keeps the order of the packets and runs the later requests on a new thread; threads
 and collections go on."
   (let ((output (boot-split *driver-failure-forms* :timeout 300 :qemu-arguments '("-smp" "2"))))
-    (has output "DJOS: a thread took exception 13 at RIP ")
-    (has output "DJOS: a thread took exception 14 at RIP ")
-    (has output "EXCEPTIONS (:DIED :DIED 3)")
-    (has output "ABANDONED T 1 T")
-    (has output "REUSED :OK 1")
-    (has output "PORT (:BEFORE :CRASH :AFTER) (:SUCCESS :ERROR :SUCCESS) T (2)")
-    (has output "AGAIN :SUCCESS (3)")
-    (has output "STILL (20000 40000 60000)")
-    (has output "DJOS: compiled code returned")
+    (has output "DJOS: a thread took exception 13 at RIP " "DJOS: a thread took exception 14 at RIP "
+                "EXCEPTIONS (:DIED :DIED 3)" "ABANDONED T 1 T" "REUSED :OK 1"
+                "PORT (:BEFORE :CRASH :AFTER) (:SUCCESS :ERROR :SUCCESS) T (2)" "AGAIN :SUCCESS (3)"
+                "STILL (20000 40000 60000)" "DJOS: compiled code returned")
     (is (not (search "PANIC" output)) "a panic:~%~A" output)))

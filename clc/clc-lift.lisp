@@ -64,21 +64,19 @@ cost more than the closure.")
 ;;; ------------------------------------------------------------------------------------------
 ;;; Which functions can be lifted
 
-(defun accepts-count? (fn count)
-  "Does FN's lambda list accept COUNT arguments?"
-  (and (>= count (fn/nreq fn))
-       (or (fn/rest? fn) (<= count (+ (fn/nreq fn) (fn/nopt fn))))))
+(defun lifted (var)
+  "The LOCAL-FUNCTION bound to VAR if it can be lifted, as far as is known, else NIL."
+  (let ((entry (gethash var *local-functions*)))
+    (and entry (local-function/liftable? entry) entry)))
 
 (defun fixed-frame? (fn)
   "Can FN take further arguments after its own? Not if it has optional ones or reads their count."
   (and (zerop (fn/nopt fn)) (not (fn/rest? fn))
        (labels ((ok? (node)
                   (and (not (and (prim-node? node)
-                                 (member (prim-node/name node)
-                                         '(djos-system::%nargs djos-system::%arg-supplied? djos-system::%rest-list))))
-                       (block children
-                         (map-children (lambda (child) (unless (ok? child) (return-from children nil))) node)
-                         t))))
+                                 (not (eq (prim-node/name node) 'djos-system::%arg))
+                                 (member (prim-node/name node) *frame-primitive-names*)))
+                       (not (some-child? (lambda (child) (not (ok? child))) node)))))
          (ok? (fn/body fn)))))
 
 (defun collect-local-functions (root)
@@ -126,10 +124,7 @@ of the variables that hold the identity of an exit."
 
 (defun decide-lifting (entries exits)
   "Leave LIFTABLE? true in those of ENTRIES that can be lifted, with their EXTRAS."
-  (labels ((lifted (var)
-             (let ((entry (gethash var *local-functions*)))
-               (and entry (local-function/liftable? entry) entry)))
-           (add (entry var)
+  (labels ((add (entry var)
              (unless (member var (local-function/extras entry))
                (setf (local-function/extras entry) (append (local-function/extras entry) (list var)))
                t))
@@ -181,9 +176,6 @@ Return the constant slot's cell."
   "NODE without the bindings of the lifted functions, its calls of them passing their extra variables.
 SUBSTITUTES maps variables to the parameters that stand for them in the function NODE is in."
   (labels ((current (var) (or (cdr (assoc var substitutes)) var))
-           (lifted (var)
-             (let ((entry (gethash var *local-functions*)))
-               (and entry (local-function/liftable? entry) entry)))
            (pass (var) (if (var/shared var) (make-value-cell-node (current var)) (make-ref-node (current var))))
            (constant (entry)
              (or (local-function/cell entry)
@@ -266,9 +258,7 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
     (labels ((goes-back? (node)
                (or (and (go-node? node) (member (go-node/tag node) passed) t)
                    (and (closure-node? node) (goes-back? (fn/body (closure-node/fn node))))
-                   (block children
-                     (map-children (lambda (child) (when (goes-back? child) (return-from children t))) node)
-                     nil))))
+                   (some-child? #'goes-back? node))))
       (dolist (item (tagbody-node/items node) nil)
         (cond ((tag? item) (push item passed))
               ((goes-back? item) (return t)))))))
@@ -278,12 +268,9 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
   (let ((table (make-hash-table :test #'eq)))
     (labels ((enter (var) (when var (setf (gethash var table) t)))
              (walk (node)
-               (case (node/kind node)
-                 ((:bind) (mapc #'enter (bind-node/vars node)))
-                 ((:mvbind) (mapc #'enter (mvbind-node/vars node)))
-                 ((:block) (enter (blk/idvar (block-node/blk node))))
-                 ((:tagbody) (enter (tb/idvar (tagbody-node/tb node))))
-                 ((:closure) (walk (fn/body (closure-node/fn node)))))
+               (mapc #'enter (node-variables node))
+               (let ((scope (node-exit-scope node))) (when scope (enter (exit-scope/idvar scope))))
+               (when (closure-node? node) (walk (fn/body (closure-node/fn node))))
                (map-children #'walk node)))
       (walk node))
     table))
@@ -320,9 +307,7 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
 (defun may-exit? (node)
   "Does NODE contain a RETURN, GO or THROW of the function it is in?"
   (or (exit-node? node)
-      (block children
-        (map-children (lambda (child) (when (may-exit? child) (return-from children t))) node)
-        nil)))
+      (some-child? #'may-exit? node)))
 
 (defun drift-down (node vars wrap)
   "Move the bindings of VARS, which WRAP puts around a node, from NODE to the innermost place in it that

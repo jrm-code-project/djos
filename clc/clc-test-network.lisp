@@ -29,40 +29,33 @@ address with ARP and gets replies to ICMP echo requests from it; received frames
                                 (format t "~&NIC-VECTOR ~D~%NIC-INTERRUPTS ~A~%" vector
                                         (if (plusp (djos-system::interrupt-count vector)) "SOME" "NONE"))))
                             :timeout 300 :qemu-arguments *qemu-network-arguments*)))
-    (has output "CHECKSUM 220D")
-    (has output "DJOS: network: virtio-net at ")
-    (has output "MAC 52:54:00:12:34:56")
-    (has output "address 10.0.2.15, netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3")
-    (has output "GATEWAY 52:55:0a:00:02:02")
-    (has output "icmp_seq=3")
-    (has output "REPLIES 3")
-    (has output "NIC-VECTOR 49")                ; received frames interrupt through MSI-X (D47)
-    (has output "NIC-INTERRUPTS SOME")
-    (has output "DJOS: compiled code returned")))
+    (has output "CHECKSUM 220D" "DJOS: network: virtio-net at " "MAC 52:54:00:12:34:56"
+                "address 10.0.2.15, netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3"
+                "GATEWAY 52:55:0a:00:02:02" "icmp_seq=3" "REPLIES 3" "NIC-VECTOR 49")                ; received frames interrupt through MSI-X (D47)
+    (has output "NIC-INTERRUPTS SOME" "DJOS: compiled code returned")))
 
 ;;; UDP servers on the host's 127.0.0.1, which the guest reaches as 10.0.2.2: an echo, and a DNS
 ;;; server that knows one name
 
 (defun udp-server-socket (&key ipv6?)
   "A non-blocking UDP socket bound to an ephemeral port of 127.0.0.1, or of ::1 if IPV6?; the socket and its port."
-  (flet ((sockets (name) (find-symbol name "SB-BSD-SOCKETS")))
-    (let ((socket (make-instance (sockets (if ipv6? "INET6-SOCKET" "INET-SOCKET")) :type :datagram :protocol :udp)))
-      (funcall (sockets "SOCKET-BIND") socket (if ipv6? #(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1) #(127 0 0 1)) 0)
-      (funcall (fdefinition (list 'setf (sockets "NON-BLOCKING-MODE"))) t socket)
-      (values socket (nth-value 1 (funcall (sockets "SOCKET-NAME") socket))))))
+  (let ((socket (make-instance (sock (if ipv6? "INET6-SOCKET" "INET-SOCKET")) :type :datagram :protocol :udp)))
+    (funcall (sock "SOCKET-BIND") socket (if ipv6? #(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1) #(127 0 0 1)) 0)
+    (funcall (fdefinition (list 'setf (sock "NON-BLOCKING-MODE"))) t socket)
+    (values socket (nth-value 1 (funcall (sock "SOCKET-NAME") socket)))))
 
 (defun udp-serve (socket reply)
   "Answers every datagram waiting on SOCKET with (funcall REPLY bytes), unless that is NIL."
   (let ((buffer (make-array 2048 :element-type '(unsigned-byte 8))))
     (let next ()
       (multiple-value-bind (data length host port)
-          (handler-case (funcall (find-symbol "SOCKET-RECEIVE" "SB-BSD-SOCKETS") socket buffer 2048)
+          (handler-case (funcall (sock "SOCKET-RECEIVE") socket buffer 2048)
             (error () nil))
         ;; with nothing waiting, Windows reports the length as 4294967295 (-1)
         (when (and data length (< 0 length 2049))
           (let ((answer (funcall reply (subseq buffer 0 length))))
             (when answer
-              (funcall (find-symbol "SOCKET-SEND" "SB-BSD-SOCKETS") socket answer (length answer)
+              (funcall (sock "SOCKET-SEND") socket answer (length answer)
                        :address (list host port))))
           (next))))))
 
@@ -109,7 +102,7 @@ records name their owner by compression pointers); any other name does not exist
 (defun host-resolves? (name)
   "Return true if the host resolver can look up NAME.  Treat lookup errors as unavailable
 DNS so the guest test can distinguish external connectivity from its local DNS checks."
-  (handler-case (progn (funcall (find-symbol "GET-HOST-BY-NAME" "SB-BSD-SOCKETS") name) t)
+  (handler-case (progn (funcall (sock "GET-HOST-BY-NAME") name) t)
     (error () nil)))
 
 (test udp-dhcp-dns
@@ -149,30 +142,23 @@ it, beta.quicklisp.org resolves through QEMU's DNS forwarder."
                      :poll (lambda ()
                              (udp-serve echo (lambda (data) (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code "echo: ") data)))
                              (udp-serve dns #'fake-dns-reply)))))
-             (has output "address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3")
-             (has output ":LEASE 86400")
+             (has output "address 10.0.2.15 (DHCP), netmask 255.255.255.0, gateway 10.0.2.2, DNS 10.0.2.3"
+                         ":LEASE 86400")
              (has output (format nil "ECHO \"echo: hello, djos\" 10.0.2.2 ~D" echo-port))
-             (has output "DNS 192.0.2.7 1")
-             (has output "NX (NIL :NOT-FOUND)")
-             (has output "LITERAL 10.0.2.3")
+             (has output "DNS 192.0.2.7 1" "NX (NIL :NOT-FOUND)" "LITERAL 10.0.2.3")
              (if real
                  (progn (is (search "REAL " output))
                         (is (not (search "REAL NONE" output)) "beta.quicklisp.org did not resolve on the target"))
                  (skip "the host cannot resolve beta.quicklisp.org"))
              (has output "DJOS: compiled code returned"))
-        (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") echo)
-        (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") dns)))))
+        (funcall (sock "SOCKET-CLOSE") echo)
+        (funcall (sock "SOCKET-CLOSE") dns)))))
 
 ;;; A TCP server on the host's 127.0.0.1 (the guest's 10.0.2.2), polled: each connection sends one
 ;;; line, a command, and the server answers and closes:
 ;;;   ECHO text      -> text and a newline
 ;;;   SEND n         -> n bytes, byte i being (7i + 3) mod 256
 ;;;   RECV n         -> reads n more bytes, then answers "GOT n s" (s: bytes not (13i + 5) mod 256)
-
-(defun sock (name)
-  "Look up NAME in SB-BSD-SOCKETS at run time, returning the symbol and its accessibility
-status without interning socket names in the test package."
-  (find-symbol name "SB-BSD-SOCKETS"))
 
 (defstruct (tcp-peer (:conc-name tcp-peer/) (:predicate tcp-peer?))
   "One nonblocking connection to the host test server.  INPUT collects the command line;
@@ -341,11 +327,9 @@ itself can resolve it, an HTTP/1.0 GET of beta.quicklisp.org/dist/quicklisp.txt.
                     :timeout 600 :qemu-arguments *qemu-network-arguments*
                     :poll (lambda () (setq peers (tcp-serve listener peers))))))
              (has output (format nil "TECHO \"hello over tcp~%\""))
-             (has output "TSTATE (:CLOSED NIL)")
-             (has output "TSEND 300000 0 ")
+             (has output "TSTATE (:CLOSED NIL)" "TSEND 300000 0 ")
              (has output (format nil "TRECV \"GOT 200000 0~%\""))
-             (has output "TSTREAM (UNSIGNED-BYTE 8) 5000 0 :EOF")
-             (has output "TREFUSED TCP connection to 10.0.2.2:")
+             (has output "TSTREAM (UNSIGNED-BYTE 8) 5000 0 :EOF" "TREFUSED TCP connection to 10.0.2.2:")
              (if real
                  (progn (has output "THTTP HTTP/1.1 200 OK") (has output "TBODY QUICKLISP"))
                  (skip "the host cannot resolve beta.quicklisp.org"))
@@ -492,8 +476,7 @@ connect signals it; so the handler can use the connection, close it and open ano
                (sleep 1/5)
                (format t "~&TIMER-IDLE ~S~%" (null (djos-system::network-interface/timer net)))))
            :qemu-arguments '("-smp" "2"))))
-    (is (search "TIMER-RETRY T" output) "~A" output)
-    (is (search "TIMER-IDLE T" output) "~A" output)))
+    (has output "TIMER-RETRY T" "TIMER-IDLE T")))
 
 (defparameter *lossy-link-forms*
   '((defvar *link* '() "What is on its way: (due segment source destination) each.")

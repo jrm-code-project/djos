@@ -408,7 +408,7 @@ cliptext.c: CF_TEXT and CF_OEMTEXT are UTF-8."
     (is (search (format nil "~{~A~%~}" *win32-cliptext-output*) output) "cliptext.exe: ~A"
         (text-from output "CLIPTEXT-START"))
     (is (search "ANSI (233 116 233) (3 12 30 0 10)" output) "~A" (text-from output "ANSI ("))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (lacks output "DJOS lacks")))
 
 (defparameter *win32-msgwait-output*
   '("objects"
@@ -730,7 +730,6 @@ and which takes them with it when it ends: again Windows 11's lines."
         (text-from output "OTHERTEXT-START"))
     (is (search (format nil "~{~A~%~}" *win32-queues-output*) output) "queues.exe: ~A"
         (text-from output "QUEUES-START"))
-    (dolist (line '("LEFT-OPEN 0" "MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
-                    "INPUT-END" "INPUT-EXIT 0 NIL"))
-      (has output line))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (has output "LEFT-OPEN 0" "MSGWAIT-EXIT (0" "key 1 1 100 65" "button 1 1 201" "other program 1" "  sent 5" "send 0"
+                "INPUT-END" "INPUT-EXIT 0 NIL")
+    (lacks output "DJOS lacks")))

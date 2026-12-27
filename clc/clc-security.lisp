@@ -319,5 +319,4 @@ parent's rights, and revocation reaching a derived capability."
   (let ((output (boot-split *security-forms* :timeout 300)))
     (has output "BINARY (T T T)")
     (has output (format nil "CHECK ((~D T) (0 NIL) (~D T) (~D T))" #x120089 #x1F01FD #x120116))
-    (has output "CAPS :DISK :REFUSED :REVOKED")
-    (has output "DJOS: compiled code returned")))
+    (has output "CAPS :DISK :REFUSED :REVOKED" "DJOS: compiled code returned")))

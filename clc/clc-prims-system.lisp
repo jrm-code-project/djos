@@ -102,7 +102,7 @@ can invalidate this address; it is not a root."
 
 (defprim djos-system::gc-count (0) (args ctx)
   "Read the kernel's already tagged total collection count, including collections during boot."
-  (emit `(mov :r8 ,(+ djos-constants:+static-base+ 128 56)) '(mov :rax (@ :r8)))
+  (emit `(mov :r8 ,(+ (djos-constants:static-address :gc-state) djos-constants:+gc-count-offset+)) '(mov :rax (@ :r8)))
   (single ctx))
 
 ;;; The collector's test exports (D97 step 1: the KERNEL suite's collector checks as CLC probes).
@@ -357,7 +357,7 @@ another CPU does. Return NIL; no lock is needed."
 (defprim djos-system::%interrupt-mask-up (0) (args ctx)
   "Add one to the running thread's interrupt mask (D135): while it is not 0, no interrupt posted to
 the thread is delivered. One instruction, so no interrupt of this CPU can split it. Return NIL."
-  (emit `(add :dword ,(thread-operand (djos-constants:thread-offset :interrupt-mask)) 1)
+  (emit (mask-interrupts)
         `(mov :eax ,+nil+))
   (single ctx))
 
@@ -365,12 +365,8 @@ the thread is delivered. One instruction, so no interrupt of this CPU can split 
   "Subtract one from the running thread's interrupt mask; the caller balances an earlier
 %INTERRUPT-MASK-UP. Return NIL."
   (let ((done (new-label "UNMASK")))
-    (emit `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1)
-          `(jne ,done)
-          '(cmp :qword clc-interrupt-pending 0)
-          `(je ,done)
-          '(call :generic-pa-yield)
-          `(:label ,done)
+    (emit-list (unmask-and-yield done))
+    (emit `(:label ,done)
           `(mov :eax ,+nil+)))
   (single ctx))
 
@@ -476,7 +472,7 @@ validated same-thread transfer packet in RAX. Bit 2 alone selects a stack copy."
 
 (defprim djos-system::control-stack-high (0) (args ctx)
   "Return the high address of the running thread's control stack as a fixnum for bounding a backtrace."
-  (emit `(mov :rax ,(thread-operand #xA0)) '(shl :rax 1))
+  (emit `(mov :rax ,(thread-operand (djos-constants:thread-offset :control-stack-high))) '(shl :rax 1))
   (single ctx))
 
 (defprim djos-system::%stack-object (1) (args ctx)

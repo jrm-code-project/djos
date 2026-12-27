@@ -63,20 +63,16 @@ is the files for the boot volume, ((name . contents) ...), each named as the ini
 (without the leading slash): the later modules, the compiler's source and the stage-0 compiler, and
 EXTRA-FILES."
   (multiple-value-bind (genesis modules) (split-runtime)
-    (let* ((compiler (host-compiler-unit))
-           (final (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) final-forms)
+    (let* ((final (djos-clc::unit-object-bytes (cons '(djos-system::compile-mode :normal :dump-macros t) final-forms)
                                                :name final-name))
-           (module-files (mapcar (lambda (module)
-                                   (destructuring-bind (name . bytes) module
-                                     (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
-                                 modules))
+           (module-files (module-files modules))
            (cut (and boot-volume
                      (1+ (or (position (format nil "/boot/~A.fasl" *initrd-last-module*) module-files
                                        :key #'car :test #'string=)
                              (error "No runtime module ~S." *initrd-last-module*)))))
            (later (append (if cut (nthcdr cut module-files) '())
                           (list (cons "/src/compiler.lisp" (compiler-source-text))
-                                (cons "/warm/compiler.fasl" (fasl-bundle (list compiler))))
+                                (cons "/warm/compiler.fasl" (compiler-fasl)))
                           extra-files))
            (binaries (when boot-volume (zlib-initrd-files)))
            (volume-unit (and boot-volume
@@ -96,7 +92,7 @@ EXTRA-FILES."
                                 later)
                             (list (cons (format nil "/boot/zz-~(~A~).fasl" final-name) (fasl-bundle (list final)))))))
            (efi (merge-pathnames "djos-genesis-BOOTX64.EFI" (uiop:temporary-directory))))
-      (apply #'djos-kernel::build-kernel! efi :bundle (member-frame genesis 0) :warm :esp
+      (apply #'djos-kernel::build-kernel! efi :bundle (fasl-bundle (list genesis)) :warm :esp
              :dma-pool-bytes *genesis-dma-pool-bytes* :console console :image-file image-file
              kernel-options)
       (values (prog1 (read-octets-file efi)
@@ -155,8 +151,7 @@ in its initrd."
                                                                 (genesis-disk-mib (list* kernel initrd (mapcar #'cdr volume-files))
                                                                                   (if quicklisp 128 64))))))
       (ensure-directories-exist image)
-      (with-open-file (out image :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
-        (write-sequence disk out))
+      (write-octets-file image disk)
       (djos-disk-image:write-vhdx vhdx disk)
       (values image vhdx))))
 
@@ -217,8 +212,7 @@ returns the two pathnames."
          (disk (djos-disk-image:make-disk-image (list (cons "EFI/BOOT/BOOTX64.EFI" executable))
                                                 :size-mib size-mib)))
     (ensure-directories-exist raw)
-    (with-open-file (out raw :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
-      (write-sequence disk out))
+    (write-octets-file raw disk)
     (djos-disk-image:write-vhdx vhdx disk)
     (values raw vhdx)))
 

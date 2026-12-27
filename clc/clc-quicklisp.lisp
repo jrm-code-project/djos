@@ -45,7 +45,7 @@ package for unqualified symbols and disable evaluation by the reader."
   "Return the MD5 digest of FILE's bytes as 32 lowercase hexadecimal digits
 for comparison with the checksum published in the client metadata."
   (require :sb-md5)
-  (format nil "~(~{~2,'0X~}~)" (coerce (funcall (find-symbol "MD5SUM-FILE" "SB-MD5") file) 'list)))
+  (octets-hex (funcall (find-symbol "MD5SUM-FILE" "SB-MD5") file)))
 
 (defun quicklisp-client-info (&key refresh)
   "The client-info plist of the Quicklisp client, from the cache (fetched when missing or REFRESH)."
@@ -176,9 +176,9 @@ and apply *ASDF-PATCHES* in memory, leaving the cached file unchanged."
                       (cons (cons name (subseq bytes (+ offset 512) (+ offset 512 size))) members)
                       members)))))))
 
-(defun quicklisp-client-sources (&key refresh)
+(defun quicklisp-client-sources ()
   "The client's files: an alist from a file's name without directory or type (\"http\") to its text."
-  (let ((bytes (read-octets-file (quicklisp-client-tar :refresh refresh))))
+  (let ((bytes (read-octets-file (quicklisp-client-tar))))
     (mapcan (lambda (entry)
               (let ((name (car entry)) (data (cdr entry)))
                 (when (string-equal (pathname-type name) "lisp")
@@ -322,16 +322,10 @@ setup adapter immediately after the client's package definitions."
 directory.  Supply the basename without its .lisp extension."
   (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" (format nil "~A.lisp" name))))
 
-(defvar *quicklisp-compiler-fasl* nil
-  "The stage-0 compiler as a FASL bundle, made once per session.")
-
 (defun quicklisp-initrd-files (units)
   "UNITS as initrd files that genesis loads in order, after the runtime and the stage-0 compiler
 (/warm/compiler.fasl: COMPILE-FILE is native, so ASDF writes native FASLs): /boot/ql-NN-name.fasl."
-  (unless *quicklisp-compiler-fasl*
-    (split-runtime)                     ; the runtime's macros first: the compiler's unit uses them
-    (setf *quicklisp-compiler-fasl* (fasl-bundle (list (host-compiler-unit)))))
-  (cons (cons "/warm/compiler.fasl" *quicklisp-compiler-fasl*)
+  (cons (cons "/warm/compiler.fasl" (compiler-fasl))
         (let ((i 0))
           (mapcar (lambda (unit)
                     (cons (format nil "/boot/ql-~2,'0D-~A.fasl" (incf i) (car unit))
@@ -439,16 +433,10 @@ package, then a macro and a function using it) into native FASLs under its outpu
                      (format t "~&AGAIN ~S~%" (asdf "LOAD-SYSTEM" "hello"))))
                  :timeout 600 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
                  :extra-files (quicklisp-initrd-files (quicklisp-units)))))
-    (has output "ASDF 3.2.1 :OS-UNIX djos-0.2-djos-x64")
-    (has output "CONFIG T T T T")
-    (has output "FOUND hello")
-    (has output "VERSION 1.2.3")
-    (has output "LOADED T")
-    (has output "GREET (:HELLO :HELLO)")
-    (has output "OUTPUT (\"/data/.cache/common-lisp/djos-0.2-djos-x64/src/hello/hello.fasl\" \"/data/.cache/common-lisp/djos-0.2-djos-x64/src/hello/package.fasl\")")
-    (has output "NATIVE (\"LFB1\" \"LFB1\")")
-    (has output "AGAIN T")
-    (has output "DJOS: compiled code returned")))
+    (has output "ASDF 3.2.1 :OS-UNIX djos-0.2-djos-x64" "CONFIG T T T T" "FOUND hello" "VERSION 1.2.3"
+                "LOADED T" "GREET (:HELLO :HELLO)"
+                "OUTPUT (\"/data/.cache/common-lisp/djos-0.2-djos-x64/src/hello/hello.fasl\" \"/data/.cache/common-lisp/djos-0.2-djos-x64/src/hello/package.fasl\")"
+                "NATIVE (\"LFB1\" \"LFB1\")" "AGAIN T" "DJOS: compiled code returned")))
 
 (defun quicklisp-volume-boot (disk forms &key network)
   "Boot with DISK attached as a writable virtio-blk LFS volume and a NIC
@@ -486,8 +474,7 @@ the serial transcript; changes to DISK persist across boots."
                   (fasls)
                   (djos-system::unmount)))
               :timeout 900 :memory 2048 :dma-pool-bytes *selfhost-dma-pool-bytes*
-              :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
-                                            "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")
+              :qemu-arguments (append (virtio-disk-arguments disk)
                                       (and network *qemu-network-arguments*))
               :extra-files (quicklisp-initrd-files (quicklisp-units))))
 
@@ -497,8 +484,7 @@ dist and alexandria there and compiles it into native FASLs (D61); the second, w
 quickloads it from the volume without compiling anything.  Needs the host to reach beta.quicklisp.org."
   (if (not (host-resolves? "beta.quicklisp.org"))
       (skip "the host cannot resolve beta.quicklisp.org")
-      (let ((disk (merge-pathnames (format nil "djos-ql-volume-~D.img" (random 1000000 (make-random-state t)))
-                                   (uiop:temporary-directory))))
+      (let ((disk (temporary-path "djos-ql-volume" "img")))
         (write-octets-file disk (lfs-image-bytes 32768 '() :label "data"))
         (unwind-protect
              (let* ((first (quicklisp-volume-boot disk '() :network t))
@@ -511,12 +497,8 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                                (and p (with-input-from-string (s output :start (+ p 6))
                                         (list (read s) (read s) (read s))))))))
                (dolist (output (list first second))
-                 (has output "(LFS \"data\", 128 MiB")
-                 (has output "HOME /data/quicklisp/")
-                 (has output "QUICKLOAD (\"alexandria\")")
-                 (has output "FLATTEN (1 2 3)")
-                 (has output "DJOS: unmounted /data/")
-                 (has output "DJOS: compiled code returned"))
+                 (has output "(LFS \"data\", 128 MiB" "HOME /data/quicklisp/" "QUICKLOAD (\"alexandria\")"
+                             "FLATTEN (1 2 3)" "DJOS: unmounted /data/" "DJOS: compiled code returned"))
                (is (search "INSTALLED (\"alexandria\")" second) "~A" (text-tail second))
                (is (plusp (or (first (funcall fasls first)) 0)) "no FASLs in the cache")
                (is (eql (first (funcall fasls first)) (third (funcall fasls first)))
@@ -533,7 +515,7 @@ can resolve beta.quicklisp.org, also the user's steps: NETWORK-START, QL:USE-VOL
 QL:QUICKLOAD of Alexandria, SERIES, CL-UNICODE and STR onto the FAT32 volume."
   (let* ((directory (merge-pathnames "djos-genesis-ql-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory :name "djos-genesis-quicklisp" :quicklisp t))
-         (data (merge-pathnames (format nil "djos-data-~D.img" (random 1000000 (make-random-state t))) directory))
+         (data (temporary-path "djos-data" "img" directory))
          (online (host-resolves? "beta.quicklisp.org")))
     (djos-disk-image:write-data-disk data :size-mib 512 :cluster-bytes 4096)
     (unwind-protect
@@ -605,41 +587,24 @@ QL:QUICKLOAD of Alexandria, SERIES, CL-UNICODE and STR onto the FAT32 volume."
                            "(list :invalid-utf8 (mapcar (lambda (v) (handler-case (read-char (flex:make-flexi-stream (flex:make-in-memory-input-stream v))) (error () :bad))) '(#(195) #(195 65) #(224 128 128) #(237 160 128) #(244 144 128 128))))"
                            "(quit)"))
                         :timeout 1200 :memory 8192    ; to compile SERIES: the heap runs out with 4,096
-                        :qemu-arguments (append (list "-drive" (format nil "file=~A,if=none,format=raw,id=data" (namestring data))
-                                                      "-device" "virtio-blk-pci,drive=data,disable-legacy=on")
+                        :qemu-arguments (append (virtio-disk-arguments data)
                                                 *qemu-network-arguments*))))
            (has output "DJOS: fasloaded /boot-volume/warm/compiler.fasl")   ; from the boot volume (D98)
-           (has output "DJOS: fasloaded /boot-volume/boot/ql-")
-           (has output "DJOS listener:")
-           (has output "(\"QUICKLISP-CLIENT\" \"3.2.1\")")
+           (has output "DJOS: fasloaded /boot-volume/boot/ql-" "DJOS listener:"
+                       "(\"QUICKLISP-CLIENT\" \"3.2.1\")")
            (has output (format nil "(asdf:load-system \"hello\")~%T"))
-           (has output "(:HELLO :FROM :FAT32)")
-           (has output "(:LINKED-CACHE T T)")
-           (has output "(:ENTRIES (\"/data/hello/empty/\" \"/data/hello/hello.asd\" \"/data/hello/hello.lisp\"))")
-           (has output "(:MY-LOCAL)")
-           (has output "(:MOP-NIL (NIL :INHERITED))")
-           (has output "(:MOP T T (PAYLOAD) T T)")
-           (has output "(:MOP-CALL 42 42)")
-           (has output "(:GRAY-DEFAULT \"abc42\")")
-           (has output "(:GRAY-BODY T T 0 3 #(9 65 255 9) :END)")
-           (has output "(:GRAY-TEXT \"AB\" :END)")
-           (has output "(:GRAY-BULK \"A!true\")")
-           (has output "(:STRATEGIES :INNER :OUTER 3 0 1)")
-           (has output "(:RECEIVE-TIMEOUT 17)")
-           (has output "(:OCTETS 0 255 :END T)")
-           (has output "(:LIST-INPUT 0 255 :END)")
-           (has output "(:LATIN-1 :ISO-8859-1 (195 169 255) (195 169 255))")
-           (has output "(:UTF8 (65 233 8364 128512) :END)")
-           (has output "(:DECODED (65 8364 128512))")
-           (has output "(:INVALID-UTF8 (:BAD :BAD :BAD :BAD :BAD))")
+           (has output "(:HELLO :FROM :FAT32)" "(:LINKED-CACHE T T)"
+                       "(:ENTRIES (\"/data/hello/empty/\" \"/data/hello/hello.asd\" \"/data/hello/hello.lisp\"))"
+                       "(:MY-LOCAL)" "(:MOP-NIL (NIL :INHERITED))" "(:MOP T T (PAYLOAD) T T)"
+                       "(:MOP-CALL 42 42)" "(:GRAY-DEFAULT \"abc42\")" "(:GRAY-BODY T T 0 3 #(9 65 255 9) :END)"
+                       "(:GRAY-TEXT \"AB\" :END)" "(:GRAY-BULK \"A!true\")" "(:STRATEGIES :INNER :OUTER 3 0 1)"
+                       "(:RECEIVE-TIMEOUT 17)" "(:OCTETS 0 255 :END T)" "(:LIST-INPUT 0 255 :END)"
+                       "(:LATIN-1 :ISO-8859-1 (195 169 255) (195 169 255))" "(:UTF8 (65 233 8364 128512) :END)"
+                       "(:DECODED (65 8364 128512))" "(:INVALID-UTF8 (:BAD :BAD :BAD :BAD :BAD))")
            (when online
-             (has output "/data/quicklisp/")
-             (has output "(\"alexandria\")")
-             (has output "(1 2 3)")
-             (has output "(:SERIES-SUM 6)")
-             (has output "(:SERIES-PRINT \"#Z(1 2 3)\")")
-             (has output "(:UNICODE \"Lu\" \"GREEK SMALL LETTER LAMDA\")")
-             (has output "(:STR-TRIM \"A\")"))
+             (has output "/data/quicklisp/" "(\"alexandria\")" "(1 2 3)" "(:SERIES-SUM 6)"
+                         "(:SERIES-PRINT \"#Z(1 2 3)\")" "(:UNICODE \"Lu\" \"GREEK SMALL LETTER LAMDA\")"
+                         "(:STR-TRIM \"A\")"))
            (has output "DJOS: listener done")
            (let ((read-only
                    (listener-session

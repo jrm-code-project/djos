@@ -159,7 +159,7 @@ state, its errors, and what each keeps when they part.  Every line is the one Wi
     (is (search (format nil "~{~A~%~}" *win32-paints-output*) output) "paints.exe: ~A" (text-from output "PAINTS-START"))
     (is (search (format nil "~{~A~%~}" *win32-attach-output*) output) "attach.exe: ~A" (text-from output "ATTACH-START"))
     (is (search "LEFT NIL NIL" output) "~A" (text-from output "ATTACH-EXIT"))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (lacks output "DJOS lacks")))
 
 (defparameter *win32-raise-output*
   '("made: c b a, focus c, paints 1 1 1 0"
@@ -254,9 +254,8 @@ hangs over the desktop, which shows again; and before that a click on a window b
                          :extra-files (win32-fixture-files '("raise"))
                          :memory 1024 :timeout 120))))
     (is (search (format nil "~{~A~%~}" *win32-raise-output*) output) "raise.exe: ~A" (text-from output "RAISE-START"))
-    (dolist (line '("clicked: b a, focus b, paints 0 0 0 0" "chosen 4" "up: down 0, dropdown 1 closeup 1 change 1" "LIST-PIXELS FFFFFF 8080" "LIST-LEFT NIL NIL"))
-      (has output line))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (has output "clicked: b a, focus b, paints 0 0 0 0" "chosen 4" "up: down 0, dropdown 1 closeup 1 change 1" "LIST-PIXELS FFFFFF 8080" "LIST-LEFT NIL NIL")
+    (lacks output "DJOS lacks")))
 
 (defparameter *win32-activate-output*
   '("ACTIVATE"
@@ -463,7 +462,7 @@ may refuse: Windows 11's lines.  Then clicks inside a window and on a caption, W
     (is (search clicked (text-from output "CLICK 150")) "Inside: ~A" (text-from output "CLICK 150"))
     (is (search clicked (text-from output "CLICK 90")) "On the caption: ~A" (text-from output "CLICK 90"))
     (is (search "ACTIVATE-LEFT NIL" output) "~A" (text-from output "CLICK 90"))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (lacks output "DJOS lacks")))
 
 (defparameter *keyboard-forms*
   (append *guest-mouse-forms*
@@ -595,12 +594,8 @@ D200: each program hears when it gets and loses the keyboard, by WM_ACTIVATEAPP,
                                                     (format monitor "sendkey ~A~%" (string-trim '(#\Return #\Space) (subseq line space)))
                                                     (finish-output monitor))))))
                                           :extra-files (win32-fixture-files '("keys"))
-                                          :memory 1024 :timeout 120)))
-         (at 0))
-    (dolist (line *keyboard-lines*)
-      (let ((found (search line output :start2 at)))
-        (is (not (null found)) "Missing ~A after: ~A" line (subseq output at (min (length output) (+ at 1500))))
-        (when found (setq at (+ found (length line))))))
+                                          :memory 1024 :timeout 120))))
+    (apply #'has-in-order output *keyboard-lines*)
     (is (not (search "DJOS lacks" output)))
     (is (not (search "keys: main char 19" output)) "An accelerator's key typed its character")))
 
@@ -623,8 +618,7 @@ still work after that."
                           (:screen ,(second shots)) "(progn (win32-key 115 :process *p* :alt t) (djos-system::process-wait *p*) (sleep 1/2) (list :windows (win32-windows)))"
                           (:screen ,(third shots)) (:press ("pgup")) (:screen ,(fourth shots)) "(quit)")
                         :port (djos-kernel::qemu-port 45985) :timeout 200 :memory 2048
-                        :qemu-arguments (list "-drive" (format nil "file=~A,format=raw,if=none,id=data" (namestring data))
-                                              "-device" "virtio-blk-pci,drive=data,disable-legacy=on" "-nic" "none"))))
+                        :qemu-arguments (append (virtio-disk-arguments data) '("-nic" "none")))))
            (is (search "(:WINDOWS NIL)" output) "~A" (text-tail output))
            (flet ((window-pixels (path)      ; keys.exe's window: 300 by 160 at 20, 40
                     (multiple-value-bind (width height rgb) (read-ppm path)
@@ -691,4 +685,4 @@ thread's window stays; and the focus is where Windows leaves it (D195).  Nothing
     (is (search (format nil "~{~A~%~}" *win32-owned-output*) output)
         "owned.exe: ~A" (text-from output "OWNED-START"))
     (is (search "OWNED-LEFT NIL" output))
-    (is (not (search "DJOS lacks" output)) "~A" output)))
+    (lacks output "DJOS lacks")))

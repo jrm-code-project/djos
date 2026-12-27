@@ -21,14 +21,13 @@ an access violation, recycling the library, and closing it, which gives back eve
                                       (list (cons "/w/library.dll"
                                                   (read-octets-file (djos-build-file "clc-tests/win32/library.dll")))))
                  :memory 1024 :qemu-arguments '("-smp" "2") :timeout 300)))
-    (dolist (line '("DLL ADD 5 -5" "DLL SUM8 87654321" "DLL FLOAT 10.0d0 15.5d0 1.5" "DLL STRING 6 hello from a DLL"
-                    "DLL HEAP ababab" "DLL BUFFER 360 15" "DLL SHARED (0 3 6 9)" "DLL EXCEPTIONS 18 7" "DLL THREAD 81"
-                    "DLL FILE T" "DLL TLS 1 2" "DLL CONCURRENT 1 T T" "DLL ATTACHED 3"
-                    "DLL CALLBACK 81 201 13.0d0" "DLL CALLBACK-WORDS (\"one\" \"two\")" "DLL CALLBACK-THREAD 49"
-                    "DLL CALLBACK-ERROR refused 5" "DLL CALLBACK-RECOVERED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
-                    "DLL MISSING T" "DLL END 0"))
-      (has output line))
-    (is (not (search "DLL-ERROR" output)) "~A" output)))
+    (has output "DLL ADD 5 -5" "DLL SUM8 87654321" "DLL FLOAT 10.0d0 15.5d0 1.5" "DLL STRING 6 hello from a DLL"
+                "DLL HEAP ababab" "DLL BUFFER 360 15" "DLL SHARED (0 3 6 9)" "DLL EXCEPTIONS 18 7" "DLL THREAD 81"
+                "DLL FILE T" "DLL TLS 1 2" "DLL CONCURRENT 1 T T" "DLL ATTACHED 3"
+                "DLL CALLBACK 81 201 13.0d0" "DLL CALLBACK-WORDS (\"one\" \"two\")" "DLL CALLBACK-THREAD 49"
+                "DLL CALLBACK-ERROR refused 5" "DLL CALLBACK-RECOVERED 3" "DLL FAULT 14" "DLL RECYCLED NIL 42"
+                "DLL MISSING T" "DLL END 0")
+    (lacks output "DLL-ERROR")))
 
 (defun forwarding-library ()
   "FORWARD.DLL of WIN32-FORWARDED-EXPORTS: Own is its only function, the others are forwarded: to TARGET.DLL by
@@ -50,7 +49,7 @@ has no name, returns #x700."
 (defun forwarding-program (imports body &optional (library "forward.dll"))
   "The octets of a console program that imports IMPORTS, (name label) of the DLL LIBRARY, runs the LAP code BODY,
 which sets bits of EBX, and exits with them.  RSI is FORWARD.DLL's handle."
-  (let ((file (merge-pathnames (format nil "djos-forward-~D.exe" (random 1000000 (make-random-state t))) (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-forward" "exe")))
     (unwind-protect
          (progn
            (lap::assemble-pe-executable
@@ -159,7 +158,6 @@ second time with 1411.  Closing the library gives back every frame."
                  :extra-files (list (win32-script "/guilib.lisp" "win32-gui-library-test")
                                     (cons "/w/guilib.dll" (read-octets-file (djos-build-file "clc-tests/win32/guilib.dll"))))
                  :memory 1024 :timeout 300)))
-    (dolist (line (append *win32-gui-library-lines*
-                          '("GUI SCREEN (\"Gui library\")" "GUI ASK 6 T" "GUI GONE NIL" "GUI END 0")))
-      (has output line))
-    (is (not (search "GUI-ERROR" output)) "~A" output)))
+    (apply #'has output (append *win32-gui-library-lines*
+                                '("GUI SCREEN (\"Gui library\")" "GUI ASK 6 T" "GUI GONE NIL" "GUI END 0")))
+    (lacks output "GUI-ERROR")))

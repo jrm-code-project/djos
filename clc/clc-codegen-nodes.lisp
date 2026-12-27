@@ -169,7 +169,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
                   (t (cg-gcall (gcall-node/name node) (gcall-node/args node) tail))))
     (:gfun (cg-gfun (gfun-node/name node)) (single ctx))
     (:prim (if (and tail (eq (prim-node/name node) 'djos-system::%apply))
-               (cg-apply (prim-node/args node) ctx t)
+               (cg-apply (prim-node/args node) t)
                (cg-prim (prim-node/name node) (prim-node/args node) ctx)))
     (:block (cg-block node ctx tail))
     (:return (cg-return node))
@@ -177,12 +177,12 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
     (:go (cg-go node))
     (:catch (cg-catch node ctx))
     (:throw (cg-throw node))
-    (:uwp (cg-uwp node ctx))
+    (:uwp (cg-uwp node))
     (:mvcall (cg-mvcall node tail))
     (:mvprog1 (cg-mvprog1 node ctx))
     (:progv (cg-progv node ctx))))
 
-(defun cg-if (node ctx &optional tail)
+(defun cg-if (node ctx tail)
   "Branch on the primary value of NODE's test, compiling both alternatives in CTX with the same
 tail position. Only the NIL descriptor selects the alternative branch."
   (let ((test (if-node/test node)) (then (if-node/then node)) (else (if-node/else node)))
@@ -239,21 +239,21 @@ VALUE-SLOT in this thread."
   (emit '(call :clc-tls-index)
         '(push :rax)
         '(mov :r9 (@ (+ :r13 :r8))) '(push :r9)
-        `(add :dword ,(thread-operand +interrupt-mask-offset+) 1)
+        (mask-interrupts)
         `(mov ,(thread-operand +binding-offset+) :rsp)
         `(mov :r9 ,(slot value-slot))
         '(mov (@ (+ :r13 :r8)) :r9)
-        `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
+        (unmask-interrupts))
   (incf *depth* 3))
 
 (defun unbind-special ()
   "Pops a binding record, restoring the old TLS cell; RAX and RCX are preserved."
-  (emit `(add :dword ,(thread-operand +interrupt-mask-offset+) 1)
+  (emit (mask-interrupts)
         '(pop :r8) '(pop :r9)
         `(mov :r10 (@ (+ :r9 ,(- djos-constants:+other-lowtag+)))) '(shr :r10 32)
         '(mov (@ (+ :r13 :r10)) :r8)
         '(pop :r8) `(mov ,(thread-operand +binding-offset+) :r8)
-        `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
+        (unmask-interrupts))
   (decf *depth* 3))
 
 (defvar *frame-records* nil
@@ -292,7 +292,7 @@ The last two dwords locate it without relying on a function's global name."
   (when (frame-variable? var)
     (frame-record start end (if (var-boxed? var) (1+ kind) kind) index (var/name var) (var-raw? var))))
 
-(defun cg-bind (vars inits mv-form body ctx &optional tail)
+(defun cg-bind (vars inits mv-form body ctx tail)
   "Stage parallel INITS or the values of MV-FORM in frame slots, padding missing values with NIL.
 Install lexical slots, shared boxes and special bindings before BODY. Only specials require
 unbinding afterward and therefore prevent BODY from inheriting TAIL."
@@ -437,7 +437,22 @@ than this function did, since every caller restores RSP from its own frame."
           '(mov :rbp :r9)
           `(jmp (@ (+ :rax ,(fun-element-offset 0)))))))
 
-(defun cg-call (fnode args &optional tail)
+(defun finish-call (n tail base depth &optional label)
+  "Call the function in RAX (at LABEL, if given) with the N arguments at RSP: a jump if TAIL, else its primary value goes
+to RAX and RSP back to (BASE . DEPTH), in one instruction (D46)."
+  (cond (tail (emit-tail-call n label))
+        (t (emit `(mov :ecx ,(fixnum-value n)) `(call ,(or label `(@ (+ :rax ,(fun-element-offset 0))))) '(mov :rax :rdx))
+           (set-rsp base depth)))
+  (setf *depth* depth))
+
+(defun finish-counted-call (tail base depth)
+  "FINISH-CALL for as many arguments as the tagged count in RCX says."
+  (cond (tail (emit-tail-call-counted))
+        (t (emit `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
+           (set-rsp base depth)))
+  (setf *depth* depth))
+
+(defun cg-call (fnode args tail)
   "Evaluate FNODE before ARGS and check its saved designator after pushing the arguments. Emit
 a tail jump or an indirect call that moves the primary result to RAX and restores the stack."
   (let ((n (length args)) (base *base*) (depth *depth*))
@@ -446,13 +461,7 @@ a tail jump or an indirect call that moves the primary result to RAX and restore
     (push-arguments args)
     (emit `(mov :rax (@ (+ :rsp ,(* 8 n)))))
     (check-function-in-rax)
-    (if tail
-        (emit-tail-call n)
-        (progn (emit `(mov :ecx ,(fixnum-value n))
-                     `(call (@ (+ :rax ,(fun-element-offset 0))))
-                     '(mov :rax :rdx))
-               (set-rsp base depth)))
-    (setf *depth* depth)))
+    (finish-call n tail base depth)))
 
 (defvar *self-call-label* nil
   "The label a tail call of the current function to itself jumps to, once there is one.")
@@ -485,11 +494,7 @@ unit's constants, and the current function's own closure serves."
   (let ((n (length args)) (base *base*) (depth *depth*) (label (fn-entry-label fn)) (index -1))
     (dolist (arg args) (cg arg (if (parameter-raw? fn (incf index)) :double :value)) (push-rax))
     (emit `(mov :rax ,(slot 0)))
-    (if tail
-        (emit-tail-call n label)
-        (progn (emit `(mov :ecx ,(fixnum-value n)) `(call ,label) '(mov :rax :rdx))
-               (set-rsp base depth)))
-    (setf *depth* depth)))
+    (finish-call n tail base depth label)))
 
 (defun load-global-function (symbol)
   "Load SYMBOL's function cell into RAX and check its function lowtag. On failure, report the
@@ -510,13 +515,7 @@ the frame for a tail call; otherwise restore RSP from the caller's saved stack p
   (let ((n (length args)) (base *base*) (depth *depth*))
     (push-arguments args)
     (load-global-function symbol)
-    (if tail
-        (emit-tail-call n)
-        (progn (emit `(mov :ecx ,(fixnum-value n))
-                     `(call (@ (+ :rax ,(fun-element-offset 0))))
-                     '(mov :rax :rdx))
-               (set-rsp base depth)))
-    (setf *depth* depth)))
+    (finish-call n tail base depth)))
 
 (defun cg-gfun (symbol)
   "Emit a global FUNCTION reference, returning the checked definition of SYMBOL in RAX without calling it."
@@ -532,8 +531,7 @@ unwind entries pushed there, and the value context CTX of the block."
 
 (defun note-exit-point (thing label ctx)
   "Records the current stack position as THING's (a blk's or tb's) exit point."
-  (let ((exit (make-exit-point label ctx)))
-    (if (blk? thing) (setf (blk/exit thing) exit) (setf (tb/exit thing) exit))))
+  (setf (exit-scope/exit thing) (make-exit-point label ctx)))
 
 (defun store-exit-identity (var)
   "VAR, the identity variable of the exit just pushed, gets a slot holding the entry's address."
@@ -541,7 +539,7 @@ unwind entries pushed there, and the value context CTX of the block."
   (setf (var/slot var) (new-slot))
   (store-var var))
 
-(defun cg-block (node ctx &optional tail)
+(defun cg-block (node ctx tail)
   "Record a BLOCK's exit location and value context for RETURN-FROM. A nonlocal target requires
 an unwind entry and resume label; only a purely local block can pass TAIL through to its body."
   (let ((blk (block-node/blk node)) (body (block-node/body node)))
@@ -638,7 +636,14 @@ catch search with the tag in R8 and all result values available."
     (pop-reg :r8)
     (emit '(jmp :clc-throw))))
 
-(defun cg-uwp (node ctx)
+(defun cg-preserving-values (node)
+  "Compile NODE for effect, keeping the values in RAX/RCX and the values buffer."
+  (with-dynamic-base
+    (save-values)
+    (with-dynamic-base (cg node :effect))
+    (restore-values)))
+
+(defun cg-uwp (node)
   "Compile UNWIND-PROTECT with separate normal and unwinding cleanup paths. Both save all values
 across the cleanup; the latter also saves the ultimate target in order to resume unwinding."
   (let ((protected (uwp-node/protected node)) (cleanup (uwp-node/cleanup node)))
@@ -646,35 +651,18 @@ across the cleanup; the latter also saves the ultimate target in order to resume
       (push-unwind-entry :protect unwinding)
       (cg protected :mv)
       ;; Once the entry is unlinked no second exit may bypass its cleanup.
-      (emit `(add :dword ,(thread-operand +interrupt-mask-offset+) 1))
+      (emit (mask-interrupts))
       (pop-unwind-entry)
-      (with-dynamic-base (s)
-        (declare (ignorable s))
-        (save-values)
-        (with-dynamic-base (s2)
-          (declare (ignorable s2))
-          (cg cleanup :effect))
-        (restore-values))
-      (emit `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1)
-            `(jne ,done)
-            '(cmp :qword clc-interrupt-pending 0)
-            `(je ,done)
-            '(call :generic-pa-yield)
-            `(jmp ,done))
+      (cg-preserving-values cleanup)
+      (emit-list (unmask-and-yield done))
+      (emit `(jmp ,done))
       ;; reached from CLC-UNWIND with RSP at the entry, R8 = the target, the values in RAX/RCX
       (emit `(:label ,unwinding) `(add :rsp ,djos-constants:+unwind-bytes+) '(push :r8))
-      (with-dynamic-base (s)
-        (declare (ignorable s))
-        (save-values)
-        (with-dynamic-base (s2)
-          (declare (ignorable s2))
-          (cg cleanup :effect))
-        (restore-values))
+      (cg-preserving-values cleanup)
       (emit '(pop :r8) '(jmp :clc-unwind))
-      (emit `(:label ,done))
-      (when (eq ctx :value) nil))))
+      (emit `(:label ,done)))))
 
-(defun cg-mvcall (node &optional tail)
+(defun cg-mvcall (node tail)
   "Compile MULTIPLE-VALUE-CALL, accumulating each argument form's values and a tagged total count.
 Save a new stack base before each form since earlier result counts are known only at run time."
   (let ((fnode (mvcall-node/callee node)) (args (mvcall-node/args node)))
@@ -693,11 +681,7 @@ Save a new stack base before each form since earlier result counts are known onl
             '(mov :rax (@ (+ :rsp (* :r8 4)))))
       (check-function-in-rax)
       (emit `(mov :rcx ,(slot count)))
-      (if tail
-          (emit-tail-call-counted)
-          (progn (emit `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-                 (set-rsp outer-base outer-depth)))
-      (setf *depth* outer-depth))))
+      (finish-counted-call tail outer-base outer-depth))))
 
 (defun cg-mvprog1 (node ctx)
   "Preserve the first form's result across the remaining effects. Save the dynamic values and
@@ -705,15 +689,7 @@ count for :MV, or just push the primary descriptor in other contexts."
   (let ((first (mvprog1-node/form node)) (rest (mvprog1-node/body node)))
     (case ctx
       (:mv (cg first :mv)
-       (let ((outer-base *base*) (outer-depth *depth*))
-         (with-dynamic-base (s)
-           (declare (ignorable s))
-           (save-values)
-           (with-dynamic-base (s2)
-             (declare (ignorable s2))
-             (cg rest :effect))
-           (restore-values))
-         (setf *base* outer-base *depth* outer-depth)))
+       (cg-preserving-values rest))
       (t (cg first :value)
        (push-rax)
        (cg rest :effect)
@@ -746,7 +722,7 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
             '(push :rax)
             '(call :clc-tls-index)
             '(mov :r11 (@ (+ :r13 :r8))) '(push :r11)
-            `(add :dword ,(thread-operand +interrupt-mask-offset+) 1)
+            (mask-interrupts)
             `(mov ,(thread-operand +binding-offset+) :rsp)
             `(cmp :r10 ,+nil+) `(je ,unbound)
             '(mov :r11 (@ (+ :r10 -7)))
@@ -756,21 +732,19 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
             `(mov :r11 ,+unbound+)
             `(:label ,set)
             '(mov (@ (+ :r13 :r8)) :r11)
-            `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
+            (unmask-interrupts))
       (emit '(mov :r9 (@ (+ :r9 1)))
             `(jmp ,loop)
             `(:label ,done))
-      (with-dynamic-base (s)
-        (declare (ignorable s))
-        (cg body ctx))
+      (with-dynamic-base (cg body ctx))
       (emit `(mov :r8 ,(slot saved))
             '(test :r8 :r8)
             `(je ,restore)
             '(add :r8 :rbp)
             `(:label ,restore)
-            `(add :dword ,(thread-operand +interrupt-mask-offset+) 1)
+            (mask-interrupts)
             '(call :clc-unbind-to)
-            `(sub :dword ,(thread-operand +interrupt-mask-offset+) 1))
+            (unmask-interrupts))
       (set-rsp outer-base outer-depth)
       (setf *base* outer-base *depth* outer-depth))))
 

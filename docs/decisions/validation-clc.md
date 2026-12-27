@@ -4,6 +4,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `clc/` says things once (2026-12-27), about 560 lines fewer.
+  - The compiler: `call-global`, `finish-call` and `finish-counted-call` replace the calls that primitives and nodes wrote out;
+    BLOCK and TAGBODY share the structure `exit-scope`; `process-toplevel` has one loop over forms; three functions that
+    only renamed `clc-macroexpand`, `clc-macroexpand-1` and `macro-function-in` are gone.  The runtime's 183 units compile to the
+    same bytes.
+  - The harness (clc-test.lisp): `has-in-order`, `virtio-disk-arguments`, `temporary-path`, `count-matches`, `octets-hex` and
+    `sock` replace local copies, and `call-with-tls-servers` three copies of the same frame.  `boot-bundle` and
+    `boot-disk-unattended` wait in one function, `await-boot`, for one list, `*fatal-messages*`, and read only what is new in the
+    serial log.  The modules' bundles and the stage-0 compiler (`compiler-fasl`) are made once a process, not once a boot.
+  - The host suites, CLC-SMOKE, all of CLC-QEMU and CLC-SELFHOST pass under WHPX.  Not run: CLC-ANSI, CLC-WINDOWS and the
+    Hyper-V scripts.
 - `console-under-windows` no longer fails now and then (2026-12-26).  The screen was right and the picture was not: under
   windows text reaches the framebuffer up to 1/30 s after COM1 (D199), and `listener-session` took its screendump as the prompt
   arrived, so QEMU could read the top of the screen before the prompt's scroll and the rest after it.  One line was lost at the

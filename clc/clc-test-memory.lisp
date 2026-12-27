@@ -24,8 +24,7 @@
                (setf (cdr x) x)
                (let ((*print-circle* t) (*print-pretty* nil))
                  (format t "~&CIRCLES ~A ~S~%" x x)))))))
-    (is (search "IDENTITIES T T" output) "~A" output)
-    (is (search "CIRCLES #1=(1 . #1#) #1=(1 . #1#)" output) "~A" output)))
+    (has output "IDENTITIES T T" "CIRCLES #1=(1 . #1#) #1=(1 . #1#)")))
 
 (test room-report
   "ROOM reports both spaces, counts an allocated byte vector and respects the detail level."
@@ -52,7 +51,7 @@
                             (not (null (search "simple-array-unsigned-byte-8" full))))
                        (djos-system::gc-verify))))
            :qemu-arguments '("-smp" "2"))))
-    (is (search "CENSUS T" output) "~A" output)
+    (has output "CENSUS T")
     (is (search "Dynamic space usage is:" output))
     (is (search "0 nursery" output))
     (is (search "3 old" output))
@@ -61,7 +60,7 @@
     (is (search "code objects" output))
     (is (search "immobile objects (space total)" output))
     (is (search "VALUES NIL" output))
-    (is (search "DETAIL T T 0" output) "~A" output)))
+    (has output "DETAIL T T 0")))
 
 ;;; Memory regions (D70; OS.md 9.1)
 
@@ -159,31 +158,12 @@ page protections, physical mappings and frame reuse, printing results for the ho
 (defun check-memory-region-output (output)
   "Assert the common memory-region markers in serial OUTPUT, including fault types,
 successful retries, shared physical contents and zero live regions after cleanup."
-  (has output "WINDOW YES")
-  (has output "FRAMES 3")
-  (has output "PROTECTION :READ-WRITE")
-  (has output "ZERO 0")
-  (has output "READ 42 DEADBEEF 1234")
-  (has output "PAGE SOME :READ-WRITE NIL")
-  (has output "BOUNDS ERROR")
-  (has output "READ-ONLY (:WRITE :REGION) :READ 42")
-  (has output "NO-ACCESS (:READ :REGION)")
-  (has output "MIXED :NONE :READ-WRITE :NONE")
-  (has output "RETRY 42")
-  (has output "GUARD (:READ :NO-REGION)")
-  (has output "NX 1 (:EXECUTE :REGION)")
-  (has output "EXECUTE 42")
-  (has output "DESTROY T NIL 0")
-  (has output "AFTER (:READ :NO-REGION) ERROR")
-  (has output "REUSED YES 0")
-  (has output "BIG 768 77")
-  (has output "BIG-FREED 0")
-  (has output "PHYSICAL YES :READ-WRITE NIL 99")
-  (has output "SHARED 98 99 0")
-  (has output "UNCACHED T 123456")
-  (has output "THREAD :ENDED")
-  (has output "REGIONS 0")
-  (has output "DJOS: compiled code returned"))
+  (has output "WINDOW YES" "FRAMES 3" "PROTECTION :READ-WRITE" "ZERO 0" "READ 42 DEADBEEF 1234"
+              "PAGE SOME :READ-WRITE NIL" "BOUNDS ERROR" "READ-ONLY (:WRITE :REGION) :READ 42"
+              "NO-ACCESS (:READ :REGION)" "MIXED :NONE :READ-WRITE :NONE" "RETRY 42" "GUARD (:READ :NO-REGION)"
+              "NX 1 (:EXECUTE :REGION)" "EXECUTE 42" "DESTROY T NIL 0" "AFTER (:READ :NO-REGION) ERROR"
+              "REUSED YES 0" "BIG 768 77" "BIG-FREED 0" "PHYSICAL YES :READ-WRITE NIL 99" "SHARED 98 99 0"
+              "UNCACHED T 123456" "THREAD :ENDED" "REGIONS 0" "DJOS: compiled code returned"))
 
 (test memory-regions
   "Regions in the region window (D70): zeroed frames of the boot heap, read and written within
@@ -226,8 +206,8 @@ while it destroys another region: every thread faults on its next read, none goe
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
     (check-memory-region-output output)
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
-    (is (search "SHOT ((:READ :REGION) (:READ :REGION) (:READ :REGION))" output) "~A" output)
-    (is (search "SHOT ((:READ :NO-REGION) (:READ :NO-REGION) (:READ :NO-REGION))" output) "~A" output)
+    (has output "SHOT ((:READ :REGION) (:READ :REGION) (:READ :REGION))"
+                "SHOT ((:READ :NO-REGION) (:READ :NO-REGION) (:READ :NO-REGION))")
     (is (search "SHOOTDOWNS SOME" output))))
 
 (defparameter *mapped-file-forms*
@@ -332,29 +312,12 @@ text file mapped past its end grows when written back; a file created by mapping
 and bad arguments; WITH-MAPPED-FILE left by an error still writes back and unmaps; no mapping or
 region is left."
   (let ((output (boot-split *mapped-file-forms* :timeout 300)))
-    (has output "INPUT 10000 231 3020100 YES :READ")
-    (has output "RAW 210")
-    (has output "READ-ONLY (:FAULT :WRITE) NIL")
-    (has output "UNMAP T NIL :ERROR")
-    (has output "PRIVATE 200 NIL T 100")
-    (has output "WINDOW 80")
-    (has output "CLEAN NIL")
-    (has output "BEFORE-SYNC 176")
-    (has output "SYNC T NIL")
-    (has output "SYNCED 10000 (175 1 2 3 4 180) 4")
-    (has output "THREADS 4096 4096 160")
-    (has output "PAGED 0 215 1 NIL")
-    (has output "DIRTY (4096) 2")
-    (has output "RESYNC T NIL NIL (4096) T")
-    (has output "PAGES-WRITTEN (1 2 3)")
-    (has output "GROWN \"hello!!!\"")
-    (has output "CREATED 4096 CAFEBABE")
-    (has output "MISSING NIL :FILE-ERROR :ERROR")
-    (has output "BAD :ERROR :ERROR :ERROR")
-    (has output "UNWOUND :ERROR")
-    (has output "KEPT \"Hello!!!\"")
-    (has output "LEFT 0 0")
-    (has output "DJOS: compiled code returned")))
+    (has output "INPUT 10000 231 3020100 YES :READ" "RAW 210" "READ-ONLY (:FAULT :WRITE) NIL"
+                "UNMAP T NIL :ERROR" "PRIVATE 200 NIL T 100" "WINDOW 80" "CLEAN NIL" "BEFORE-SYNC 176"
+                "SYNC T NIL" "SYNCED 10000 (175 1 2 3 4 180) 4" "THREADS 4096 4096 160" "PAGED 0 215 1 NIL"
+                "DIRTY (4096) 2" "RESYNC T NIL NIL (4096) T" "PAGES-WRITTEN (1 2 3)" "GROWN \"hello!!!\""
+                "CREATED 4096 CAFEBABE" "MISSING NIL :FILE-ERROR :ERROR" "BAD :ERROR :ERROR :ERROR"
+                "UNWOUND :ERROR" "KEPT \"Hello!!!\"" "LEFT 0 0" "DJOS: compiled code returned")))
 
 (defparameter *page-fault-forms*
   '((in-package "DJOS-CL-USER")
@@ -516,21 +479,9 @@ and the writes go on; one that answers without changing anything makes the fault
 threads touching one region fill each page once; 600 rounds of four threads after the same pages, some
 being released meanwhile, see no false fault (D175)."
   (let ((output (boot-split *page-fault-forms* :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (has output "LAZY 0 NIL :READ-WRITE")
-    (has output "TOUCH 0 1 T NIL")
-    (has output "RAW 77 2")
-    (has output "ACROSS 11223344 2")
-    (has output "RELEASED 2 0 NIL 0")
-    (has output "PENDING :NONE (:FAULT :READ)")
-    (has output "LAZY-FREED 0")
-    (has output "FILLED 56 8 :READ (1 2 3)")
-    (has output "ONCE 8 (:FAULT :WRITE)")
-    (has output "COLLECTED YES 128 1000 (\"AAA\" \"LLL\")")
-    (has output "HANDLED 1 5 :READ-WRITE :READ")
-    (has output "UNANSWERED (:FAULT :READ) 17")
-    (has output "THREADS (64 64 64 64) (1)")
-    (has output "RACES 0 NIL")
-    (has output "STATES 7 NIL 7 7")
-    (has output "REFUSED (:FAULT :READ)")
-    (has output "REGIONS 0")
-    (has output "DJOS: compiled code returned")))
+    (has output "LAZY 0 NIL :READ-WRITE" "TOUCH 0 1 T NIL" "RAW 77 2" "ACROSS 11223344 2" "RELEASED 2 0 NIL 0"
+                "PENDING :NONE (:FAULT :READ)" "LAZY-FREED 0" "FILLED 56 8 :READ (1 2 3)"
+                "ONCE 8 (:FAULT :WRITE)" "COLLECTED YES 128 1000 (\"AAA\" \"LLL\")"
+                "HANDLED 1 5 :READ-WRITE :READ" "UNANSWERED (:FAULT :READ) 17" "THREADS (64 64 64 64) (1)"
+                "RACES 0 NIL" "STATES 7 NIL 7 7" "REFUSED (:FAULT :READ)" "REGIONS 0"
+                "DJOS: compiled code returned")))

@@ -303,7 +303,7 @@ with global proclamations."
 ;;; ------------------------------------------------------------------------------------------
 ;;; Macroexpansion
 
-(defun macro-function-in (symbol env)
+(defun macro-function-in (symbol &optional env)
   "Resolve SYMBOL as a macro in ENV. A local function binding hides any outer or global macro of
 the same name."
   (multiple-value-bind (entry) (lookup :macro symbol env)
@@ -335,7 +335,7 @@ PROGRAM-ERROR when it runs instead, as a compiler does for a form it cannot comp
       (malformed-code "Expanding ~S signalled: ~A" (if (consp form) (car form) form)
                       (or (ignore-errors (princ-to-string e)) "an error")))))
 
-(defun clc-macroexpand-1 (form env)
+(defun clc-macroexpand-1 (form &optional env)
   "Expand one outer macro or symbol macro in ENV. Return the replacement and a success flag, or
 the original form and NIL."
   (cond ((symbolp form)
@@ -352,7 +352,7 @@ the original form and NIL."
                (values form nil))))
         (t (values form nil))))
 
-(defun clc-macroexpand (form env)
+(defun clc-macroexpand (form &optional env)
   "Expand the outermost form repeatedly in ENV until stable, returning the final form and whether
 any expansion occurred."
   (do ((expanded nil t)) (nil)
@@ -392,16 +392,10 @@ macros are visible to the expander (CLHS MACROLET)."
                                   (when (eq (first entry) :symbol-macro)
                                     (push (list (second entry) (third entry)) result))))))
              (inner (if symbol-macros `(symbol-macrolet ,symbol-macros ,inner) inner))
-             (source `(lambda (,form ,env)
-                        (declare (ignorable ,form ,env))
-                        (let (,@(when (and whole (symbolp whole)) `((,whole ,form)))
-                              ,@(when environment `((,environment ,env))))
-                          ,inner)))
-             (expander (compile nil `(lambda (,form ,env)
-                                       (declare (ignorable ,form ,env))
-                                       (let (,@(when (and whole (symbolp whole)) `((,whole ,form)))
-                                             ,@(when environment `((,environment ,env))))
-                                         ,(host-form inner))))))
+             (bindings `(,@(when (and whole (symbolp whole)) `((,whole ,form)))
+                         ,@(when environment `((,environment ,env)))))
+             (source `(lambda (,form ,env) (declare (ignorable ,form ,env)) (let ,bindings ,inner)))
+             (expander (compile nil `(lambda (,form ,env) (declare (ignorable ,form ,env)) (let ,bindings ,(host-form inner))))))
         ;; the target can have this expander too, should it become a literal (MACRO-FUNCTION of a
         ;; local macro, quoted into code): its source and the local macros it may use
         (setf (gethash expander *expander-sources*)
@@ -484,26 +478,11 @@ unit assembles its executable body.")
 the compiler's host representation."
   (eval (host-form form)))
 
-(defun host-macroexpand-1 (form &optional env)
-  "Perform a single expansion for a host macro helper using CLC's lexical ENV rather than SBCL's
-environment format."
-  (clc-macroexpand-1 form env))
-(defun host-macroexpand (form &optional env)
-  "Repeatedly expand the outer macro in CLC's optional ENV for host-evaluated code. Return the
-result and whether any step expanded it."
-  (do ((expanded-any nil t)) (nil)
-    (multiple-value-bind (new expanded) (clc-macroexpand-1 form env)
-      (unless expanded (return (values form expanded-any)))
-      (setf form new))))
 (defun host-get-setf-expansion (place &optional env)
   "Ask the runtime's place expander for the five SETF expansion values using the compiler's
 lexical ENV."
   (funcall (find-symbol "SETF-EXPANSION" "DJOS-SYSTEM") place env))
 
-(defun host-macro-function (symbol &optional env)
-  "Return the expander visible to host-evaluated code in CLC's ENV, respecting local macro and
-function shadowing."
-  (macro-function-in symbol env))
 (defun host-upgraded-array-element-type (type &optional env)
   "Return the host's storage element type for TYPE without passing it a CLC lexical environment."
   (declare (ignore env)) (upgraded-array-element-type type))
@@ -532,8 +511,8 @@ environment."
     (compiler-macro-function name)))
 
 (defparameter *host-environment-functions*
-  '((macroexpand . host-macroexpand) (macroexpand-1 . host-macroexpand-1)
-    (get-setf-expansion . host-get-setf-expansion) (macro-function . host-macro-function)
+  '((macroexpand . clc-macroexpand) (macroexpand-1 . clc-macroexpand-1)
+    (get-setf-expansion . host-get-setf-expansion) (macro-function . macro-function-in)
     (upgraded-array-element-type . host-upgraded-array-element-type)
     (upgraded-complex-part-type . host-upgraded-complex-part-type)
     (typep . host-type?) (subtypep . host-subtype?) (constantp . host-constant?)
@@ -622,6 +601,18 @@ the body under parallel dynamic bindings. Only declarations extend ENV."
         (multiple-value-bind (decls forms) (parse-body body)
           (funcall receiver forms (bind-environment nil env decls)))))))
 
+(defun macrolet-environment (definitions env)
+  "ENV with the local macros of a MACROLET's DEFINITIONS, whose expanders see ENV."
+  (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env))) definitions) env))
+
+(defun symbol-macrolet-environment (definitions env)
+  "ENV with the symbol macros of a SYMBOL-MACROLET's DEFINITIONS."
+  (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) definitions) env))
+
+(defun process-toplevel-forms (forms env compile-time-too)
+  "PROCESS-TOPLEVEL each of FORMS in order."
+  (dolist (form forms) (process-toplevel form env compile-time-too)))
+
 (defun process-toplevel (form env compile-time-too)
   "Process FORM in its lexical environment, separating host evaluation from emitted target
 initialization. COMPILE-TIME-TOO carries the enclosing EVAL-WHEN requirement into nested
@@ -639,38 +630,32 @@ forms."
     (cond (replacement (add-code-node replacement env))
           ((atom form) (when form (add-code-node form env)))
           ((eq (car form) 'progn)
-           (dolist (f (cdr form)) (process-toplevel f env compile-time-too)))
+           (process-toplevel-forms (cdr form) env compile-time-too))
           ((eq (car form) 'djos-let:compiler-let)
            (call-with-compiler-let form env
              (lambda (forms inner)
-               (dolist (f forms) (process-toplevel f inner compile-time-too)))))
+               (process-toplevel-forms forms inner compile-time-too))))
           ((eq (car form) 'locally)
            (multiple-value-bind (decls body) (parse-body (cdr form))
-             (let ((inner (bind-environment nil env decls)))
-               (dolist (f body) (process-toplevel f inner compile-time-too)))))
+             (process-toplevel-forms body (bind-environment nil env decls) compile-time-too)))
           ((eq (car form) (sys "TARGET-CODE"))
            (add-code-node form env))
           ((eq (car form) 'macrolet)
-           (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
-                                        (second form))
-                                env)))
+           (let ((inner (macrolet-environment (second form) env)))
              (multiple-value-bind (decls body) (parse-body (cddr form))
-               (let ((scope (bind-environment nil inner decls)))
-                 (dolist (f body) (process-toplevel f scope compile-time-too))))))
+               (process-toplevel-forms body (bind-environment nil inner decls) compile-time-too))))
           ((eq (car form) 'symbol-macrolet)
-           (let ((inner (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) (second form)) env)))
-             (multiple-value-bind (decls body) (parse-body (cddr form))
-               (let ((scope (bind-environment nil inner decls)))
-                 (dolist (f body) (process-toplevel f scope compile-time-too))))))
+           (multiple-value-bind (decls body) (parse-body (cddr form))
+             (process-toplevel-forms body (bind-environment nil (symbol-macrolet-environment (second form) env) decls)
+                                     compile-time-too)))
           ((eq (car form) 'eval-when)
            (let* ((situations (second form))
                   (ct (or (member :compile-toplevel situations) (member 'compile situations)))
                   (lt (or (member :load-toplevel situations) (member 'load situations)))
-                  (ex (or (member :execute situations) (member 'eval situations))))
-             (cond ((and ct lt) (dolist (f (cddr form)) (process-toplevel f env t)))
-                   ((and lt (not ct) ex compile-time-too) (dolist (f (cddr form)) (process-toplevel f env t)))
-                   (lt (dolist (f (cddr form)) (process-toplevel f env nil)))
-                   ((or ct (and ex compile-time-too))
+                  (ex (or (member :execute situations) (member 'eval situations)))
+                  (evaluate? (or ct (and ex compile-time-too))))
+             (cond (lt (process-toplevel-forms (cddr form) env evaluate?))
+                   (evaluate?
                     (dolist (f (cddr form))
                       (if (and (eq *toplevel-mode* :target-only) (not (note-form? f)))
                           (process-toplevel f env nil)

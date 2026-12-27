@@ -415,13 +415,7 @@ spins), while at PASSIVE_LEVEL it is.  Unload disconnects the interrupt."
              :extra-files (list (cons "/extra/edu.sys" driver))
              :qemu-arguments '("-device" "edu")
              :timeout 300)))
-      (has output "NT-EDU-MSI T")
-      (has output "NT-EDU-ATTACH 0 10000ED")
-      (has output "NT-EDU-FACTORIAL 5 0 120 ISR-IRQL 2 0")
-      (has output "NT-EDU-FACTORIAL 10 0 3628800 ISR-IRQL 2 0")
-      (has output "NT-EDU-TIMER (1 0)")
-      (has output "NT-EDU-SPIN (0 2 0)")
-      (has output "NT-EDU-LIVENESS EDCBA987")
-      (has output "NT-EDU-HOLD 1 STILL")
-      (has output "NT-EDU-HOLD 0 MOVED")
-      (has output "NT-EDU-UNLOAD T NIL NIL"))))
+      (has output "NT-EDU-MSI T" "NT-EDU-ATTACH 0 10000ED" "NT-EDU-FACTORIAL 5 0 120 ISR-IRQL 2 0"
+                  "NT-EDU-FACTORIAL 10 0 3628800 ISR-IRQL 2 0" "NT-EDU-TIMER (1 0)" "NT-EDU-SPIN (0 2 0)"
+                  "NT-EDU-LIVENESS EDCBA987" "NT-EDU-HOLD 1 STILL" "NT-EDU-HOLD 0 MOVED"
+                  "NT-EDU-UNLOAD T NIL NIL"))))

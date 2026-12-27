@@ -73,12 +73,11 @@ the word at #x401008 is set, then executes HLT (a #GP in ring 3); a register fou
                               (cons "/cffi.lisp" (uiop:read-file-string
                                                  (asdf:system-relative-pathname "djos-clc" "programs/cffi-test.lisp"))))
            :memory 1024 :qemu-arguments '("-smp" "2"))))
-    (dolist (line '("CAGE-INVALID T" "CAGE-STATE 41 42" "CAGE-SEPARATE 41 43" "CAGE-SUM 36"
-                    "CAGE-SSE T T" "CAGE-MEM -45 5 hello" "CAGE-IN 77" "CAGE-OUT 99 T"
-                    "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41"
-                    "CAGE-CALLBACK 81 201 13.0d0 7654321 (\"one\" \"two\")" "CAGE-CALLBACK-ERROR refused 5"
-                    "CAGE-CALLBACK-RECOVERED 16" "CAGE-UD 6" "CAGE-END 0 0"))
-      (has output line))))
+    (has output "CAGE-INVALID T" "CAGE-STATE 41 42" "CAGE-SEPARATE 41 43" "CAGE-SUM 36"
+                "CAGE-SSE T T" "CAGE-MEM -45 5 hello" "CAGE-IN 77" "CAGE-OUT 99 T"
+                "CAGE-OVERLAP 11 10" "CAGE-RANGES T 77" "CAGE-PF 14 0 T" "CAGE-NEW 41"
+                "CAGE-CALLBACK 81 201 13.0d0 7654321 (\"one\" \"two\")" "CAGE-CALLBACK-ERROR refused 5"
+                "CAGE-CALLBACK-RECOVERED 16" "CAGE-UD 6" "CAGE-END 0 0")))
 
 (test ring3-thread
   "Threads in ring 3 (D85, STRATEGY.md M11 step 2), on two CPUs beside Lisp threads that collect: a
@@ -248,12 +247,9 @@ descriptor and an unknown call, and RUN-PROGRAM returns its exit status; twice a
                    (format t "~&ELF-ARGC-STATUS ~S~%" (djos-system::run-program "/bin/hello")))
                  :extra-files (list (cons "/extra/hello" (hello-elf)))
                  :qemu-arguments '("-smp" "2") :timeout 300)))
-    (dolist (line '("ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
-                    "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1"))
-      (has output line))
-    (is (= 3 (let next ((start 0) (n 0))
-               (let ((p (search "hello from ring 3" output :start2 start)))
-                 (if p (next (1+ p) (1+ n)) n)))))))
+    (has output "ARG-FIRST" "ARG-SECOND" "ARG-THIRD" "hello from ring 3" "ELF-STATUS 42"
+                "ELF-STATUSES (42 42)" "ELF-ARGC-STATUS 1")
+    (is (= 3 (count-matches "hello from ring 3" output)))))
 
 (defun fb0-elf ()
   "A static executable that opens /dev/fb0, reads both screen-information structures, maps the
@@ -316,7 +312,7 @@ of the framebuffer's physical pages, -ENOTTY for another request."
                    (format t "~&FB0-STATUS ~S~%" (djos-system::run-program "/bin/fb0")))
                  :extra-files (list (cons "/extra/fb0" (fb0-elf)))
                  :timeout 300)))
-    (is (search "FB0-STATUS 42" output) "~A" output)))
+    (has output "FB0-STATUS 42")))
 
 ;;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4)
 

@@ -23,25 +23,24 @@ dialogs, controls, frames."
                  :extra-files (cons (win32-script "/dialog.lisp" "win32-dialog-test")
                                     (win32-fixture-files '("dialog")))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("DIALOG START" "INIT 102 1"
-                    "FORM-SHOWN (\"Lisp form\" ((:STATIC \"&Name:\") (:EDIT \"Lisp\") (:STATIC \"Count:\") (:EDIT \"42\") (:CHECKBOX \"&Remember\") (:GROUP \"Colour\") (:RADIO \"Red\") (:RADIO \"Blue\") (:DEFAULT-BUTTON \"OK\") (:BUTTON \"Cancel\")))"
-                    "CHECK 1"
-                    "FORM-STATE ((\"&Name:\" 0) (\"Lisp DJOS\" 0) (\"Count:\" 0) (\"42\" 0) (\"&Remember\" 1) (\"Colour\" 0) (\"Red\" 1) (\"Blue\" 0) (\"OK\" 0) (\"Cancel\" 0))"
-                    "FORM Lisp DJOS Lisp 42 1 1 1 0" "DIALOG RESULT 42"
-                    "BOX-SHOWN (\"Dialog test\" ((:STATIC \"Save the changes to the form?\") (:BUTTON \"&Yes\") (:DEFAULT-BUTTON \"&No\") (:BUTTON \"Cancel\")))"
-                    "MESSAGEBOX 7"
-                    "BOX-A-SHOWN (\"Dialog test\" ((:STATIC \"Nothing to save.\") (:DEFAULT-BUTTON \"OK\")))"
-                    "MESSAGEBOX-A 1" "SMALL Small one 3"
-                    "SMALL-SHOWN (\"Small one\" ((:STATIC \"Press Enter\") (:DEFAULT-BUTTON \"Go\")))"
-                    "INDIRECT 5" "MISSING -1 1813" "MORE INIT 4 Apricot 3 1 5"
-                    "MORE-SHOWN (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 0) (:STATIC \"&Size:\" 0) (:COMBO \"Medium\" 1) (:STATIC \"&Notes:\" 0) (:EDIT \"first line\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 4) (:STATIC \"&Quantity:\" 0) (:EDIT \"5\" 0) (:UPDOWN \"\" 5) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
-                    "LIST 2" "COMBO 2" "COMBO DOWN" "COMBO 0" "TRACK 5" "TRACK 6"
-                    "SPIN 6" "SPIN 7"
-                    "MORE-STATE (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 2) (:STATIC \"&Size:\" 0) (:COMBO \"Small\" 0) (:STATIC \"&Notes:\" 0) (:EDIT \"first line|/second\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 6) (:STATIC \"&Quantity:\" 0) (:EDIT \"7\" 0) (:UPDOWN \"\" 7) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
-                    "ASKING NIL \"More\"" "More: Really?" "ASK 1 1" "ASKED T"
-                    "MORE Apple 77 Small first line|/second lines 2 progress 40 track 6 qty 7 spin 7" "MORE RESULT 7"
-                    "DIALOG-EXIT 0" "DIALOG-END 0 0 0 0"))
-      (has output line))
+    (has output "DIALOG START" "INIT 102 1"
+                "FORM-SHOWN (\"Lisp form\" ((:STATIC \"&Name:\") (:EDIT \"Lisp\") (:STATIC \"Count:\") (:EDIT \"42\") (:CHECKBOX \"&Remember\") (:GROUP \"Colour\") (:RADIO \"Red\") (:RADIO \"Blue\") (:DEFAULT-BUTTON \"OK\") (:BUTTON \"Cancel\")))"
+                "CHECK 1"
+                "FORM-STATE ((\"&Name:\" 0) (\"Lisp DJOS\" 0) (\"Count:\" 0) (\"42\" 0) (\"&Remember\" 1) (\"Colour\" 0) (\"Red\" 1) (\"Blue\" 0) (\"OK\" 0) (\"Cancel\" 0))"
+                "FORM Lisp DJOS Lisp 42 1 1 1 0" "DIALOG RESULT 42"
+                "BOX-SHOWN (\"Dialog test\" ((:STATIC \"Save the changes to the form?\") (:BUTTON \"&Yes\") (:DEFAULT-BUTTON \"&No\") (:BUTTON \"Cancel\")))"
+                "MESSAGEBOX 7"
+                "BOX-A-SHOWN (\"Dialog test\" ((:STATIC \"Nothing to save.\") (:DEFAULT-BUTTON \"OK\")))"
+                "MESSAGEBOX-A 1" "SMALL Small one 3"
+                "SMALL-SHOWN (\"Small one\" ((:STATIC \"Press Enter\") (:DEFAULT-BUTTON \"Go\")))"
+                "INDIRECT 5" "MISSING -1 1813" "MORE INIT 4 Apricot 3 1 5"
+                "MORE-SHOWN (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 0) (:STATIC \"&Size:\" 0) (:COMBO \"Medium\" 1) (:STATIC \"&Notes:\" 0) (:EDIT \"first line\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 4) (:STATIC \"&Quantity:\" 0) (:EDIT \"5\" 0) (:UPDOWN \"\" 5) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
+                "LIST 2" "COMBO 2" "COMBO DOWN" "COMBO 0" "TRACK 5" "TRACK 6"
+                "SPIN 6" "SPIN 7"
+                "MORE-STATE (\"More controls\" ((:STATIC \"&Fruit:\" 0) (:LIST \"\" 2) (:STATIC \"&Size:\" 0) (:COMBO \"Small\" 0) (:STATIC \"&Notes:\" 0) (:EDIT \"first line|/second\" 0) (:PROGRESS \"\" 30) (:TRACKBAR \"\" 6) (:STATIC \"&Quantity:\" 0) (:EDIT \"7\" 0) (:UPDOWN \"\" 7) (:BUTTON \"&Ask\" 0) (:DEFAULT-BUTTON \"&Done\" 0)))"
+                "ASKING NIL \"More\"" "More: Really?" "ASK 1 1" "ASKED T"
+                "MORE Apple 77 Small first line|/second lines 2 progress 40 track 6 qty 7 spin 7" "MORE RESULT 7"
+                "DIALOG-EXIT 0" "DIALOG-END 0 0 0 0")
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("DIALOG-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -61,13 +60,12 @@ list; the children are gone with their parent.  Then nothing is left: windows, h
                  :extra-files (cons (win32-script "/controls.lisp" "win32-controls-test")
                                     (win32-fixture-files '("controls")))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CREATED 10 12 1 1 1"
-                    "CONTROLS-SHOWN (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"\" 0) (11 :CHECKBOX \"&Loud\" 0) (13 :LIST \"\" -1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
-                    "PICKED 1" "HIDDEN 0"
-                    "CONTROLS-STATE (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"abcDE\" 0) (11 :CHECKBOX \"&Loud\" 1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
-                    "GO abcDE typed 6 loud 1 go 90x28" "DESTROYED 1" "CHILD GONE 0"
-                    "CONTROLS-EXIT 0" "CONTROLS-END 0 0 0 0"))
-      (has output line))
+    (has output "CREATED 10 12 1 1 1"
+                "CONTROLS-SHOWN (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"\" 0) (11 :CHECKBOX \"&Loud\" 0) (13 :LIST \"\" -1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
+                "PICKED 1" "HIDDEN 0"
+                "CONTROLS-STATE (\"Controls\" ((15 :STATIC \"&Name:\" 0) (10 :EDIT \"abcDE\" 0) (11 :CHECKBOX \"&Loud\" 1) (14 :BUTTON \"&Hide list\" 0) (12 :DEFAULT-BUTTON \"&Go\" 0)))"
+                "GO abcDE typed 6 loud 1 go 90x28" "DESTROYED 1" "CHILD GONE 0"
+                "CONTROLS-EXIT 0" "CONTROLS-END 0 0 0 0")
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("CONTROLS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -88,13 +86,12 @@ it.  Then nothing is left: windows, hosts, controls, frames."
                  :extra-files (cons (win32-script "/children.lisp" "win32-children-test")
                                     (win32-fixture-files '("children")))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CREATED 23 1 1 1 1 20 20 4" "PAINTED 0" "PAINTED 21" "PAINTED 23" "PAINTED 22"
-                    "CHILDREN-SHOWN 1 (22 21)" "CLICK 23 27 17" "FOCUS 23" "CHAR 23 q focus 1"
-                    "CLICK 21 100 80" "UNFOCUS 23" "FOCUS 21" "UNFOCUS 21" "PRESSED 22" "MOVED 10 120 INNER 20 20"
-                    "CHILDREN-MOVED (10 120)" "CLICK 23 1 1"
-                    "DESTROY 0 1" "DESTROY 21 1" "DESTROY 22 1" "DESTROY 23 1" "GONE 0 0"
-                    "CHILDREN-EXIT 0" "CHILDREN-END 0 0 0 0"))
-      (has output line))
+    (has output "CREATED 23 1 1 1 1 20 20 4" "PAINTED 0" "PAINTED 21" "PAINTED 23" "PAINTED 22"
+                "CHILDREN-SHOWN 1 (22 21)" "CLICK 23 27 17" "FOCUS 23" "CHAR 23 q focus 1"
+                "CLICK 21 100 80" "UNFOCUS 23" "FOCUS 21" "UNFOCUS 21" "PRESSED 22" "MOVED 10 120 INNER 20 20"
+                "CHILDREN-MOVED (10 120)" "CLICK 23 1 1"
+                "DESTROY 0 1" "DESTROY 21 1" "DESTROY 22 1" "DESTROY 23 1" "GONE 0 0"
+                "CHILDREN-EXIT 0" "CHILDREN-END 0 0 0 0")
     (is (< (search "PAINTED 0" output) (search "PAINTED 21" output) (search "PAINTED 23" output)) "Paint order: ~A" output)
     (is (< (search "DESTROY 0 1" output) (search "DESTROY 21 1" output)) "Destroy order: ~A" output)
     (let ((loop-at (search "#S(PROCESS" output)))
@@ -119,13 +116,12 @@ colors it.  Escape sends IDCANCEL to the main window.  Then nothing is left."
                  :extra-files (cons (win32-script "/family.lisp" "win32-family-test")
                                     (win32-fixture-files '("family")))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CREATED 41 42 00ffffff" "PAINTED 0" "PAINTED 41" "PAINTED 42"
-                    "FAMILY-SHOWN (42 41)"
-                    "FAMILY-COLORS (:RED :GREEN :BLUE :BLUE :YELLOW :YELLOW)" "FAMILY-HI T T"
-                    "OK 1" "ADOPTED 1 1 150 60" "FAMILY-ADOPTED (41) (:BLUE :RED :RED)" "OK 0"
-                    "DIALOG INIT 51" "PAINTED 51" "FAMILY-DIALOG \"Family\" :CYAN :MAGENTA" "CLICK 51 60 30" "DIALOG 1"
-                    "CANCEL" "GONE 0 0" "FAMILY-EXIT 0" "FAMILY-END 0 0 0 0"))
-      (has output line))
+    (has output "CREATED 41 42 00ffffff" "PAINTED 0" "PAINTED 41" "PAINTED 42"
+                "FAMILY-SHOWN (42 41)"
+                "FAMILY-COLORS (:RED :GREEN :BLUE :BLUE :YELLOW :YELLOW)" "FAMILY-HI T T"
+                "OK 1" "ADOPTED 1 1 150 60" "FAMILY-ADOPTED (41) (:BLUE :RED :RED)" "OK 0"
+                "DIALOG INIT 51" "PAINTED 51" "FAMILY-DIALOG \"Family\" :CYAN :MAGENTA" "CLICK 51 60 30" "DIALOG 1"
+                "CANCEL" "GONE 0 0" "FAMILY-EXIT 0" "FAMILY-END 0 0 0 0")
     (let ((loop-at (search "#S(PROCESS" output)))
       (is (null loop-at) "A process was printed: ~A" (and loop-at (subseq output (max 0 (- loop-at 2500)) loop-at))))
     (dolist (bad '("FAMILY-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
@@ -149,18 +145,17 @@ and a header click, full-row selected.  Then nothing is left."
                  :extra-files (cons (win32-script "/common.lisp" "win32-common-test")
                                     (win32-fixture-files '("common")))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CREATED 2 3 5 2" "RGN 3 1 2 5 5 10 10 3 0" "PIXELS 0000ff 00ff00 ff0000 00ffff ffffff" "TM 1"
-                    "COMMON-SHOWN ((60 :TAB) (61 :BUTTON) (63 :TREEVIEW) (0 :TOOLTIP))"
-                    "COMMON-GDI (:RED :GREEN :BLUE :YELLOW :WHITE :WHITE) T" "COMMON-FRAME T T"
-                    "TIP SHOW 61" "COMMON-TIP \"Press me\"" "INNER 1" "TIP ASKED 63" "TIP SHOW 63" "COMMON-TIP \"Tree tip\""
-                    "COMMON-TIP NIL"
-                    "TREE EXPANDED Fruits 1" "TREE SEL Pear" "TREE SEL Fruits" "TREE EXPANDED Fruits 0" "TREE SEL Veg"
-                    "TREE EXPANDED Veg 1" "COMMON-TREE ((0 \"Fruits\" NIL NIL) (0 \"Veg\" T T) (1 \"Kale\" NIL NIL))"
-                    "COMMON-FOCUS 61" "COMMON-FOCUS 60" "TAB 1" "COMMON-TABS (1 (\"One\" \"Two\")) NIL"
-                    "LV SEL 1 101" "LV SEL 2 102" "LV ACTIVATE 2" "LV COLUMN 1"
-                    "COMMON-LIST (((\"alpha\" \"1\") NIL NIL) ((\"beta\" \"22\") T T) ((\"gamma\" \"333\") NIL NIL)) :NAVY"
-                    "CANCEL" "GONE 0 0" "COMMON-EXIT 0" "COMMON-END 0 0 0 0"))
-      (has output line))
+    (has output "CREATED 2 3 5 2" "RGN 3 1 2 5 5 10 10 3 0" "PIXELS 0000ff 00ff00 ff0000 00ffff ffffff" "TM 1"
+                "COMMON-SHOWN ((60 :TAB) (61 :BUTTON) (63 :TREEVIEW) (0 :TOOLTIP))"
+                "COMMON-GDI (:RED :GREEN :BLUE :YELLOW :WHITE :WHITE) T" "COMMON-FRAME T T"
+                "TIP SHOW 61" "COMMON-TIP \"Press me\"" "INNER 1" "TIP ASKED 63" "TIP SHOW 63" "COMMON-TIP \"Tree tip\""
+                "COMMON-TIP NIL"
+                "TREE EXPANDED Fruits 1" "TREE SEL Pear" "TREE SEL Fruits" "TREE EXPANDED Fruits 0" "TREE SEL Veg"
+                "TREE EXPANDED Veg 1" "COMMON-TREE ((0 \"Fruits\" NIL NIL) (0 \"Veg\" T T) (1 \"Kale\" NIL NIL))"
+                "COMMON-FOCUS 61" "COMMON-FOCUS 60" "TAB 1" "COMMON-TABS (1 (\"One\" \"Two\")) NIL"
+                "LV SEL 1 101" "LV SEL 2 102" "LV ACTIVATE 2" "LV COLUMN 1"
+                "COMMON-LIST (((\"alpha\" \"1\") NIL NIL) ((\"beta\" \"22\") T T) ((\"gamma\" \"333\") NIL NIL)) :NAVY"
+                "CANCEL" "GONE 0 0" "COMMON-EXIT 0" "COMMON-END 0 0 0 0")
     (is (= 2 (count-matches "LV SEL 1 101" output)) "~A" output)
     (dolist (bad '("COMMON-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks"))
       (is (not (search bad output)) "~A" output))))
@@ -181,13 +176,12 @@ The start-up lines up to SHOWN are those Windows 11 printed."
                                       (win32-fixture-files '("explorer"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("CURSOR 1 1 0 16 16 1" "GROUPVIEW 1 0 1 1" "GROUPS 2 1 1 1" "GROUP Tools" "TILE 1 1 1 4 196 48"
-                    "WORKAREAS 2 220 420" "TIP 1" "LINK 1 two 1" "SHOWN"
-                    "OVER 1" "EXPLORER-POINTER (255 0 255) (0 0 0)"
-                    "BEGINDRAG 0 1" "EXPLORER-DRAG T T" "DROP Apple Tool shed" "EXPLORER-DROPPED T"
-                    "TV BEGINDRAG Fruit bin" "EXPLORER-TIP \"Read the manual first\"" "TIP LINK" "EXPLORER-TIP-GONE T"
-                    "SYSLINK 1 - two" "EXPLORER-EXIT" "EXPLORER-END 0 0 0 0"))
-      (has output line))
+    (has output "CURSOR 1 1 0 16 16 1" "GROUPVIEW 1 0 1 1" "GROUPS 2 1 1 1" "GROUP Tools" "TILE 1 1 1 4 196 48"
+                "WORKAREAS 2 220 420" "TIP 1" "LINK 1 two 1" "SHOWN"
+                "OVER 1" "EXPLORER-POINTER (255 0 255) (0 0 0)"
+                "BEGINDRAG 0 1" "EXPLORER-DRAG T T" "DROP Apple Tool shed" "EXPLORER-DROPPED T"
+                "TV BEGINDRAG Fruit bin" "EXPLORER-TIP \"Read the manual first\"" "TIP LINK" "EXPLORER-TIP-GONE T"
+                "SYSLINK 1 - two" "EXPLORER-EXIT" "EXPLORER-END 0 0 0 0")
     (dolist (bad '("EXPLORER-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -212,23 +206,22 @@ metrics, a header's click).  The start-up lines up to SHOWN are those Windows 11
                                       (win32-fixture-files '("shell"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("ANI 1 1 1 0 5 6" "ANI-STEPS ff0000 ffff00" "GLOBAL 1 1 100 0" "CLASS 1 1 1 1 1" "OLE 0 0 80040101"
-                    "ALIGNLEFT 1 1 1" "ICONGROUPS 1 1 1 1"
-                    ;; D163: Windows 11's lines too
-                    "CLIP-SET 1 1 1 1 1" "CLIP-CLOSED 1 0 1 1" "CLIP-TEXT Pear Pear 1 1 0" "CLIP-FORMATS 4 13 16 1 7"
-                    "CLIP-REGISTERED 1 1 15 DjosShellFormat xyz 0 1" "EDIT-CUT [] Plum" "EDIT-PASTE [PlumPlum]"
-                    "EDIT-PASTE-LINE [Fig]" "EDIT-CLEAR []" "OLE-CLIP 0 0 Apple 1" "OLE-GET 0 0 Apple 0" "OLE-ENUM 1"
-                    "OLE-FLUSH 0 1 Apple 1" "HELPER 80040154 0 0 1" "HELPER-DRAG 0 0 0 0 0" "GROUP-COLLAPSE 8 9 1 9"
-                    "GROUP-EXPAND 8 1" "GROUP-METRICS 3 4" "SHOWN"
-                    "SHELL-ANI T T"
-                    "SHELL-HELPER (220 200 24 24 12 12 176 255 0)" "HELPER-LEAVE 0" "SHELL-HELPER-GONE T"
-                    "SHELL-COPIED \"Kiwi\""
-                    "SHELL-NO T" "ENTER 1 1 3" "OVER 3" "SHELL-DRAG T 176 (39 39 215)" "DROP Apple 0 1"
-                    "DODRAGDROP 40100 1 1 1" "SHELL-DROPPED T"
-                    "LEAVE" "DODRAGDROP 40101 0 1 1"
-                    "SHELL-NOTHING T" "DODRAGDROP 40100 0 1 1"
-                    "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
-      (has output line))
+    (apply #'has output '("ANI 1 1 1 0 5 6" "ANI-STEPS ff0000 ffff00" "GLOBAL 1 1 100 0" "CLASS 1 1 1 1 1" "OLE 0 0 80040101"
+                          "ALIGNLEFT 1 1 1" "ICONGROUPS 1 1 1 1"
+                          ;; D163: Windows 11's lines too
+                          "CLIP-SET 1 1 1 1 1" "CLIP-CLOSED 1 0 1 1" "CLIP-TEXT Pear Pear 1 1 0" "CLIP-FORMATS 4 13 16 1 7"
+                          "CLIP-REGISTERED 1 1 15 DjosShellFormat xyz 0 1" "EDIT-CUT [] Plum" "EDIT-PASTE [PlumPlum]"
+                          "EDIT-PASTE-LINE [Fig]" "EDIT-CLEAR []" "OLE-CLIP 0 0 Apple 1" "OLE-GET 0 0 Apple 0" "OLE-ENUM 1"
+                          "OLE-FLUSH 0 1 Apple 1" "HELPER 80040154 0 0 1" "HELPER-DRAG 0 0 0 0 0" "GROUP-COLLAPSE 8 9 1 9"
+                          "GROUP-EXPAND 8 1" "GROUP-METRICS 3 4" "SHOWN"
+                          "SHELL-ANI T T"
+                          "SHELL-HELPER (220 200 24 24 12 12 176 255 0)" "HELPER-LEAVE 0" "SHELL-HELPER-GONE T"
+                          "SHELL-COPIED \"Kiwi\""
+                          "SHELL-NO T" "ENTER 1 1 3" "OVER 3" "SHELL-DRAG T 176 (39 39 215)" "DROP Apple 0 1"
+                          "DODRAGDROP 40100 1 1 1" "SHELL-DROPPED T"
+                          "LEAVE" "DODRAGDROP 40101 0 1 1"
+                          "SHELL-NOTHING T" "DODRAGDROP 40100 0 1 1"
+                          "EDIT-END [KiwiKiwi]" "GROUP-END 8 9" "REVOKE 0" "SHELL-EXIT" "SHELL-END 0 0 0 0"))
     (dolist (bad '("SHELL-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -248,15 +241,14 @@ to SHOWN are those Windows 11 printed.  Text is Inconsolata, standing in for the
                                       (win32-fixture-files '("views"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("IMAGES 3 3" "VIEW-START 1" "ITEMCOUNT 1000" "TV ASKED" "DELAYS 300 160" "CD PREPAINT" "LV ASKED"
-                    "CD ITEM" "HINT 0 1" "OD 0 1" "TAB DRAW 0 1" "SHOWN"
-                    "VIEWS-PAINT (:RED :GREEN :BLUE) T :YELLOW T"
-                    "CHECK 0 2" "BEGIN 1" "END 1 zed" "BEGIN 1" "END 1 (null)"
-                    "VIEWS-LIST ((\"red\" \"\") NIL NIL T) ((\"zed\" \"\") T T NIL) ((\"blue\" \"\") NIL NIL NIL)"
-                    "VIEW 0" "VIEWS-ICON (:RED :GREEN :BLUE)" "VIEW 2" "VIEWS-SMALL 112 0" "VIEW 3" "VIEWS-LIST-VIEW 0 16" "VIEW 1"
-                    "VSEL 2" "VIEWS-OWNER :CYAN" "VSEL 999" "OD 999"
-                    "TV END Dog" "VIEWS-TREE ((0 \"Animals\" T NIL NIL) (1 \"Dog\" NIL T T) (1 \"Called\" NIL NIL NIL) (0 \"Plants\" NIL NIL NIL))"
-                    "VIEWS-TIP T \"View\" T" "VIEWS-EXIT" "VIEWS-END 0 0 0 0"))
-      (has output line))
+    (has output "IMAGES 3 3" "VIEW-START 1" "ITEMCOUNT 1000" "TV ASKED" "DELAYS 300 160" "CD PREPAINT" "LV ASKED"
+                "CD ITEM" "HINT 0 1" "OD 0 1" "TAB DRAW 0 1" "SHOWN"
+                "VIEWS-PAINT (:RED :GREEN :BLUE) T :YELLOW T"
+                "CHECK 0 2" "BEGIN 1" "END 1 zed" "BEGIN 1" "END 1 (null)"
+                "VIEWS-LIST ((\"red\" \"\") NIL NIL T) ((\"zed\" \"\") T T NIL) ((\"blue\" \"\") NIL NIL NIL)"
+                "VIEW 0" "VIEWS-ICON (:RED :GREEN :BLUE)" "VIEW 2" "VIEWS-SMALL 112 0" "VIEW 3" "VIEWS-LIST-VIEW 0 16" "VIEW 1"
+                "VSEL 2" "VIEWS-OWNER :CYAN" "VSEL 999" "OD 999"
+                "TV END Dog" "VIEWS-TREE ((0 \"Animals\" T NIL NIL) (1 \"Dog\" NIL T T) (1 \"Called\" NIL NIL NIL) (0 \"Plants\" NIL NIL NIL))"
+                "VIEWS-TIP T \"View\" T" "VIEWS-EXIT" "VIEWS-END 0 0 0 0")
     (dolist (bad '("VIEWS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

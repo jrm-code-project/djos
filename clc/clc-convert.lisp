@@ -1088,10 +1088,7 @@ references resolve lexically."
   "Build lexical macro expanders using the surrounding environment and convert the body with
 those expanders in scope."
   (multiple-value-bind (decls body) (parse-body (cddr form))
-    (let ((inner (append (mapcar (lambda (d) (list :macro (first d) (macro-lambda (second d) (cddr d) (first d) env)))
-                                 (second form))
-                         env)))
-      (convert-body body (bind-environment '() inner decls)))))
+    (convert-body body (bind-environment '() (macrolet-environment (second form) env) decls))))
 
 (define-special symbol-macrolet (form env)
   "Extend the body scope with unevaluated symbol expansions, rejecting conflicts with constants
@@ -1106,8 +1103,7 @@ or special bindings."
           (convert `(error ',(sys "SIMPLE-PROGRAM-ERROR") :format-control "~S cannot be a symbol macro."
                            :format-arguments '(,bad))
                    env)
-          (let ((inner (append (mapcar (lambda (d) (list :symbol-macro (first d) (second d))) (second form)) env)))
-            (convert-body body (bind-environment '() inner decls)))))))
+          (convert-body body (bind-environment '() (symbol-macrolet-environment (second form) env) decls))))))
 
 ;;; Not special operators in CL, but special to CLC.
 

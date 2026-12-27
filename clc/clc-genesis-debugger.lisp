@@ -147,28 +147,21 @@ exits, collections, nested uses and in other threads; and stepping ends with the
                     "(list :after (step-main 1 1))"
                     "(quit)")
                   :timeout 300)))
-    (flet ((in-order (&rest strings)
-             "Check that the transcript holds STRINGS in this order."
-             (let ((start 0))
-               (dolist (s strings)
-                 (let ((at (search s output :start2 start)))
-                   (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 3000))))
-                   (when at (setq start (+ at (length s)))))))))
-      (in-order "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
-                "Arguments: A=1 B=5" ">  0: (step-main 1 5)"
-                "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
-                "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
-                "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
-                "12" "(DONE 6 \"lit\" (1 1))")
-      (in-order "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
-      (in-order "(list :over" ": (step-thrower x)" "(catch (quote out) (step-thrower x) 7) => 5" "(:OVER (5 4))")
-      (in-order "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
-                "STEP-PLAIN +4" "(:PLAIN (4 4))")
-      (in-order "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
-      (in-order "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
-      (in-order (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
-                "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
-                "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))"))))
+    (has-in-order output "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
+                         "Arguments: A=1 B=5" ">  0: (step-main 1 5)"
+                         "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
+                         "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
+                         "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
+                         "12" "(DONE 6 \"lit\" (1 1))")
+    (has-in-order output "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
+    (has-in-order output "(list :over" ": (step-thrower x)" "(catch (quote out) (step-thrower x) 7) => 5" "(:OVER (5 4))")
+    (has-in-order output "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
+                         "STEP-PLAIN +4" "(:PLAIN (4 4))")
+    (has-in-order output "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
+    (has-in-order output "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
+    (has-in-order output (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
+                         "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
+                         "(:THREAD (T (6 1.5)))" "(:HEAP 0)" ": (step-main 3 4)" ";; back in the listener" "(:AFTER (DONE 2 \"lit\" (1 1)))")))
 
 (defparameter *unboxed-source*
   "(defun ub-stop (x n)
@@ -192,13 +185,9 @@ the values of expressions."
                     "(ub-loop 4)" ":b" ":v" ":c"
                     "(step (ub-step 3d0))" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s" ":s"
                     "(list :alive 1)" "(quit)")
-                  :memory 2048 :timeout 150))
-         (start 0))
-    (dolist (s '("SUM = 4.5d0" "X   = 1.5d0" ":eval (* sum 10)" "45.0d0" "(9.0d0 -9.0d0)"
-                 "4 2.0d0" "TOTAL = 2.0d0" "4.0d0" "(* x 0.5d0) => 1.5d0" "(+ y 1.0d0) => 2.5d0" "(* y y) => 6.25d0" "(:ALIVE 1)"))
-      (let ((at (search s output :start2 start)))
-        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
-        (when at (setq start (+ at (length s))))))))
+                  :memory 2048 :timeout 150)))
+    (has-in-order output "SUM = 4.5d0" "X   = 1.5d0" ":eval (* sum 10)" "45.0d0" "(9.0d0 -9.0d0)"
+                         "4 2.0d0" "TOTAL = 2.0d0" "4.0d0" "(* x 0.5d0) => 1.5d0" "(+ y 1.0d0) => 2.5d0" "(* y y) => 6.25d0" "(:ALIVE 1)")))
 
 (defparameter *debugger-step-source*
   "(defun dbg-inner (x) (declare (optimize (debug 3))) (let ((y (+ x 1))) (break \"here\") (list y (* y 2))))
@@ -236,24 +225,20 @@ works at the debugger's prompt; and afterwards nothing is stepped or masked."
                    ":b" ":v" ":step" ":s" "(setq *spin* nil)" ":c"
                    "(list :end (dbg-double 4) (djos-system::%interrupt-mask))"
                    "(quit)")
-                 :memory 2048 :timeout 150))
-        (start 0))
-    (dolist (s (list "(list :break" "debug[1]> :step" "DBG-INNER +" ": (list y (* y 2))" "(* y 2) => 4" "(dbg-inner x) => (2 4)"
-                     "DBG-OUTER +" "(:BREAK (:OUTER (2 4) 8))"
-                     "(list :again" ":step :restart" "DBG-OUTER +" ": (list :outer" "Debugger level 1 --" "(dbg-inner x) => (3 6)"
-                     "(:AGAIN (:OUTER (3 6) 9))"
-                     "(list :ask" "no CONTINUE restart to step from" ":step 0" " => 99" "DBG-ASK +" "(:ASK (99 3))"
-                     "(dbg-car 5)" ":step :restart" "DBG-CAR +" ": (car x)" "Arguments: X=5" ";; back in the listener"
-                     "(dbg-plain 5)" "DBG-PLAIN does not record its source" "DBG-PLAIN +0" "DBG-PLAIN +1"
-                     "DBG-DOUBLE +" ": (* x 2)" "(:NESTED 42)" ";; back in the listener"
-                     "(list :typed" "Interpreted code cannot be stepped" "Evaluating (LIST :TYPED (TYPED 5)) again"
-                     "TYPED +" ": (dbg-double x)" "DBG-DOUBLE +" "Debugger level 2 --"
-                     "(list :inside" "Debugger level 1 --" ":step" "DBG-INNER +" "(:INSIDE (:OUTER (4 8) 10))"
-                     "Keyboard interrupt" "(dbg-spin 4)" "      I = " ":step" "DBG-SPIN +" "RAX " "(:SPUN 4)"
-                     "(:END 8 0)"))
-      (let ((at (search s output :start2 start)))
-        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
-        (when at (setq start (+ at (length s))))))))
+                 :memory 2048 :timeout 150)))
+    (has-in-order output "(list :break" "debug[1]> :step" "DBG-INNER +" ": (list y (* y 2))" "(* y 2) => 4" "(dbg-inner x) => (2 4)"
+                         "DBG-OUTER +" "(:BREAK (:OUTER (2 4) 8))"
+                         "(list :again" ":step :restart" "DBG-OUTER +" ": (list :outer" "Debugger level 1 --" "(dbg-inner x) => (3 6)"
+                         "(:AGAIN (:OUTER (3 6) 9))"
+                         "(list :ask" "no CONTINUE restart to step from" ":step 0" " => 99" "DBG-ASK +" "(:ASK (99 3))"
+                         "(dbg-car 5)" ":step :restart" "DBG-CAR +" ": (car x)" "Arguments: X=5" ";; back in the listener"
+                         "(dbg-plain 5)" "DBG-PLAIN does not record its source" "DBG-PLAIN +0" "DBG-PLAIN +1"
+                         "DBG-DOUBLE +" ": (* x 2)" "(:NESTED 42)" ";; back in the listener"
+                         "(list :typed" "Interpreted code cannot be stepped" "Evaluating (LIST :TYPED (TYPED 5)) again"
+                         "TYPED +" ": (dbg-double x)" "DBG-DOUBLE +" "Debugger level 2 --"
+                         "(list :inside" "Debugger level 1 --" ":step" "DBG-INNER +" "(:INSIDE (:OUTER (4 8) 10))"
+                         "Keyboard interrupt" "(dbg-spin 4)" "      I = " ":step" "DBG-SPIN +" "RAX " "(:SPUN 4)"
+                         "(:END 8 0)")))
 
 ;;; What the program does with its streams is no business of the debugger's (D220).
 
@@ -270,17 +255,13 @@ output it collects, and leave alone the input it reads; the program's own stream
                    "(list :read (with-input-from-string (*standard-input* \"17\") (cerror \"Go on.\" \"Before reading\") (read)))" ":c"
                    "(list :stepped (silently (step (dbg-double 21))))" ":c"
                    "(quit)")
-                 :memory 2048 :timeout 150))
-        (start 0))
+                 :memory 2048 :timeout 150)))
     (is (not (search (format nil "~%:UNSEEN") output)) "what the program discards must stay discarded")
-    (dolist (s (list "Debugger level 1 --" "The value 5 is not of type LIST." "In (dbg-car 5)" "debug[1]> (list :typed" "(:TYPED 3)"
-                     ";; back in the listener"
-                     "Debugger level 1 --" "Between" "(:KEPT \"one two\")"
-                     "Debugger level 1 --" "Before reading" "(:READ 17)"
-                     "DBG-DOUBLE +" "step> :c" "(:STEPPED 42)"))
-      (let ((at (search s output :start2 start)))
-        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
-        (when at (setq start (+ at (length s))))))))
+    (has-in-order output "Debugger level 1 --" "The value 5 is not of type LIST." "In (dbg-car 5)" "debug[1]> (list :typed" "(:TYPED 3)"
+                         ";; back in the listener"
+                         "Debugger level 1 --" "Between" "(:KEPT \"one two\")"
+                         "Debugger level 1 --" "Before reading" "(:READ 17)"
+                         "DBG-DOUBLE +" "step> :c" "(:STEPPED 42)")))
 
 (defparameter *debugger-command-source*
   "(defun dc-car (x) (car x))
@@ -296,13 +277,7 @@ selected, the system's frames are hidden, each command acts on the selected fram
 prompt can leave the listener by accident."
   (let ((image (build-genesis-disk! (merge-pathnames "djos-debug-commands/" (uiop:temporary-directory))
                                     :extra-files (list (cons "/src/commands.lisp" *debugger-command-source*)))))
-    (labels ((check (output strings)
-               (let ((start 0))
-                 (dolist (s strings)
-                   (let ((at (search s output :start2 start)))
-                     (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 1500))))
-                     (when at (setq start (+ at (length s))))))))
-             (line (control &rest arguments) (format nil "~?" control arguments))
+    (labels ((line (control &rest arguments) (format nil "~?" control arguments))
              (typed (command &rest lines) (line "debug[1]> ~A~%~{~A~^~%~}" command lines)))
       (let ((output (listener-session
                      image
@@ -317,23 +292,22 @@ prompt can leave the listener by accident."
                               "DJOS-SYSTEM")
                        "(quit)")
                      :memory 2048 :timeout 150)))
-        (check output
-               (list "---- Debugger level 1 ---- TYPE-ERROR ---" "The value 5 is not of type LIST." "In (dc-car 5)" "0: [ABORT] Return to the listener."
-                     (typed ":b" "" "Backtrace, innermost call first (> is the selected frame):" ">  0: (dc-car 5)" "   1: (dc-outer 5)")
-                     "(list (dc-outer 5))   [the form you typed]" "of the system's not shown"
-                     "debug[1]> :backtrace 1" "2 more" "debug[1]> :bt 1" ">  0: (dc-car 5)" "2 more" "debug[1]> :back :all" "(listener)" (typed ":b 0" "Usage: :backtrace [n | :all]")
-                     (typed ":v" "      X = 5") (typed ":down" "This is the innermost frame.")
-                     (typed ":up" ">  1: (dc-outer 5)" "      at (dc-car x)" "      Y = 10" "      X = 5") (typed ":variables" "      Y = 10")
-                     (typed ":eval (list y x)" "(10 5)") "X was not changed" (typed ":eval" "Usage: :eval form")
-                     (typed ":u" ">") "[the form you typed]" "No variables." (typed ":d" ">  1: ") (typed ":f" ">  1: ") (typed ":frame 0" ">  0: ")
-                     (typed ":frame 77" "There is no frame 77; :b shows them.") (typed ":frame x" "Usage: :frame [n]") (typed ":f 1 2" "Usage: :frame [n]")
-                     (typed ":dis 1" "; In DC-CAR:") "; =>" (typed ":disassemble x" "Usage: :dis [n | :all]")
-                     "debug[1]> :environment" "the variables of a call of DC-CAR" (typed ":env :i" "There is no interpreted code")
-                     (typed ":env 1" "Usage: :env [:i]") (typed ":c" "This error has no CONTINUE restart.")
-                     (typed ":re" ":re could be :return, :restart.") (typed ":zork" "There is no command :zork; :help lists them.")
-                     (typed ":help :retry" "  :restart :retry ") (typed ":help x" "There is no command X.") (typed ":?" "" "Go on")
-                     (typed "(list 1 2) (list 3 4)" "(1 2)" "(3 4)") (typed "(list * **)" "((3 4) (1 2))")
-                     "(:INTERNED 0)")))
+        (has-in-order output "---- Debugger level 1 ---- TYPE-ERROR ---" "The value 5 is not of type LIST." "In (dc-car 5)" "0: [ABORT] Return to the listener."
+                             (typed ":b" "" "Backtrace, innermost call first (> is the selected frame):" ">  0: (dc-car 5)" "   1: (dc-outer 5)")
+                             "(list (dc-outer 5))   [the form you typed]" "of the system's not shown"
+                             "debug[1]> :backtrace 1" "2 more" "debug[1]> :bt 1" ">  0: (dc-car 5)" "2 more" "debug[1]> :back :all" "(listener)" (typed ":b 0" "Usage: :backtrace [n | :all]")
+                             (typed ":v" "      X = 5") (typed ":down" "This is the innermost frame.")
+                             (typed ":up" ">  1: (dc-outer 5)" "      at (dc-car x)" "      Y = 10" "      X = 5") (typed ":variables" "      Y = 10")
+                             (typed ":eval (list y x)" "(10 5)") "X was not changed" (typed ":eval" "Usage: :eval form")
+                             (typed ":u" ">") "[the form you typed]" "No variables." (typed ":d" ">  1: ") (typed ":f" ">  1: ") (typed ":frame 0" ">  0: ")
+                             (typed ":frame 77" "There is no frame 77; :b shows them.") (typed ":frame x" "Usage: :frame [n]") (typed ":f 1 2" "Usage: :frame [n]")
+                             (typed ":dis 1" "; In DC-CAR:") "; =>" (typed ":disassemble x" "Usage: :dis [n | :all]")
+                             "debug[1]> :environment" "the variables of a call of DC-CAR" (typed ":env :i" "There is no interpreted code")
+                             (typed ":env 1" "Usage: :env [:i]") (typed ":c" "This error has no CONTINUE restart.")
+                             (typed ":re" ":re could be :return, :restart.") (typed ":zork" "There is no command :zork; :help lists them.")
+                             (typed ":help :retry" "  :restart :retry ") (typed ":help x" "There is no command X.") (typed ":?" "" "Go on")
+                             (typed "(list 1 2) (list 3 4)" "(1 2)" "(3 4)") (typed "(list * **)" "((3 4) (1 2))")
+                             "(:INTERNED 0)"))
       (let ((output (listener-session
                      image
                      '("(fasload (compile-file \"/boot-volume/src/commands.lisp\" :output-file \"/tmp/commands.fasl\"))"
@@ -347,23 +321,22 @@ prompt can leave the listener by accident."
                        "(car 1)" "(list (dc-outer 9))" ":up" ":up" ":s :restart" ":a" ":a" ":step 9" ":step x" ":q"
                        "(list :alive (+ 40 2))" "(quit)")
                      :memory 2048 :timeout 150)))
-        (check output
-               (list (typed "(values)" ";; No values") (typed ")" "That cannot be read: ") (typed "no-such-package:x" "That cannot be read: ")
-                     (typed "99" "There is no restart 99; :e shows them.")
-                     "Debugger level 2 --" "The value 6 is not" "In (car ...)" "Debugger level 3 --" (line "  first~%  second 3~%") "In (dc-ask)"
-                     "0: [CONTINUE] Go on." ":c continue" "debug[3]> :error" "Debugger level 3 --"
-                     (line "debug[3]> :a~%~%Back in debugger level 2 ---- TYPE-ERROR: The value 6 is not") (line "debug[2]> :c~%This error has no")
-                     (line "debug[2]> :abort~%~%Back in debugger level 1 --") "debug[1]> :e" "In (dc-car 5)" (typed ":quit" ";; back in the listener")
-                     (typed ":return" "Usage: :return form") (typed ":return 1 2" "Usage: :return form") (typed ":r (values :a :b)" "(:A)")
-                     ;; from the outermost frame: the form's own values, and the listener lives on
-                     "[the form you typed]" (typed ":return (values 8 9)" "8" "9")
-                     "debug[1]> :restart" "The value 8 is not" "debug[1]> :retry" "The value 8 is not" ";; back in the listener"
-                     (typed ":continue" ":WENT-ON")
-                     "In (dc-aref #(1))" "debug[1]> :b :all" "   0: (aref1 #(1) 9)" (typed ":frame 0" ">  0: (aref1 #(1) 9)")
-                     ;; only this level's form is stepped
-                     "debug[2]> :s :restart" "Evaluating (LIST (DC-OUTER 9)) again" ": (dc-outer 9)" "step> :a"
-                     (typed ":step 9" "There is no restart 9; :e shows them.") (typed ":step x" "Usage: :step [n | :restart]")
-                     ";; back in the listener" "(:ALIVE 42)" "DJOS: listener done"))))))
+        (has-in-order output (typed "(values)" ";; No values") (typed ")" "That cannot be read: ") (typed "no-such-package:x" "That cannot be read: ")
+                             (typed "99" "There is no restart 99; :e shows them.")
+                             "Debugger level 2 --" "The value 6 is not" "In (car ...)" "Debugger level 3 --" (line "  first~%  second 3~%") "In (dc-ask)"
+                             "0: [CONTINUE] Go on." ":c continue" "debug[3]> :error" "Debugger level 3 --"
+                             (line "debug[3]> :a~%~%Back in debugger level 2 ---- TYPE-ERROR: The value 6 is not") (line "debug[2]> :c~%This error has no")
+                             (line "debug[2]> :abort~%~%Back in debugger level 1 --") "debug[1]> :e" "In (dc-car 5)" (typed ":quit" ";; back in the listener")
+                             (typed ":return" "Usage: :return form") (typed ":return 1 2" "Usage: :return form") (typed ":r (values :a :b)" "(:A)")
+                             ;; from the outermost frame: the form's own values, and the listener lives on
+                             "[the form you typed]" (typed ":return (values 8 9)" "8" "9")
+                             "debug[1]> :restart" "The value 8 is not" "debug[1]> :retry" "The value 8 is not" ";; back in the listener"
+                             (typed ":continue" ":WENT-ON")
+                             "In (dc-aref #(1))" "debug[1]> :b :all" "   0: (aref1 #(1) 9)" (typed ":frame 0" ">  0: (aref1 #(1) 9)")
+                             ;; only this level's form is stepped
+                             "debug[2]> :s :restart" "Evaluating (LIST (DC-OUTER 9)) again" ": (dc-outer 9)" "step> :a"
+                             (typed ":step 9" "There is no restart 9; :e shows them.") (typed ":step x" "Usage: :step [n | :restart]")
+                             ";; back in the listener" "(:ALIVE 42)" "DJOS: listener done")))))
 
 (test debugger-colors
   "D216: the debugger colors its text on COM1 and on the framebuffer, whose grid takes colors from any program and shows
@@ -411,7 +384,7 @@ sequences, *DEBUGGER-COLORS* turns them off, and they do not disturb the lines."
                                  (format nil "~%~A> " (colored "91" "debug[1]")) (format nil "~%~A~A" (colored "1;32" ">") (colored "1;32" "  0: "))
                                  (colored "90" "   [the form you typed]") (format nil "~A[1;91m---- Debugger level 1" escape)))
                (is (search text on) "missing ~S in:~%~A" text on))
-             (is (search "(:STRING \"7\")" output) "~A" output)
+             (has output "(:STRING \"7\")")
              ;; a color before the mark of the selected frame must not make it look like a prompt
              (let next ((start 0))
                (let ((end (search "> " output :start2 start)))
@@ -420,7 +393,7 @@ sequences, *DEBUGGER-COLORS* turns them off, and they do not disturb the lines."
                      (when (listener-prompt? (subseq output 0 (+ end 2)))
                        (is (listener-prompt? (format nil "~%~A" line)) "~S looks like a prompt" line)))
                    (next (+ end 2)))))
-             (is (search "---- Debugger level 1" off) "~A" off)
+             (has off "---- Debugger level 1")
              (is (not (find #\Escape off)) "~A" off)
              ;; the same lines with colors and without
              (flet ((session (text) (let* ((start (search "(car 5)" text)) (end (search ";; back in the listener" text)))
@@ -468,21 +441,17 @@ error to return to, and any number of errors can nest."
                    "(let ((th (djos-system::make-thread (lambda () (cspin 1))))) (sleep 0.5) (dotimes (i 1000) (djos-system::interrupt-thread th #'look) (sleep 0.002)) (setq *spin* nil) (list :spun (djos-system::join-thread th) :lost *lost*))"
                    "(car 1)" "(car 2)" "(car 3)" "(car 4)" "(car 5)" "(car 6)" "(car 7)" ":a" "(list :at 6)" ":a" "4" "(car 8)" ":a"
                    "(list :end (+ 40 2))" "(quit)")
-                 :memory 2048 :timeout 150))
-        (start 0))
-    (dolist (s (list "The variable L is unbound" "0: [CONTINUE]" "1: [USE-VALUE]" "2: [STORE-VALUE]" "3: [ABORT]"
-                     "(:USE 6)" "(:STORE 3)" "(:KEPT 1 5)"
-                     "(list :retry" "Debugger level 1 --" "debug[1]> 0" "The variable L is unbound" "(setq l 2)" "(:RETRY 6)"
-                     "(list :typo" "Debugger level 2 --" "The variable M is unbound"
-                     "3: [ENTER-AGAIN]" "New value for L:" "(:TYPO 8)" "(makunbound 'l)" ":step 2" "New value for L:" "(cfib (- n 1)) => 5"
-                     "CFIB +" "(:TYPO 10)"
-                     "The function NO-SUCH is undefined" "(:CALL (5 4))" "(:DEFINE (40 4))" "(:DEFINED (50 5))" "(:SPUN (1) :LOST NIL)"
-                     "Debugger level 7 --" "0: [ABORT] Return to debugger level 6." "6: [ABORT] Return to the listener."
-                     "Back in debugger level 6 --" "The value 6 is not" "debug[6]> (list :at 6)"
-                     "Back in debugger level 5 --" "debug[5]> 4" ";; back in the listener" "Debugger level 1 --" ";; back in the listener" "(:END 42)"))
-      (let ((at (search s output :start2 start)))
-        (is (integerp at) "missing ~S in:~%~A" s (subseq output start (min (length output) (+ start 2500))))
-        (when at (setq start (+ at (length s))))))))
+                 :memory 2048 :timeout 150)))
+    (has-in-order output "The variable L is unbound" "0: [CONTINUE]" "1: [USE-VALUE]" "2: [STORE-VALUE]" "3: [ABORT]"
+                         "(:USE 6)" "(:STORE 3)" "(:KEPT 1 5)"
+                         "(list :retry" "Debugger level 1 --" "debug[1]> 0" "The variable L is unbound" "(setq l 2)" "(:RETRY 6)"
+                         "(list :typo" "Debugger level 2 --" "The variable M is unbound"
+                         "3: [ENTER-AGAIN]" "New value for L:" "(:TYPO 8)" "(makunbound 'l)" ":step 2" "New value for L:" "(cfib (- n 1)) => 5"
+                         "CFIB +" "(:TYPO 10)"
+                         "The function NO-SUCH is undefined" "(:CALL (5 4))" "(:DEFINE (40 4))" "(:DEFINED (50 5))" "(:SPUN (1) :LOST NIL)"
+                         "Debugger level 7 --" "0: [ABORT] Return to debugger level 6." "6: [ABORT] Return to the listener."
+                         "Back in debugger level 6 --" "The value 6 is not" "debug[6]> (list :at 6)"
+                         "Back in debugger level 5 --" "debug[5]> 4" ";; back in the listener" "Debugger level 1 --" ";; back in the listener" "(:END 42)")))
 
 (test inspector
   "D185: INSPECT shows the parts of each kind of object, moves into them and back, pages through big
@@ -610,13 +579,9 @@ failure; its functions signal a PROGRAM-ERROR when they reach it.  Files are com
                     "(list :strict (outcome #'typed 9) (outcome #'typed 10))"
                     "(quit)")
                   :timeout 300)))
-    (has output "(:DOC \"Doubles X.\" \"Doubles X.\")")
-    (has output "(:STILL \"Doubles X.\")")
-    (has output "(:COMPILE (T T) (NIL NIL) (T T) (T T))")
-    (has output "Malformed code: (Y 1 2) is not a binding")
-    (has output "(:FILE (T T))")
-    (has output "(:LOADED :FINE :MALFORMED 10)")
-    (has output "(:STRICT 9 :TYPE)")))
+    (has output "(:DOC \"Doubles X.\" \"Doubles X.\")" "(:STILL \"Doubles X.\")"
+                "(:COMPILE (T T) (NIL NIL) (T T) (T T))" "Malformed code: (Y 1 2) is not a binding"
+                "(:FILE (T T))" "(:LOADED :FINE :MALFORMED 10)" "(:STRICT 9 :TYPE)")))
 
 (test dribble-and-prompts
   "D222: DRIBBLE records what the console shows, what is typed and the debugger, survives a broken transcript, and adds to
@@ -636,9 +601,5 @@ the file when it starts again.  Y-OR-N-P and YES-OR-NO-P at the listener ask unt
                     "(list :alive djos-system::*dribble*)"
                     "(quit)")
                   :timeout 300)))
-    (has output "(:ANSWERED T)")
-    (has output "Please answer yes or no.")
-    (has output "(:ASKED NIL)")
-    (has output "(:FOUND (T T T T T T T NIL))")
-    (has output "DRIBBLE stopped: ")
-    (has output "(:ALIVE NIL)")))
+    (has output "(:ANSWERED T)" "Please answer yes or no." "(:ASKED NIL)" "(:FOUND (T T T T T T T NIL))"
+                "DRIBBLE stopped: " "(:ALIVE NIL)")))

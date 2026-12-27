@@ -62,6 +62,11 @@ Use Shift for uppercase letters and signal an error for unsupported keys."
   (wait-until (lambda () (ignore-errors (multiple-value-bind (width height rgb) (read-ppm pathname)
                                           (= (length rgb) (* 3 width height)))))))
 
+(defun request-screendump (monitor pathname)
+  "Have QEMU write its screen to PATHNAME, a PPM, through the stream MONITOR; WAIT-FOR-SCREENDUMP waits for it."
+  (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring pathname)))
+  (finish-output monitor))
+
 (defun settled-screendump (monitor pathname)
   "Have QEMU write its screen to PATHNAME, through the stream MONITOR, until two pictures in a row are the same; true if they
 were.  Under windows text reaches the screen up to 1/30 s after COM1 (D199), so one taken at a prompt can show the top of the
@@ -69,8 +74,7 @@ screen before a scroll and the rest after it."
   (let ((last nil))
     (wait-until (lambda ()
                   (ignore-errors (delete-file pathname))
-                  (format monitor "screendump ~A~%" (substitute #\/ #\\ (namestring pathname)))
-                  (finish-output monitor)
+                  (request-screendump monitor pathname)
                   (when (wait-for-screendump pathname)
                     (let ((picture (read-octets-file pathname)))
                       (or (equalp picture last)
@@ -184,7 +188,7 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
            (flet ((ends-with? (pattern)
                     (let ((start (- (length text) (length pattern))))
                       (and (>= start 0) (string= pattern text :start2 start)))))
-             (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
+             (let ((stream (funcall (sock "SOCKET-MAKE-STREAM") socket
                                     :input t :output t :buffering :none :external-format :latin-1))
                    (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))
                    (sent 0) (ended nil) (returned nil))
@@ -195,7 +199,8 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
                          (t (vector-push-extend c text)
                             (let ((line (first lines)))
                               (when (and (consp line) (eq (first line) :after)
-                                         (search (second line) text :start2 sent))
+                                         (>= (- (length text) (length (second line))) sent)
+                                         (ends-with? (second line)))
                                 (destructuring-bind (pattern send &optional delay) (rest (pop lines))
                                   (declare (ignore pattern))
                                   (when delay (sleep delay))
@@ -260,12 +265,12 @@ With EXPECT-POWER-OFF require QEMU to exit successfully without host interventio
 
 (defun monitor-stream (port)
   "A character stream to QEMU's monitor on 127.0.0.1:PORT; its output is drained in the background."
-  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
+  (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
     (dotimes (attempt 40)
-      (handler-case (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+      (handler-case (progn (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
                            (return))
         (error () (sleep 0.25))))
-    (let ((stream (funcall (find-symbol "SOCKET-MAKE-STREAM" "SB-BSD-SOCKETS") socket
+    (let ((stream (funcall (sock "SOCKET-MAKE-STREAM") socket
                            :input t :output t :buffering :full :external-format :latin-1)))
       (sb-thread:make-thread (lambda () (ignore-errors (do () ((not (read-char stream nil nil))))))
                              :name "QEMU monitor drain")

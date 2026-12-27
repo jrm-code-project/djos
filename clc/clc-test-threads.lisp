@@ -80,7 +80,7 @@ mutexes, allocation under GC and worker failure, printing markers for CHECK-THRE
 sums with the main thread's reference, require actual switches and collections, and verify
 that only the main thread remains after the failure cases."
   (let ((stress (search "STRESS " output)))
-    (is (search "RESULTS ((0 :DONE) (1 :DONE) (4 :DONE) (9 :DONE))" output) "~A" output)
+    (has output "RESULTS ((0 :DONE) (1 :DONE) (4 :DONE) (9 :DONE))")
     (is (search "PREEMPTED BOTH" output))
     (is (search "SPECIALS (:MAIN :GLOBAL :INNER :MAIN)" output))
     (is (search "MUTEX 12000" output))
@@ -94,7 +94,7 @@ that only the main thread remains after the failure cases."
         "the threads' sums differ from the main thread's:~%~A" output)
     (is (< 3 (or (output-number "GCS" output) 0)) "too few collections to test anything")
     (is (search "FAILED (:FAILED :DIED)" output))
-    (is (search "failed: Control stack exhausted" output) "~A" output)
+    (has output "failed: Control stack exhausted")
     (is (< 10 (or (output-number "SWITCHES" output) 0)))
     (is (eql 1 (output-number "THREADS" output)) "threads left in the ring:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))
@@ -299,13 +299,8 @@ and runs its cleanup forms."
                      (djos-system::join-thread th)
                      (format t "~&INT-DESTROY ~S ~S~%" cleaned (djos-system::thread-alive? th))))
                  :timeout 300)))
-     (is (search "INT-LOOP :STOPPED T" output) "~A" output)
-     (is (search "INT-MASK 0" output) "~A" output)
-     (is (search "INT-DESTROY T NIL" output) "~A" output)
-    (is (search "INT-SLEEP :GOT" output) "~A" output)
-    (is (search "INT-WAIT T" output) "~A" output)
-    (is (search "INT-ORDER (1 2)" output) "~A" output)
-    (is (search "INT-DEAD NIL" output) "~A" output)))
+     (has output "INT-LOOP :STOPPED T" "INT-MASK 0" "INT-DESTROY T NIL")
+    (has output "INT-SLEEP :GOT" "INT-WAIT T" "INT-ORDER (1 2)" "INT-DEAD NIL")))
 (test interrupt-state
   "D135: exercise the real interrupt stub, including a moving collection, an exit across
 cleanup and PROGV, a second queued interrupt, and a switch to another XMM user."
@@ -361,10 +356,8 @@ cleanup and PROGV, a second queued interrupt, and a switch to another XMM user."
                (wait-until (lambda () seen))
                (format t "~&INT-OUTPUT ~S~%" seen)))
            :timeout 120)))
-    (is (search "INT-FX 314159" output) "~A" output)
-    (is (search "INT-NLX (:OUTER (:INNER T)) :OUTER 0" output) "~A" output)
-    (is (search "INT-CLEANUP :CLEANUP 0" output) "~A" output)
-    (is (search "INT-OUTPUT :FREE" output) "~A" output)))
+    (has output "INT-FX 314159" "INT-NLX (:OUTER (:INNER T)) :OUTER 0" "INT-CLEANUP :CLEANUP 0"
+                "INT-OUTPUT :FREE")))
 
 (test thread-interrupts-smp
   "Interrupts on four CPUs (D135): the main thread interrupts three consing workers 300 times each
@@ -399,7 +392,7 @@ its own; every handler ran exactly once, the workers' sums stay exact and the he
                                (djos-system::gc-verify))))
                    (format t "~&SMPINT-GC ~S~%" (> (djos-system::gc-count) 1)))
                  :timeout 600 :qemu-arguments '("-smp" "4"))))
-    (is (search "SMPINT (300 300 300) T 0" output) "~A" output)))
+    (has output "SMPINT (300 300 300) T 0")))
 
 (test threads-smp
   "The same threads on four CPUs (D45 step 5): the APs come up from the BSP's INIT-SIPI-SIPI, threads
@@ -475,8 +468,7 @@ safe point) and the results stay exact."
                (clrhash table)
                (setf (gethash :new table) t)
                (format t "~&CLEARED ~S~%" (loop for k being the hash-keys of table collect k)))))))
-    (is (search "ORDER (T 42 99 0)" output) "~A" output)
-    (is (search "CLEARED (:NEW)" output) "~A" output)))
+    (has output "ORDER (T 42 99 0)" "CLEARED (:NEW)")))
 
 (test hash-tables-smp
   "Hash tables are thread safe: four threads on four CPUs insert disjoint keys into one EQL table and
@@ -513,7 +505,7 @@ rehashes; the counts and every surviving value stay exact."
                                                 (hash-table-count equal-table)))))
                             :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (eql 0 (output-number "BAD" output)) "~A" output)
-    (is (search "COUNTS 3000 3000" output) "~A" output)))
+    (has output "COUNTS 3000 3000")))
 
 (test hash-tables-outside-the-lock
   "Hashing, key comparison and allocation run outside the kernel lock (D189): a handler for the stack
@@ -554,9 +546,7 @@ yield; and a thread comparing two circular EQUAL keys, for ever, holds up no oth
                      (make-list 1000000)
                      (format t "~&HL-CIRCULAR ~S ~S~%" (gethash (list 3) table) (lock-state))))
                  :expect "HL-CIRCULAR" :timeout 120 :qemu-arguments '("-smp" "2"))))
-    (is (search "HL-STACK ((1 0)) (1 0)" output) "~A" output)
-    (is (search "HL-HEAP (1 0) (1 0)" output) "~A" output)
-    (is (search "HL-CIRCULAR :ADDED (1 0)" output) "~A" output)))
+    (has output "HL-STACK ((1 0)) (1 0)" "HL-HEAP (1 0) (1 0)" "HL-CIRCULAR :ADDED (1 0)")))
 
 (test hash-tables-relinked-smp
   "Searches walk buckets that other CPUs relink (D189): one thread grows and empties the tables, two
@@ -606,8 +596,7 @@ entries and its removals agree at the end."
                        (format t "~&HR-~A ~D ~D~%" test bad left)))
                    (format t "~&HR-VERIFY ~D~%" (djos-system::gc-verify)))
                  :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (dolist (line '("HR-EQ 0 0" "HR-EQL 0 0" "HR-EQUAL 0 0" "HR-VERIFY 0"))
-      (has output line))))
+    (has output "HR-EQ 0 0" "HR-EQL 0 0" "HR-EQUAL 0 0" "HR-VERIFY 0")))
 
 (defparameter *klock-turns-forms*
   '((in-package "DJOS-CL-USER")
@@ -685,8 +674,7 @@ it, and the timer still runs on every CPU afterwards."
                        (format t "~&IO-SPINNERS ~S~%" (mapcar #'djos-system::join-thread spinners)))
                      (format t "~&IO-VERIFY ~D~%" (djos-system::gc-verify))))
                  :timeout 60 :expect "IO-VERIFY" :qemu-arguments '("-smp" "3"))))
-    (dolist (line '("IO-TAKERS (:DONE :DONE) T 0" "IO-SPINNERS (1 2 3 4 5 6)" "IO-VERIFY 0"))
-      (has output line))
+    (has output "IO-TAKERS (:DONE :DONE) T 0" "IO-SPINNERS (1 2 3 4 5 6)" "IO-VERIFY 0")
     (is (not (search "does not stop" output)))))
 
 (defparameter *relink-wait-forms*
@@ -777,8 +765,7 @@ and each table's count agrees with its entries."
                        (format t "~&RS-~A ~D ~D ~D~%" test bad left cleared)))
                    (format t "~&RS-VERIFY ~D~%" (djos-system::gc-verify)))
                  :timeout 300 :qemu-arguments '("-smp" "4"))))
-    (dolist (line '("RS-EQ 0 0 0" "RS-EQUAL 0 0 0" "RS-VERIFY 0"))
-      (has output line))))
+    (has output "RS-EQ 0 0 0" "RS-EQUAL 0 0 0" "RS-VERIFY 0")))
 
 (test kernel-lock-misuse
   "What would hang or corrupt the system silently stops it, or is reported, with a message (D189): a
@@ -809,12 +796,10 @@ and, reported only, a CPU that keeps a collection waiting, which goes on once th
                               (djos-system::%gc 0)
                               (format t "~&KM-COLLECTED ~S~%" (djos-system::join-thread spinner))))
                           :timeout 200 :qemu-arguments '("-smp" "2"))))
-    (is (search "DJOS: a CPU released the kernel lock without holding it (D189)" unowned) "~A" unowned)
-    (is (search "KM-BEFORE" fault) "~A" fault)
-    (is (search "DJOS: a page fault in a memory region while holding the kernel lock (D189)" fault) "~A" fault)
+    (has unowned "DJOS: a CPU released the kernel lock without holding it (D189)")
+    (has fault "KM-BEFORE" "DJOS: a page fault in a memory region while holding the kernel lock (D189)")
     (is (not (search "KM-AFTER" fault)))
-    (is (search "DJOS: a collection is waiting for a CPU that does not stop" slow) "~A" slow)
-    (is (search "KM-COLLECTED :DONE" slow) "~A" slow)))
+    (has slow "DJOS: a collection is waiting for a CPU that does not stop" "KM-COLLECTED :DONE")))
 
 (test vector-regions-smp
   "Small vectors, strings and closures come from each thread's vector region without the kernel lock
@@ -889,7 +874,7 @@ Reused areas unmap nothing."
              "Read the CPU lag list after LABEL, returning NIL if missing or unreadable."
              (let ((p (search label output)))
                (and p (ignore-errors (read-from-string output t nil :start (+ p (length label) 1)))))))
-      (is (search "TLB-JOINED (3000000 3000000 3000000 3000000 3000000 3000000)" output) "~A" output)
+      (has output "TLB-JOINED (3000000 3000000 3000000 3000000 3000000 3000000)")
       (is (eql 6 (output-number "TLB-NEW" output)) "six new areas, six unmaps:~%~A" output)
       (is (eql 0 (output-number "TLB-REUSED" output)) "reused areas unmap nothing:~%~A" output)
       (let ((behind (list-after "TLB-CPUS")))
@@ -911,10 +896,7 @@ and the other hooks are not lost."
                (djos-system::mouse-update mouse 5 6 1)
                (djos-system::mouse-update mouse 7 8 0)
                (format t "~&HOOKS ~S~%" seen))))))
-    (flet ((times (text) (let next ((at (search text output)) (n 0)) (if at (next (search text output :start2 (1+ at)) (1+ n)) n))))
-      (is (search "DATE (0 0 0)" output) "~A" output)
-      (is (search "NAMES (NIL T)" output) "~A" output)
-      (is (search "HOOKS ((7 8 0) (5 6 1))" output) "~A" output)
-      (is (= 1 (times ";; reading a file's date failed: no disk for date of")) "~A" output)
-      (is (= 1 (times ";; listing a volume failed: no disk for files of")) "~A" output)
-      (is (= 1 (times ";; a mouse hook failed: hook at")) "~A" output))))
+    (has output "DATE (0 0 0)" "NAMES (NIL T)" "HOOKS ((7 8 0) (5 6 1))")
+    (is (= 1 (count-matches ";; reading a file's date failed: no disk for date of" output)) "~A" output)
+    (is (= 1 (count-matches ";; listing a volume failed: no disk for files of" output)) "~A" output)
+    (is (= 1 (count-matches ";; a mouse hook failed: hook at" output)) "~A" output)))

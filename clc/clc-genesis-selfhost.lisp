@@ -7,27 +7,21 @@
 
 ;;; ---- the self-host disk: no input at all
 
-(defun boot-disk-unattended (image &key (timeout 3600) (memory 12288) (expect "DJOS: compiled code returned"))
+(defun boot-disk-unattended (image &key (timeout 3600) (expect "DJOS: compiled code returned"))
   "Boots the raw disk IMAGE in QEMU with nothing attached but the disk and the serial port, written to
 a file; returns the serial output once EXPECT (or a fatal message) shows up or TIMEOUT seconds pass.
-MEMORY, in MiB, is for a target that compiles the compiler twice, as in RUN-HYPERV.PS1 -SelfHost: with 8,192 the heap runs out or nearly so."
+The guest has 12 GiB, for a target that compiles the compiler twice, as in RUN-HYPERV.PS1 -SelfHost: with 8 the heap
+runs out or nearly so."
   (let* ((serial (merge-pathnames (format nil "djos-unattended-~D.txt" (get-universal-time)) (uiop:temporary-directory)))
-         (process (start-qemu memory
+         (process (start-qemu 12288
                               (list "-drive" (format nil "file=~A,format=raw" (namestring image))
                                     "-serial" (format nil "file:~A" (namestring serial))))))
     (unwind-protect
-         (dotimes (poll (* 4 timeout))
-           (when (let ((s (read-file-string serial)))
-                   (or (search expect s)
-                       ;; a genesis failure; "initrd of" is the line every boot prints
-                       (let ((p (search "DJOS: genesis: " s :from-end t)))
-                         (and p (not (eql (search "initrd of " s :start2 p) (+ p 15)))))
-                       (search "Unhandled " s)
-                       (search "arena exhausted" s) (search "halted" s) (search "CLC error" s)))
-             (return))
-           (unless (sb-ext:process-alive-p process)
-             (return))
-           (sleep 0.25))
+         (await-boot process serial expect timeout
+                     ;; a genesis failure; "initrd of" is the line every boot prints
+                     :failed? (lambda (text)
+                                (let ((p (search "DJOS: genesis: " text :from-end t)))
+                                  (and p (not (eql (search "initrd of " text :start2 p) (+ p 15)))))))
       (stop-qemu process))
     (sleep 0.3)
     (prog1 (remove #\Return (read-file-string serial))

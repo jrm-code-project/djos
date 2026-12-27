@@ -686,10 +686,8 @@ object is needed; :RAW, the bits are; :EFFECT, nothing; or the place it is store
   "Call FUNCTION on each place in ROOT and the functions lifted out of it that may be unboxed."
   (labels ((visit (place) (when (double-place? place) (funcall function place)))
            (walk (node)
-             (case (node/kind node)
-               (:bind (dolist (var (bind-node/vars node)) (visit (candidate-place var))))
-               (:mvbind (dolist (var (mvbind-node/vars node)) (visit (candidate-place var))))
-               (:closure (walk (fn/body (closure-node/fn node)))))
+             (dolist (var (node-variables node)) (visit (candidate-place var)))
+             (when (closure-node? node) (walk (fn/body (closure-node/fn node))))
              (map-children #'walk node)))
     (map-unit-functions (lambda (fn)
                           (visit (fn/result fn))
@@ -718,9 +716,7 @@ those that lose by it until none does."
   "Does FN, a lifted function, call itself directly?"
   (labels ((calls? (node)
              (or (and (kcall-node? node) (eq (kcall-node/fn node) fn))
-                 (block children
-                   (map-children (lambda (child) (when (calls? child) (return-from children t))) node)
-                   nil))))
+                 (some-child? #'calls? node))))
     (and (fn/result fn) (calls? (fn/body fn)))))
 
 (defun infer-and-unbox (root)

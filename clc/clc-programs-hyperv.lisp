@@ -30,8 +30,7 @@ collections), large vectors (each one under the lock), memory regions made and d
 tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh, sha256sum of a
 100 KB file: address spaces, page faults and copies to ring 3)."
   (let* ((busybox (busybox-octets))
-         (fat (merge-pathnames (format nil "djos-klc-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+         (fat (temporary-path "djos-klc" "img")))
     (djos-disk-image:write-disk-image
      fat (list (cons "BIG.BIN" (fat-test-pattern 100000)) (cons "bin/busybox" busybox)) :size-mib 64)
     (unwind-protect
@@ -95,9 +94,7 @@ tables, the frame pool, shootdowns), and busybox processes (fork and exec in sh,
                                          t)))
                      (djos-system::unmount))
                    :timeout 900 :memory 1024
-                   :qemu-arguments (list "-smp" "4" "-cpu" "max"
-                                         "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring fat))
-                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")))
+                   :qemu-arguments (list* "-smp" "4" "-cpu" "max" (virtio-disk-arguments fat))))
                 (figures (kernel-lock-figures output)))
            (dolist (name '("SMALL" "LARGE" "REGIONS" "PROCESSES"))
              (is (search (format nil "~A-OK T" name) output) "~A failed:~%~A" name output))
@@ -214,10 +211,10 @@ ends the boot (test-hyperv-pcid.ps1)."
     (build-genesis-disk! directory :name "djos-hyperv-pcid" :selfhost *hyperv-pcid-script*
                          :extra-files (list (cons "/extra/busybox" (busybox-octets))
                                             (cons "/extra/cost" (cost-elf))
-                                            (cons "/extra/test.sh" (map 'vector #'char-code *shell-script*))
-                                            (cons "/extra/expected.txt" (map 'vector #'char-code *shell-script-output*))
+                                            (cons "/extra/test.sh" (text-octets *shell-script*))
+                                            (cons "/extra/expected.txt" (text-octets *shell-script-output*))
                                             (cons "/extra/big.bin" big)
-                                            (cons "/extra/big.sha" (map 'vector #'char-code (sha256-hex big)))))))
+                                            (cons "/extra/big.sha" (text-octets (sha256-hex big)))))))
 
 ;;; ---- the hypervisor abstraction (clc-runtime/hypervisor.lisp)
 
@@ -282,7 +279,7 @@ and the default accelerator, makes distinct vectors and unbiased in-range intege
 MAKE-RANDOM-STATE T takes its seed from it."
   (dolist (accelerator (list :tcg djos-kernel:*qemu-accelerator*))
     (let ((output (random-probe-output accelerator)))
-      (is (search "RKAT ADE0B876 903DF1A0" output) "~A" output)
+      (has output "RKAT ADE0B876 903DF1A0")
       (is (search "RLEN 100 100" output))
       (is (search "RDIFF T" output))
       (is (search "RRANGE T" output))
@@ -329,26 +326,14 @@ verifies; and a DNS reply holding an AAAA record is read."
                  (format t "~&AAAA ~S ~D ~D~%" (mapcar #'djos-system::ipv6-address-string addresses) ttl rcode))
                (format t "~&A-ONLY ~S~%" (multiple-value-list (djos-system::dns-answer reply #x1234 1)))))
            :timeout 120)))
-    (has output "V6 :: ::")
-    (has output "V6 ::1 ::1")
-    (has output "V6 2001:db8::1 2001:db8::1")
-    (has output "V6 1:0:0:2:0:0:0:3 1:0:0:2::3")
-    (has output "V6 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:8")
-    (has output "V6 2001:DB8:0:0:1:0:0:1 2001:db8::1:0:0:1")
-    (has output "V6 ::ffff:1.2.3.4 ::ffff:102:304")
-    (has output "V6 1:0:2:3:4:5:6:7 1:0:2:3:4:5:6:7")
-    (has output "V6 fe80:: fe80::")
-    (has output "V6 FF02:0:0:0:0:0:0:1 ff02::1")
+    (has output "V6 :: ::" "V6 ::1 ::1" "V6 2001:db8::1 2001:db8::1" "V6 1:0:0:2:0:0:0:3 1:0:0:2::3"
+                "V6 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:8" "V6 2001:DB8:0:0:1:0:0:1 2001:db8::1:0:0:1"
+                "V6 ::ffff:1.2.3.4 ::ffff:102:304" "V6 1:0:2:3:4:5:6:7 1:0:2:3:4:5:6:7" "V6 fe80:: fe80::"
+                "V6 FF02:0:0:0:0:0:0:1 ff02::1")
     (dolist (text '("1::2::3" "12345::" "1:2:3" "g::" "1:2:3:4:5:6:7:8:9" "::1:"))
       (has output (format nil "BAD ~A T" text)))
-    (has output "LL fe80::5054:ff:fe12:3456")
-    (has output "SN ff02::1:ff12:3456")
-    (has output "MC 33:33:ff:12:34:56")
-    (has output "KINDS (T NIL T T)")
-    (has output "SUM T")
-    (has output "SUM-BAD NIL")
-    (has output "AAAA (\"2001:db8::1\") 300 0")
-    (has output "A-ONLY (NIL 3600 0)")))
+    (has output "LL fe80::5054:ff:fe12:3456" "SN ff02::1:ff12:3456" "MC 33:33:ff:12:34:56" "KINDS (T NIL T T)"
+                "SUM T" "SUM-BAD NIL" "AAAA (\"2001:db8::1\") 300 0" "A-ONLY (NIL 3600 0)")))
 
 (test ipv6-network
   "On QEMU's user network the guest makes a link-local address (after duplicate address detection)
@@ -382,10 +367,7 @@ IPv4 configuration."
                   :poll (lambda ()
                           (udp-serve echo (lambda (data)
                                             (concatenate '(vector (unsigned-byte 8)) (map 'vector #'char-code "echo6: ") data)))))))
-           (has output "DJOS: network: IPv6 link-local fe80::5054:ff:fe")
-           (has output "router fe80::2")
-           (has output "address 10.0.2.15 (DHCP)")
-           (has output "START 10.0.2.15")
-           (has output "REPLIES 3")
-           (has output "ECHO \"echo6: hello, ipv6\" fec0::2"))
-      (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") echo))))
+           (has output "DJOS: network: IPv6 link-local fe80::5054:ff:fe" "router fe80::2"
+                       "address 10.0.2.15 (DHCP)" "START 10.0.2.15" "REPLIES 3"
+                       "ECHO \"echo6: hello, ipv6\" fec0::2"))
+      (funcall (sock "SOCKET-CLOSE") echo))))

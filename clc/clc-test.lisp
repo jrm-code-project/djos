@@ -168,6 +168,19 @@ host in load order (each unit sees the compile-time definitions of the ones befo
       (setf *split-runtime* (list* *trace-load* genesis modules))))
   (values (second *split-runtime*) (cddr *split-runtime*)))
 
+;; the disks and boots of one process hold the same modules, and their checksums take seconds
+(defvar *module-bundles* (make-hash-table :test #'eq :weakness :key)
+  "The FASL bundles MODULE-FILES made, by the octet vector of the module.")
+
+(defun module-files (modules)
+  "MODULES, warm modules as SPLIT-RUNTIME gives them, as initrd files: ((\"/boot/NAME.fasl\" . bundle) ...)."
+  (mapcar (lambda (module)
+            (destructuring-bind (name . bytes) module
+              (cons (format nil "/boot/~A.fasl" name)
+                    (or (gethash bytes *module-bundles*)
+                        (setf (gethash bytes *module-bundles*) (fasl-bundle (list bytes)))))))
+          modules))
+
 (defconstant +test-memory-mib+ 768
   "Guest RAM for ordinary runtime boots, including the contiguous Lisp arena above 256 MiB.")
 
@@ -217,10 +230,7 @@ Returns the serial output."
                        (unit-forms-objects (if (mentions? 'wait-until unit-forms) (cons *wait-until-form* unit-forms) unit-forms)
                                            unit-name)))
            (initrd (initrd-bytes
-                    (append (mapcar (lambda (module)
-                                      (destructuring-bind (name . bytes) module
-                                        (cons (format nil "/boot/~A.fasl" name) (fasl-bundle (list bytes)))))
-                                    modules)
+                    (append (module-files modules)
                             extra-files
                             (let ((index -1))
                               (mapcar (lambda (unit)
@@ -228,7 +238,7 @@ Returns the serial output."
                                         (cons (format nil "/boot/zz-~(~A~)~:[-~2,'0D~;~].fasl" unit-name (endp (rest units)) index)
                                               (fasl-bundle (list unit))))
                                       units))))))
-      (boot-bundle (member-frame genesis 0) :timeout timeout :expect expect :initrd initrd
+      (boot-bundle (fasl-bundle (list genesis)) :timeout timeout :expect expect :initrd initrd
                    :memory memory :dma-pool-bytes dma-pool-bytes :qemu-arguments qemu-arguments
                    :poll poll))))
 
@@ -246,6 +256,30 @@ Returns the serial output."
   (with-open-file (in pathname :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length in) :element-type '(unsigned-byte 8)))) (read-sequence b in) b)))
 
+(defun write-octets-file (path octets)
+  "Write OCTETS verbatim to a binary file at PATH, replacing any previous
+contents.  Return PATH after closing the file so QEMU can open the image."
+  (with-open-file (out path :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+    (write-sequence octets out))
+  path)
+
+(defun octets-hex (octets)
+  "OCTETS as lower-case hexadecimal digits, two for each."
+  (format nil "~(~{~2,'0X~}~)" (coerce octets 'list)))
+
+(defun temporary-path (name type &optional (directory (uiop:temporary-directory)))
+  "A file NAME-number.TYPE in DIRECTORY, with a random number: parallel test runs must not share it."
+  (merge-pathnames (format nil "~A-~D.~A" name (random 1000000000 (make-random-state t)) type) directory))
+
+(defun virtio-disk-arguments (file &key (id "blk0") (format "raw"))
+  "QEMU's arguments for a virtio-blk disk on FILE, in FORMAT (raw or vhdx); each disk of a guest needs its own ID."
+  (list "-drive" (format nil "file=~A,if=none,format=~A,id=~A" file format id)
+        "-device" (format nil "virtio-blk-pci,drive=~A,disable-legacy=on" id)))
+
+(defun sock (name)
+  "The symbol NAME of SB-BSD-SOCKETS, looked up at run time: the package is there only once a test has required it."
+  (values (find-symbol name "SB-BSD-SOCKETS")))
+
 (defun load-runtime-files (package names)
   "Evaluate on the host, in PACKAGE, the forms of the portable runtime files NAMES, but for their IN-PACKAGE, and IMPORTs
 into COMMON-LISP-USER that serve the target."
@@ -261,16 +295,6 @@ into COMMON-LISP-USER that serve the target."
 (defun text-octets (string)
   "STRING's character codes, all below 256, as octets."
   (map '(vector (unsigned-byte 8)) #'char-code string))
-
-(defun member-frame (bytes index)
-  "BYTES preceded by its 16-byte bundle frame (FASL.md 11): \"LFB1\", length, index, CRC-32."
-  (flet ((u32 (value)
-           "Encode the low 32 bits of VALUE as a list of four little-endian frame bytes."
-           (mapcar (lambda (shift) (ldb (byte 8 shift) value)) '(0 8 16 24))))
-    (concatenate '(vector (unsigned-byte 8))
-                 (map 'vector #'char-code "LFB1")
-                 (u32 (length bytes)) (u32 index) (u32 (djos-disk-image::crc32 bytes))
-                 bytes)))
 
 (defparameter *qemu*
   (or (uiop:getenvp "DJOS_QEMU") (uiop:getenvp "QEMU")
@@ -294,6 +318,38 @@ Replace invalid or incomplete sequences with question marks so polling can race 
         (let ((s (make-string (file-length stream))))
           (subseq s 0 (read-sequence s stream)))
         "")))
+
+(defun file-follower (pathname)
+  "A function that returns what was written to PATHNAME since its last call, as Latin-1, after the end of what
+it returned then: a message shorter than that end is whole in one of the results."
+  (let ((position 0) (end ""))
+    (lambda ()
+      (with-open-file (in pathname :if-does-not-exist nil :external-format :latin-1)
+        (let* ((new (make-string (if in (max 0 (- (file-length in) position)) 0)))
+               (count (cond (in (file-position in position) (read-sequence new in)) (t 0)))
+               (text (concatenate 'string end (subseq new 0 count))))
+          (incf position count)
+          (setq end (subseq text (max 0 (- (length text) 200))))
+          text)))))
+
+(defparameter *fatal-messages*
+  '("DJOS: panic" "DJOS: PANIC" "arena exhausted" "Unhandled " "halted" "DJOS: stack overflow" "CLC error" "CLC: ")
+  "What the kernel and the runtime print when a boot cannot go on.")
+
+(defun await-boot (process serial expect timeout &key poll (failed? (constantly nil)))
+  "Wait until SERIAL, the file that QEMU's PROCESS writes COM1 to, has EXPECT or one of *FATAL-MESSAGES*, or FAILED? is
+true of its latest text, or TIMEOUT seconds of polling are over; call POLL, if given, between the looks.  Return QEMU's
+exit code if it ended first, else NIL."
+  (let ((new-text (file-follower serial)))
+    (dotimes (count (* 20 timeout) nil)
+      (let ((text (funcall new-text)))
+        (when (search expect text) (return nil))
+        (when (or (some (lambda (message) (search message text)) *fatal-messages*) (funcall failed? text))
+          (sleep 1)                     ; the rest of the message may not be written yet
+          (return nil)))
+      (unless (sb-ext:process-alive-p process) (return (sb-ext:process-exit-code process)))
+      (when poll (funcall poll))
+      (sleep 0.05))))
 
 ;; a QEMU that was just killed can hold its files a little longer on Windows, all the more when
 ;; other test runs load the machine; a file left behind is not a test failure
@@ -374,11 +430,11 @@ process that dies. After 2 minutes go on without it, since a stuck holder must n
 (defun connect-serial (process port)
   "A socket connected to the serial port QEMU's PROCESS serves at localhost PORT, or NIL if it ended first."
   (require :sb-bsd-sockets)
-  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
+  (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
     (dotimes (attempt 80 (error "No connection to the guest's serial port ~D" port))
       (unless (sb-ext:process-alive-p process) (return nil))
       (handler-case
-          (progn (funcall (find-symbol "SOCKET-CONNECT" "SB-BSD-SOCKETS") socket #(127 0 0 1) port)
+          (progn (funcall (sock "SOCKET-CONNECT") socket #(127 0 0 1) port)
                  (return socket))
         (error () (sleep 0.25))))))
 
@@ -427,7 +483,7 @@ an error with its message. The caller ends it with STOP-QEMU."
             (when (or (sb-ext:process-alive-p process) (eql (sb-ext:process-exit-code process) 0))
               (return (values process socket)))
             (let ((text (qemu-messages process)))
-              (when socket (ignore-errors (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") socket)))
+              (when socket (ignore-errors (funcall (sock "SOCKET-CLOSE") socket)))
               (delete-file-patiently (getf (sb-ext:process-plist process) :messages))
               (unless (and room? (< (incf failures) 10)
                            (or (search "cannot set up guest memory" text) (search "failed to map GPA range" text)))
@@ -461,8 +517,7 @@ QEMU's exit code if the guest ended it (a power off: 0), else NIL."
     (ensure-directories-exist boot)
     (setq *boot-serial* serial)
     (when initrd
-      (with-open-file (out warm :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-        (write-sequence initrd out)))
+      (write-octets-file warm initrd))
     (djos-kernel::build-kernel! (merge-pathnames "BOOTX64.EFI" boot) :bundle bundle
                                 :warm (and initrd :esp) :dma-pool-bytes dma-pool-bytes)
     (let ((process (start-qemu memory
@@ -470,20 +525,7 @@ QEMU's exit code if the guest ended it (a power off: 0), else NIL."
                                       "-serial" (format nil "file:~A" (namestring serial))
                                       qemu-arguments))))
       (unwind-protect
-           (dotimes (poll-count (* 20 timeout))
-             (when (let ((s (read-file-string serial)))
-                     ;; the kernel's fatal messages end the run at once
-                     (or (search expect s)
-                         (and (or (search "DJOS: panic" s) (search "DJOS: PANIC" s)
-                                  (search "arena exhausted" s) (search "Unhandled " s) (search "halted" s)
-                                  (search "DJOS: stack overflow" s)
-                                  (search "CLC error" s) (search "CLC: " s))
-                              ;; the rest of the message may not be written yet
-                              (progn (sleep 1) t))))
-               (return))
-             (unless (sb-ext:process-alive-p process) (setq code (sb-ext:process-exit-code process)) (return))
-             (when poll (funcall poll))
-             (sleep 0.05))
+           (setq code (await-boot process serial expect timeout :poll poll))
         (stop-qemu process))
       (values (read-file-string serial) code))))
 
@@ -517,7 +559,7 @@ numbered from one.  *GENESIS-BOOT* selects split loading or a single embedded ru
                                            reports))))))))
     (if *genesis-boot*
         (boot-split forms :timeout timeout)
-        (boot-bundle (member-frame (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t) 0)
+        (boot-bundle (fasl-bundle (list (djos-clc::unit-object-bytes (append (runtime-forms) forms) :name "RT" :runtime t)))
                      :timeout timeout))))
 
 (defparameter *host-stack-bytes* (* 1024 1024 1024)
@@ -612,18 +654,6 @@ in DJOS-CL-USER for both host evaluation and target compilation."
         (let ((f (read s nil s)))
           (if (eq f s) (nreverse forms) (next (cons f forms))))))))
 
-(defun check-test-file (name &key (timeout 120))
-  "Runs clc-tests/NAME.lisp on the target (allowing it TIMEOUT seconds) and checks every form against
-the host."
-  (let ((forms (read-test-forms name)))
-    (multiple-value-bind (diffs output) (compare-on-target forms :timeout timeout)
-      (is (search "DJOS: compiled code returned" output) "~A: the run did not finish:~%~A" name
-          (text-tail output 2000))
-      (dolist (d diffs)
-        (let ((*package* (find-package "DJOS-CL-USER")))
-          (fail "~A: ~S~%  host:   ~A~%  target: ~A" name (first d) (second d) (third d))))
-      (pass "~A: ~D forms" name (length forms)))))
-
 (in-suite clc-qemu)
 
 (test qemu-start-failures
@@ -643,7 +673,7 @@ which waits for its connection first: otherwise the next guest would count the s
     (let* ((free (progn (wait-for-host-memory 4096) (host-memory-mib))) (claimed nil))
       (multiple-value-bind (process socket) (start-qemu 4096 '() :serial-port port)
         (unwind-protect (setq claimed (and free (- free (host-memory-mib))))
-          (when socket (funcall (find-symbol "SOCKET-CLOSE" "SB-BSD-SOCKETS") socket))
+          (when socket (funcall (sock "SOCKET-CLOSE") socket))
           (stop-qemu process))
         (is (eq (null port) (null socket)))
         ;; other guests of a parallel run come and go meanwhile, so check the amount only when alone
@@ -676,6 +706,11 @@ define a name differently.)"
       (dolist (source sources)
         (pass "~A: ~D forms" (car source) (length (cdr source)))))))
 
+(defun check-test-file (name &key (timeout 120))
+  "Runs clc-tests/NAME.lisp on the target (allowing it TIMEOUT seconds) and checks every form against
+the host."
+  (check-corpora (list name) :timeout timeout))
+
 (test corpora
   "Every corpus in clc-tests/ (*CORPORA*), in one boot: each form's printed values are SBCL's.
 CHECK-TEST-FILE runs one corpus alone."
@@ -699,6 +734,18 @@ CHECK-TEST-FILE runs one corpus alone."
   "Check that OUTPUT contains none of STRINGS."
   (dolist (string strings)
     (is (not (search string output)) "unexpected ~S in:~%~A" string (text-tail output 5000))))
+
+(defun has-in-order (output &rest strings)
+  "Check that OUTPUT contains STRINGS in this order, each after the end of the one before."
+  (let ((start 0))
+    (dolist (string strings)
+      (let ((at (search string output :start2 start)))
+        (is (integerp at) "missing ~S in:~%~A" string (subseq output start (min (length output) (+ start 3000))))
+        (when at (setq start (+ at (length string))))))))
+
+(defun count-matches (pattern text)
+  "How many times PATTERN occurs in TEXT."
+  (do ((at (search pattern text) (search pattern text :start2 (1+ at))) (n 0 (1+ n))) ((null at) n)))
 
 (defun output-number (label output)
   "The integer after LABEL and a space in OUTPUT, or NIL."

@@ -556,19 +556,18 @@ that deletes it, D165, which DJOS keeps in the source until the target releases 
                                       (win32-fixture-files '("clip"))
                                       (inconsolata-extra-files "/w/Windows/Fonts/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("T-OLESET 00000000" "T-VIEWER first 1" "T-REGISTER 1"
-                    ;; D165: OLE's clipboard read by the other program, and the drag's media
-                    "S-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
-                    "S-BITMAP 8 4 0000ff 00ff00" "S-FILE clipfile.txt Banana" "S-FILE-GONE 1"
-                    "S-VIEWER next 1 first 1"
-                    "S-DELAYED owner 1 text 1 fruit 1" "S-RENDER text" "T-PASTE Mango fruit 1"
-                    "T-DRAGENTER formats 5 bitmap 1 file 1" "CLIP-DRAG (24 16 12 8)" "T-DROP Papaya tymed 1"
-                    "T-STREAM Kiwi stream tymed 4 size 12"
-                    "T-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
-                    "T-BITMAP 8 4 0000ff 00ff00" "T-FILE clipfile.txt Banana" "T-FILE-GONE 1"
-                    "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
-                    "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
-                    "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
-      (has output line))
+    (apply #'has output '("T-OLESET 00000000" "T-VIEWER first 1" "T-REGISTER 1"
+                          ;; D165: OLE's clipboard read by the other program, and the drag's media
+                          "S-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
+                          "S-BITMAP 8 4 0000ff 00ff00" "S-FILE clipfile.txt Banana" "S-FILE-GONE 1"
+                          "S-VIEWER next 1 first 1"
+                          "S-DELAYED owner 1 text 1 fruit 1" "S-RENDER text" "T-PASTE Mango fruit 1"
+                          "T-DRAGENTER formats 5 bitmap 1 file 1" "CLIP-DRAG (24 16 12 8)" "T-DROP Papaya tymed 1"
+                          "T-STREAM Kiwi stream tymed 4 size 12"
+                          "T-STORAGE type 1 class 1 bits 5 Ab:2:2 Kiwi:2:6 Inner:1:0 kiwi Seeds pulp Juice again 80030050"
+                          "T-BITMAP 8 4 0000ff 00ff00" "T-FILE clipfile.txt Banana" "T-FILE-GONE 1"
+                          "S-DRAGDROP drop effect 1" "CLIP-DROPPED T"
+                          "S-CHANGECBCHAIN removes-next 1" "T-CHANGED 0" "S-RENDERALL" "S-RENDER fruit" "S-END"
+                          "CLIP-FRUIT Guava \"Mango\"" "T-END" "CLIP-END 0 0"))
     (dolist (bad '("CLIP-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

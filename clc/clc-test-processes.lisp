@@ -424,7 +424,7 @@ wait for the same process both return only when the memory is back."
                  :timeout 100 :expect "PX-FRAMES" :memory 2048 :qemu-arguments '("-smp" "3"))))
     (format t "~&; longest wait ~A% of the time~%" (output-number "PX-PERCENT" output))
     (is (< (or (output-number "PX-PERCENT" output) 100) 33) "~A" (text-tail output 1500))
-    (dolist (line '("PX-EARLY 0" "PX-FRAMES 0")) (has output line))))
+    (has output "PX-EARLY 0" "PX-FRAMES 0")))
 
 ;;; long operations on ring 3's memory (D191)
 
@@ -449,8 +449,7 @@ write still is refused."
                        (djos-system::%address-space-free space)))
                    (format t "~&CW-FRAMES ~D~%" (djos-system::pool-frames-used)))
                  :timeout 120 :expect "CW-FRAMES 0")))
-    (dolist (line '("CW-FAULTS (T T NIL NIL)" "CW-FILLS (T T NIL T)" "CW-FRAMES 0"))
-      (has output line))))
+    (has output "CW-FAULTS (T T NIL NIL)" "CW-FILLS (T T NIL T)" "CW-FRAMES 0")))
 
 (defparameter *user-memory-forms*
   '((in-package "DJOS-CL-USER")
@@ -562,8 +561,7 @@ child, and every frame comes back."
                (format t "~&US-BAD ~S~%" (mapcar (lambda (th) (djos-system::join-thread th :default :failed)) (cons collector threads)))
                (format t "~&US-FRAMES ~D VERIFY ~D~%" (- (djos-system::pool-frames-used) before) (djos-system::gc-verify))))
            :timeout 200 :expect "US-FRAMES" :memory 2048 :qemu-arguments '("-smp" "4"))))
-    (dolist (line '("US-BAD (0 0 0 0 0)" "US-FRAMES 0 VERIFY 0"))
-      (has output line))))
+    (has output "US-BAD (0 0 0 0 0)" "US-FRAMES 0 VERIFY 0")))
 
 ;;; threads and signals (D87, STRATEGY.md M11 step 6)
 

@@ -403,8 +403,7 @@ as it was."
   "Runs tools/check-ntfs-image.ps1 on DISK (octets): chkdsk's exit code and the files Windows sees,
 a hash table path -> (md5 . length), the whole output, and a hash table path -> write time (a string
 yyyyMMddHHmmss, UTC)."
-  (let ((file (merge-pathnames (format nil "djos-ntfs-check-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-ntfs-check" "img")))
     (write-octets-file file disk)
     (unwind-protect
          (let* ((output (with-output-to-string (out)
@@ -518,14 +517,12 @@ through a writable mapping before unmounting for host inspection.")
 
 (defun ntfs-target-session ()
   "Boots *NTFS-TARGET-FORMS* with the fixture disk attached: the serial output and the disk after."
-  (let ((file (merge-pathnames (format nil "djos-ntfs-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-ntfs" "img")))
     (write-octets-file file (unpack-ntfs-fixture))
     (unwind-protect
          (let ((output (boot-split *ntfs-target-forms*
                                    :timeout 300
-                                   :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+                                   :qemu-arguments (virtio-disk-arguments file))))
            (values output (read-octets-file file)))
       (ignore-errors (delete-file file)))))
 
@@ -553,26 +550,21 @@ unmount the volume is marked clean, and the host reads back exactly the expected
            (compressed (car (djos-ntfs::ntfs-file fs "packed/compressed.txt"))))
       (has output "(NTFS 3.1 \"ntfsdata\", 31 MiB) at /ntfsdata/")
       (is (not (search "read-only" output)))
-      (has output "MOUNTED (\"/ntfsdata/\")")
-      (has output "README \"hello from Windows\" \"second line\"")
-      (has output "LOADED (:HELLO 69)")
+      (has output "MOUNTED (\"/ntfsdata/\")" "README \"hello from Windows\" \"second line\""
+                  "LOADED (:HELLO 69)")
       (has output (format nil "ROOT (\"/ntfsdata/empty.dat\" \"/ntfsdata/fragmented.bin\" \"/ntfsdata/noise.bin\" \"/ntfsdata/readme.txt\" \"/ntfsdata/sparse.bin\" \"/ntfsdata/~Cn~Ccode ~C.txt\")"
                    (code-char #xDC) (code-char #xEF) (code-char #x3BB)))
-      (has output "MANY 400")
-      (has output "DEEP (\"/ntfsdata/src/Deeper Still/Long File Name.text\" \"/ntfsdata/src/hello.lisp\")")
+      (has output "MANY 400"
+                  "DEEP (\"/ntfsdata/src/Deeper Still/Long File Name.text\" \"/ntfsdata/src/hello.lisp\")")
       (has output (format nil "FRAGMENTED ~D OK" (* 1500 4096)))
       (has output (format nil "COMPRESSED ~D ~D" (length compressed) (djos-clc::octets-crc32 compressed)))
       (has output (format nil "SPARSE ~D ~D" (* 1024 1024) (- (* 1024 1024) 24)))
       (has output "PROBE T NIL T")
       (has output (format nil "DATE ~D" (encode-universal-time 0 0 12 10 12 2026 0)))
-      (has output "NEW \"written by DJOS\"")
-      (has output "MADE (:MADE-ON DJOS)")
-      (has output "MOVED NIL 70000")
-      (has output "DELETED T NIL")
-      (has output "MANY-AFTER 460")
+      (has output "NEW \"written by DJOS\"" "MADE (:MADE-ON DJOS)" "MOVED NIL 70000" "DELETED T NIL"
+                  "MANY-AFTER 460")
       (has output (format nil "MAPPED-NTFS~{ ~D~}" (coerce (text-octets (format nil "written by djos~%~C~C~C!" (code-char 0) (code-char 0) (code-char 0))) 'list)))
-      (has output "DJOS: unmounted /ntfsdata/")
-      (has output "DJOS: compiled code returned"))
+      (has output "DJOS: unmounted /ntfsdata/" "DJOS: compiled code returned"))
     (let ((after (fixture-volume disk)))
       (is (ntfs-trees-equal? (ntfs-target-expected) (ntfs-tree after)))
       (is (not (djos-ntfs::ntfs-volume-dirty? after)) "unmounting cleared the dirty flag")

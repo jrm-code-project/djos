@@ -40,10 +40,6 @@ the stack, then arrange the descriptors in RAX, RCX, R9 and R10 in argument orde
     (emit `(,jump-if-true ,yes) `(mov :eax ,+nil+) `(jmp ,done)
           `(:label ,yes) `(mov :eax ,+t+) `(:label ,done))))
 
-(defun type-error-trap (code)
-  "Calls the type-error handler with the datum in RAX and the expected type CODE."
-  (emit `(mov :r8d ,(fixnum-value code)) '(call :clc-type-error)))
-
 (defparameter *type-codes*
   '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
     (:character . 6) (:function . 7) (:index . 8) (:other . 9) (:base-char . 10) (:octets . 11)
@@ -51,9 +47,9 @@ the stack, then arrange the descriptors in RAX, RCX, R9 and R10 in argument orde
   "Expected-type keywords and their untagged runtime error codes. TYPE-ERROR-TRAP tags the code
 before passing it to the unit's type-error handler.")
 
-(defun check-type-code (name)
-  "Look up the numeric expected-type code for NAME, returning NIL for an unknown keyword."
-  (cdr (assoc name *type-codes*)))
+(defun type-error-trap (type)
+  "Calls the type-error handler with the datum in RAX and the code of the expected TYPE, a keyword of *TYPE-CODES*."
+  (emit `(mov :r8d ,(fixnum-value (cdr (assoc type *type-codes*)))) '(call :clc-type-error)))
 
 (defun check-lowtag (lowtag type &optional (register :rax))
   "Compare the lowtag of RAX or RCX with LOWTAG. On mismatch pass the offending descriptor and
@@ -62,7 +58,7 @@ the code for TYPE to the runtime; on success leave the descriptor in place."
     (emit `(mov :r8d ,(if (eq register :rax) :eax :ecx)) `(and :r8d ,djos-constants:+lowtag-mask+)
           `(cmp :r8d ,lowtag) `(je ,ok))
     (unless (eq register :rax) (emit `(mov :rax ,register)))
-    (type-error-trap (check-type-code type))
+    (type-error-trap type)
     (emit `(:label ,ok))))
 
 (defun check-fixnum (register)
@@ -71,7 +67,7 @@ operand on success so it can be used in a scaled address or arithmetic instructi
   (let ((ok (new-label "FIXOK")))
     (emit `(test ,(if (eq register :rax) :al :cl) 1) `(je ,ok))
     (unless (eq register :rax) (emit `(mov :rax ,register)))
-    (type-error-trap (check-type-code :fixnum))
+    (type-error-trap :fixnum)
     (emit `(:label ,ok))))
 
 (defun check-primary-result (check)
@@ -82,12 +78,12 @@ operand on success so it can be used in a scaled address or arithmetic instructi
     (:single-float
      (let ((ok (new-label "SINGLEOK")))
        (emit `(cmp :al ,(djos-constants:widetag :single-float)) `(je ,ok))
-       (type-error-trap (check-type-code :single-float))
+       (type-error-trap :single-float)
        (emit `(:label ,ok))))
     (:octet
      (let ((bad (new-label "BADBYTE")) (ok (new-label "BYTEOK")))
        (emit '(test :al 1) `(jne ,bad) '(cmp :rax 510) `(jbe ,ok) `(:label ,bad))
-       (type-error-trap (check-type-code :octet))
+       (type-error-trap :octet)
        (emit `(:label ,ok))))))
 
 (defun check-widetag (widetag type &optional (register :rax))
@@ -99,7 +95,7 @@ Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
           `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(je ,ok)
           `(:label ,bad))
     (unless (eq register :rax) (emit `(mov :rax ,register)))
-    (type-error-trap (check-type-code type))
+    (type-error-trap type)
     (emit `(:label ,ok))))
 
 (defprim cons (2) (args ctx)
@@ -146,7 +142,7 @@ return the original cons rather than the value stored."
   (check-lowtag djos-constants:+list-lowtag+ :cons)
   (let ((ok (new-label "RPLOK")))
     (emit `(cmp :rax ,+nil+) `(jne ,ok))
-    (type-error-trap (check-type-code :cons))
+    (type-error-trap :cons)
     (emit `(:label ,ok)))
   (barriered-store `(@ (+ :rax ,offset)) :rcx)
   (single ctx))
@@ -409,10 +405,7 @@ result is no fixnum or no finite float. If a float is expected, compile for that
     (emit `(jmp ,done) `(:label ,slow-label))
     (try-float-routine (ecase op (+ :clc-float-add) (- :clc-float-subtract) (* :clc-float-multiply))
                        left right done)
-    (emit '(push :rax) '(push :rcx))
-    (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-    (set-rsp *base* *depth*)
+    (call-global slow '(:rax :rcx))
     (emit `(:label ,done))
     (single ctx)))
 
@@ -448,10 +441,7 @@ a small fixnum, in the unit's float routine (D181). Generic division makes the r
     (pa-end)
     (emit `(jmp ,done) `(:label ,slow-label))
     (try-float-routine :clc-float-divide left right done)
-    (emit '(push :rax) '(push :rcx))
-    (load-global-function (sys "TWO-ARG-/"))
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-    (set-rsp *base* *depth*)
+    (call-global (sys "TWO-ARG-/") '(:rax :rcx))
     (emit `(:label ,done)))
   (single ctx))
 
@@ -469,10 +459,7 @@ the named runtime comparison SLOW. If a float is expected, compile for that inst
     (when (and left right) (return-from cg-compare (single ctx)))
     (emit `(jmp ,done) `(:label ,slow-label))
     (try-float-routine :clc-float-compare left right compare)
-    (emit '(push :rax) '(push :rcx))
-    (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-    (set-rsp *base* *depth*)
+    (call-global slow '(:rax :rcx))
     (emit `(:label ,done))
     (single ctx)))
 
@@ -522,9 +509,8 @@ The caller must ensure a nonzero divisor and a representable quotient."
   (pa-begin)
   (emit '(sar :rax 1) '(sar :rcx 1) '(cqo) '(idiv :rcx) '(shl :rax 1) '(shl :rdx 1))
   (pa-end)
-  (if (eq ctx :mv)
-      (emit `(mov ,(buffer-operand 0) :rax) `(mov ,(buffer-operand 1) :rdx) '(mov :ecx 4))
-      nil))
+  (when (eq ctx :mv)
+    (emit `(mov ,(buffer-operand 0) :rax) `(mov ,(buffer-operand 1) :rdx) '(mov :ecx 4))))
 
 (defun cg-logical (args ctx instruction slow)
   "Apply the binary bitwise INSTRUCTION directly to tagged fixnums. Delegate bignums and type
@@ -532,12 +518,8 @@ errors to the generic function named by SLOW."
   (cg-args args)
   (let ((slow-label (new-label "SLOW")) (done (new-label "LOGICAL")))
     (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
-          `(,instruction :rax :rcx) `(jmp ,done)
-          `(:label ,slow-label) '(push :rax) '(push :rcx))
-    (load-global-function slow)
-    (emit `(mov :ecx 4) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-    (set-rsp *base* *depth*)
-    (emit `(:label ,done)))
+          `(,instruction :rax :rcx))
+    (slow-call slow '(:rax :rcx) slow-label done))
   (single ctx))
 (defprim logand (2) (args ctx)
   "Intersect bits of two fixnums inline or call the runtime's binary LOGAND for other operands."
@@ -552,12 +534,8 @@ errors to the generic function named by SLOW."
   "Invert every bit except the fixnum tag bit, or call the runtime's LOGNOT for non-fixnums."
   (cg-args args)
   (let ((slow-label (new-label "SLOW")) (done (new-label "LOGNOT")))
-    (emit '(test :al 1) `(jne ,slow-label) '(xor :rax -2) `(jmp ,done)
-          `(:label ,slow-label) '(push :rax))
-    (load-global-function 'lognot)
-    (emit `(mov :ecx 2) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-    (set-rsp *base* *depth*)
-    (emit `(:label ,done)))
+    (emit '(test :al 1) `(jne ,slow-label) '(xor :rax -2))
+    (slow-call 'lognot '(:rax) slow-label done))
   (single ctx))
 (defprim djos-system::%fx-ash (2) (args ctx)
   "Shift a fixnum by a signed count from -63 to 63 without overflow checks. Negative counts
@@ -579,7 +557,7 @@ the vector-shaped object in OBJECT-REGISTER. An unsigned comparison also rejects
     (unless (integer-bounds index) (check-fixnum index-register))
     (emit `(cmp ,index-register (@ (+ ,object-register ,(- 8 djos-constants:+other-lowtag+)))) `(jb ,ok))
     (emit `(mov :rax ,index-register))
-    (type-error-trap (check-type-code :index))
+    (type-error-trap :index)
     (emit `(:label ,ok))))
 
 (defprim svref (2) (args ctx)
@@ -615,14 +593,17 @@ pseudo-atomic section. Return the stored value."
   (emit `(test ,low 1) `(jne ,slow)
         `(cmp ,index (@ (+ ,vector ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow)))
 
+(defun call-global (function registers)
+  "RAX = the primary value of the global FUNCTION applied to the descriptors in REGISTERS."
+  (dolist (register registers) (emit `(push ,register)))
+  (load-global-function function)
+  (finish-call (length registers) nil *base* *depth*))
+
 (defun slow-call (function registers slow done)
   "Finish an open-coded operation: skip to DONE, and at SLOW call the global FUNCTION with the
 descriptors in REGISTERS."
   (emit `(jmp ,done) `(:label ,slow))
-  (dolist (register registers) (emit `(push ,register)))
-  (load-global-function function)
-  (emit `(mov :ecx ,(fixnum-value (length registers))) `(call (@ (+ :rax ,(fun-element-offset 0)))) '(mov :rax :rdx))
-  (set-rsp *base* *depth*)
+  (call-global function registers)
   (emit `(:label ,done)))
 
 (defun store-element (address value)

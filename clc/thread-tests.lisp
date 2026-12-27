@@ -44,7 +44,4 @@ self-delivery until the outer unlock, before the next user expression."
                (setq phase :late)
                (format t "~&SELF-AT ~S~%" seen)))
            :qemu-arguments '("-smp" "2"))))
-    (is (search "SLEEP-FLAG T" output) "~A" output)
-    (is (search "BREAKOUT :STOPPED" output) "~A" output)
-    (is (search "CONS-HITS 100 0" output) "~A" output)
-    (is (search "SELF-AT :OUTER" output) "~A" output)))
+    (has output "SLEEP-FLAG T" "BREAKOUT :STOPPED" "CONS-HITS 100 0" "SELF-AT :OUTER")))

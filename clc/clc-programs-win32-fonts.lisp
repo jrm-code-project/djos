@@ -280,9 +280,8 @@ pixels back; every line it prints is the one Windows 11 printed."
                                       (win32-fixture-files '("drawing"))
                                       (inconsolata-extra-files "/w/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line '("ADDED 2" "DASH 1" "CAPS 1 1 1 1" "JOINS 1 1 1" "PIE 1 1 1" "ARC 1 0" "CHORD 1 1"
-                    "FONT Inconsolata 60 13 35 60" "TEXT 1 1 1" "DRAWING-EXIT" "DRAWING-END 0 0"))
-      (has output line))
+    (has output "ADDED 2" "DASH 1" "CAPS 1 1 1 1" "JOINS 1 1 1" "PIE 1 1 1" "ARC 1 0" "CHORD 1 1"
+                "FONT Inconsolata 60 13 35 60" "TEXT 1 1 1" "DRAWING-EXIT" "DRAWING-END 0 0")
     (dolist (bad '("DRAWING-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))
 
@@ -302,35 +301,34 @@ reads its pixels back and prints what it found; every line is the one Windows 11
                                       (win32-fixture-files '("fonts"))
                                       (font-test-files "/w/"))
                  :memory 1024 :timeout 300)))
-    (dolist (line (append '("CFF 1 Inconsolata 100 40 33 20" "CFF-INK 1 1 1" "REMOVED 1" "TT 1 22 15 8" "HINT 0 1" "GRAY 1 0"
-                    "CLEARTYPE 1" "MONO 1 0"
-                    ;; D162: the font's own instructions hint x and y in non-antialiased text, as Windows does
-                    "MONO-H15 #...##/#...##/#...##/#...##/######/#...##/#...##/#...##/#...##"
-                    "MONO-n15 #.###/##..#/#...#/#...#/#...#/#...#/#...#"
-                    "MONO-H24 ##......##/##......##/##......##/##......##/##......##/##......##/##......##/##########/##......##/##......##/##......##/##......##/##......##/##......##/##......##"
-                    "MONO-n24 #..####./#.##.###/##....##/##.....#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
-                    "KERN 1 Inconsolata Kern 3 3 AV-5 To-4 VA-5"
-                    "FON 1 DJOS Console 16 12 8 0 40 26 0" "FON32 32 80 104 0"
-                    ;; D163: each named instance a face; its outlines, advances and hinting at its coordinates
-                    "VAR-ADD 74 7" "VAR Inconsolata 400 80 2" "VAR Inconsolata 700 80 4" "VAR Inconsolata Condensed 700 64 4"
-                    "VAR Inconsolata ExtraLight 200 80 1" "VAR Inconsolata UltraExpanded Black 900 160 6"
-                    "VAR SourceCodeVF 400 96 3" "VAR SourceCodeVF Black 900 96 6" "VAR SourceCodeVF ExtraLight 200 96 1"
-                    "VAR-MONO 700 n15 #.##/##.#/#..#/#..#/#..#/#..#/#..#"
-                    "VAR-MONO 200 n20 .####./#....#/#....#/#....#/#....#/#....#/#....#/#....#"
-                    "VAR-MONO 200 o20 ..####../.#....#./#......#/#......#/#......#/#......#/#......#/.#....#./..####.."
-                    "VAR-MONO 900 a15 ...########../.###########./....########./.############/###.......###/#############/..#######.###"
-                    "FONTS-EXIT" "FONTS-END 0 0"
-                    ;; D164: MVAR's x-heights at SourceCodeVF's instances, as DirectWrite gives them
-                    "MVAR SourceCodeVF-Upright.otf 478 480 486 489 491 496 500")
-                  ;; D164: Windows' own variable fonts, when the host has them (lines Windows 11 printed; the x-heights
-                  ;; DirectWrite's)
-                  (if (windows-variable-font-files)
-                      '("WIN-MONO 300 n20 #.####../##....#./#.....##/#......#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
-                        "WIN-MONO 700 o24 ....######.../..#########../.###########./.####...#####/####.....####/####.....####/####.....####/####.....####/####.....####/.####...#####/.###########./..#########../....#####...."
-                        "WIN-MONO 700 e15 .####../######./##..###/#######/##...../##...#./#######/.####.."
-                        "WIN-MONO 600 R16 ######./#######/##...##/##...##/#######/######./##.##../##..##./##..##./##...##/##...##"
-                        "MVAR SegUIVar.ttf 1049 1049 1049 1049 1049 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024")
-                      '("WIN-FONTS-ABSENT"))))
-      (has output line))
+    (apply #'has output (append '("CFF 1 Inconsolata 100 40 33 20" "CFF-INK 1 1 1" "REMOVED 1" "TT 1 22 15 8" "HINT 0 1" "GRAY 1 0"
+                          "CLEARTYPE 1" "MONO 1 0"
+                          ;; D162: the font's own instructions hint x and y in non-antialiased text, as Windows does
+                          "MONO-H15 #...##/#...##/#...##/#...##/######/#...##/#...##/#...##/#...##"
+                          "MONO-n15 #.###/##..#/#...#/#...#/#...#/#...#/#...#"
+                          "MONO-H24 ##......##/##......##/##......##/##......##/##......##/##......##/##......##/##########/##......##/##......##/##......##/##......##/##......##/##......##/##......##"
+                          "MONO-n24 #..####./#.##.###/##....##/##.....#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
+                          "KERN 1 Inconsolata Kern 3 3 AV-5 To-4 VA-5"
+                          "FON 1 DJOS Console 16 12 8 0 40 26 0" "FON32 32 80 104 0"
+                          ;; D163: each named instance a face; its outlines, advances and hinting at its coordinates
+                          "VAR-ADD 74 7" "VAR Inconsolata 400 80 2" "VAR Inconsolata 700 80 4" "VAR Inconsolata Condensed 700 64 4"
+                          "VAR Inconsolata ExtraLight 200 80 1" "VAR Inconsolata UltraExpanded Black 900 160 6"
+                          "VAR SourceCodeVF 400 96 3" "VAR SourceCodeVF Black 900 96 6" "VAR SourceCodeVF ExtraLight 200 96 1"
+                          "VAR-MONO 700 n15 #.##/##.#/#..#/#..#/#..#/#..#/#..#"
+                          "VAR-MONO 200 n20 .####./#....#/#....#/#....#/#....#/#....#/#....#/#....#"
+                          "VAR-MONO 200 o20 ..####../.#....#./#......#/#......#/#......#/#......#/#......#/.#....#./..####.."
+                          "VAR-MONO 900 a15 ...########../.###########./....########./.############/###.......###/#############/..#######.###"
+                          "FONTS-EXIT" "FONTS-END 0 0"
+                          ;; D164: MVAR's x-heights at SourceCodeVF's instances, as DirectWrite gives them
+                          "MVAR SourceCodeVF-Upright.otf 478 480 486 489 491 496 500")
+                        ;; D164: Windows' own variable fonts, when the host has them (lines Windows 11 printed; the x-heights
+                        ;; DirectWrite's)
+                        (if (windows-variable-font-files)
+                            '("WIN-MONO 300 n20 #.####../##....#./#.....##/#......#/#......#/#......#/#......#/#......#/#......#/#......#/#......#"
+                              "WIN-MONO 700 o24 ....######.../..#########../.###########./.####...#####/####.....####/####.....####/####.....####/####.....####/####.....####/.####...#####/.###########./..#########../....#####...."
+                              "WIN-MONO 700 e15 .####../######./##..###/#######/##...../##...#./#######/.####.."
+                              "WIN-MONO 600 R16 ######./#######/##...##/##...##/#######/######./##.##../##..##./##..##./##...##/##...##"
+                              "MVAR SegUIVar.ttf 1049 1049 1049 1049 1049 1024 1024 1024 1024 1024 1024 1024 1024 1024 1024")
+                            '("WIN-FONTS-ABSENT"))))
     (dolist (bad '("FONTS-ERROR" "SCRIPT-TIMEOUT" "DJOS lacks" " failed: "))
       (is (not (search bad output)) "~A" output))))

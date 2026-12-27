@@ -18,8 +18,7 @@ so the guest can detect shifted reads as well as wrong data within a sector."
 target reads sectors the host wrote (one, and 300 across request boundaries), writes sectors and
 flushes, its requests completing by INTERRUPTS (\"MSI-X\" or \"INTx\"); the host then finds the writes
 in the disk file."
-  (let ((file (merge-pathnames (format nil "djos-blk-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory)))
+  (let ((file (temporary-path "djos-blk" "img"))
         (sectors 4096))
     (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
       (let ((sector (make-array 512 :element-type '(unsigned-byte 8))))
@@ -54,15 +53,9 @@ in the disk file."
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
                                               "-device" (format nil "virtio-blk-pci,drive=blk0,disable-legacy=on~A" device-options)))))
-           (has output "DJOS: block: virtio-blk at ")
-           (has output "DEVICES 2 SECTORS 4096")              ; and the ESP, AHCI port 0
-           (has output "READ-1 OK")
-           (has output "READ-300 OK 153600")
-           (has output "WROTE 200")
-           (has output "FLUSH T")
-           (has output "READ-BACK OK")
-           (has output "OUTSIDE :ERROR")
-           (has output "BLK-VECTOR SOME BLK-INTERRUPTS SOME")
+           (has output "DJOS: block: virtio-blk at " "DEVICES 2 SECTORS 4096")              ; and the ESP, AHCI port 0
+           (has output "READ-1 OK" "READ-300 OK 153600" "WROTE 200" "FLUSH T" "READ-BACK OK" "OUTSIDE :ERROR"
+                       "BLK-VECTOR SOME BLK-INTERRUPTS SOME")
            (has output (format nil "sectors (2 MiB), ~A vector" interrupts))
            (has output (if (equal interrupts "INTx") "LEVEL-ROUTE T UNEXPECTED 0" "LEVEL-ROUTE NIL UNEXPECTED 0"))
            (has output "DJOS: compiled code returned")
@@ -189,8 +182,7 @@ byte-for-byte checks after the file passes through a volume or guest program."
                    (format t "~&TAIL ~D ~D ~S~%" (file-length s) (read-sequence buf s)
                            (subseq buf 0 5))))
                (djos-system::unmount))
-             :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                   "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
+             :qemu-arguments (virtio-disk-arguments file))))
       (is (< (output-number (format nil "~%APPEND") output) 3000))
       (let* ((at (search "APPEND " output)) (writes (nth-value 1 (parse-integer output :start (+ at 7) :junk-allowed t))))
         (is (< (parse-integer output :start writes :junk-allowed t) 200) "two appends wrote too many sectors"))
@@ -268,8 +260,7 @@ middle of any one of its writes, it leaves the old file or the new one, whether 
                  (remount-after-crash)
                  (format t "~&AGAIN ~S~%" (equalp new (contents)))))
              :timeout 300
-             :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                   "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")))
+             :qemu-arguments (virtio-disk-arguments file)))
           (start 0))
       (dotimes (n 6)
         (let ((at (search "CRASHES (" output :start2 start)))
@@ -324,19 +315,18 @@ middle of any one of its writes, it leaves the old file or the new one, whether 
                  (format t "~&WINNER ~D ~S~%" (length winners)
                          (equal winners (list (with-open-file (s "/race") (read-line s))))))))
            :qemu-arguments '("-smp" "2"))))
-    (is (search "WINNER 1 T" output) "~A" output)))
+    (has output "WINNER 1 T")))
 
 (test fat32-volume
   "The target finds the GPT of a disk the host wrote, mounts its FAT32 volume at /djos/ and through
 the CL file functions lists, reads and loads files (long names too), writes files and directories,
 renames and deletes; after the unmount the host finds the changes with its own FAT reader, both FATs
 equal and the volume marked clean."
-  (let ((file (merge-pathnames (format nil "djos-fat-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((file (temporary-path "djos-fat" "img")))
     (djos-disk-image:write-disk-image
-     file (list (cons "README.TXT" (map 'vector #'char-code (format nil "hello from the host~%second line~%")))
-                (cons "src/hello.lisp" (map 'vector #'char-code "(defun fat-hello () (list :hello 42))"))
-                (cons "A Long File Name.text" (map 'vector #'char-code "long"))
+     file (list (cons "README.TXT" (text-octets (format nil "hello from the host~%second line~%")))
+                (cons "src/hello.lisp" (text-octets "(defun fat-hello () (list :hello 42))"))
+                (cons "A Long File Name.text" (text-octets "long"))
                 (cons "BIG.BIN" (fat-test-pattern 100000)))
      :size-mib 64)
     (unwind-protect
@@ -421,29 +411,19 @@ equal and the volume marked clean."
                           (format t "~&AFTER ~S~%" (mapcar #'namestring (directory "/djos/out/**/*.*")))
                           (djos-system::unmount))
                         :timeout 300
-                        :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                                              "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))))
-           (has output "DJOS: mounted virtio-blk at ")
-           (has output "MOUNTED /djos/")
-           (has output "TOP (\"/djos/A Long File Name.text\" \"/djos/BIG.BIN\" \"/djos/README.TXT\")")
-           (has output "SRC (\"/djos/src/hello.lisp\")")
-           (has output "ALL 4")
-           (has output "README \"hello from the host\" \"second line\"")
-           (has output "CACHED T 0")
-           (has output "LONG \"long\"")
-           (has output "BIG 100000 OK")
-           (has output "COMMIT /commit.txt T \"original\" \"new\" :EMPTY")
-           (has output "COMMIT /djos/commit.txt T \"original\" \"new\" :EMPTY")
-           (has output "STALE /commit.txt :CONFLICT :CONFLICT \"OLD\"")
-           (has output "STALE /djos/commit.txt :CONFLICT :CONFLICT \"OLD\"")
-           (has output "LOADED (:HELLO 42)")
-           (has output "WIDE (1000 -2 -32768) (232 3 254 255 0 128)")
-           (has output "PROBE NIL T T")
-           (has output "DATE SOME")
-           (has output "NOFILE :FILE-ERROR")
-           (has output "AFTER (\"/djos/out/Result File.txt\" \"/djos/out/deeper/data.bin\" \"/djos/out/readme-moved.txt\")")
-           (has output "DJOS: unmounted /djos/")
-           (has output "DJOS: compiled code returned")
+                        :qemu-arguments (virtio-disk-arguments file))))
+           (has output "DJOS: mounted virtio-blk at " "MOUNTED /djos/"
+                       "TOP (\"/djos/A Long File Name.text\" \"/djos/BIG.BIN\" \"/djos/README.TXT\")"
+                       "SRC (\"/djos/src/hello.lisp\")" "ALL 4" "README \"hello from the host\" \"second line\""
+                       "CACHED T 0" "LONG \"long\"" "BIG 100000 OK"
+                       "COMMIT /commit.txt T \"original\" \"new\" :EMPTY"
+                       "COMMIT /djos/commit.txt T \"original\" \"new\" :EMPTY"
+                       "STALE /commit.txt :CONFLICT :CONFLICT \"OLD\""
+                       "STALE /djos/commit.txt :CONFLICT :CONFLICT \"OLD\"" "LOADED (:HELLO 42)"
+                       "WIDE (1000 -2 -32768) (232 3 254 255 0 128)" "PROBE NIL T T" "DATE SOME"
+                       "NOFILE :FILE-ERROR"
+                       "AFTER (\"/djos/out/Result File.txt\" \"/djos/out/deeper/data.bin\" \"/djos/out/readme-moved.txt\")"
+                       "DJOS: unmounted /djos/" "DJOS: compiled code returned")
            (let ((disk (read-octets-file file)))
              (flet ((text (path)
                       "Read PATH from the guest-modified disk as text, or NIL when absent."
@@ -476,9 +456,9 @@ equal and the volume marked clean."
 host wrote and writes and flushes through the I/O queue, completing by MSI-X; then mounts the
 FAT32 data volume on it at /data/, reads the host's file and writes one, which the host finds."
   (let* ((directory (uiop:temporary-directory))
-         (file (merge-pathnames (format nil "djos-nvme-~D.img" (random 1000000 (make-random-state t))) directory)))
+         (file (temporary-path "djos-nvme" "img" directory)))
     (djos-disk-image:write-data-disk file :size-mib 64 :cluster-bytes 512
-                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
+                                          :files (list (cons "hello.txt" (text-octets (format nil "from the host~%")))))
     (unwind-protect
          (let ((output (boot-split
                         '((in-package "DJOS-CL-USER")
@@ -504,16 +484,10 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=nvm0" (namestring file))
                                               "-device" "nvme,serial=djos0001,drive=nvm0"))))
-           (has output "DJOS: block: NVMe at ")
-           (has output "DEVICES 2 SECTORS 131072")            ; and the ESP, AHCI port 0
-           (has output "PROTECTIVE OK")
-           (has output "WROTE 300")
-           (has output "FLUSH T")
-           (has output "READ-BACK OK")
-           (has output "MOUNTED (")
-           (has output "HELLO \"from the host\"")
-           (has output "NVME-VECTOR SOME NVME-INTERRUPTS SOME")
-           (has output "DJOS: compiled code returned")
+           (has output "DJOS: block: NVMe at " "DEVICES 2 SECTORS 131072")            ; and the ESP, AHCI port 0
+           (has output "PROTECTIVE OK" "WROTE 300" "FLUSH T" "READ-BACK OK" "MOUNTED ("
+                       "HELLO \"from the host\"" "NVME-VECTOR SOME NVME-INTERRUPTS SOME"
+                       "DJOS: compiled code returned")
            (let ((disk (read-octets-file file)))
              (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-nvme.txt") #()))
                         (format nil "written over NVMe~%")))))
@@ -528,10 +502,10 @@ FAT32 data volume on it at /data/, reads the host's file and writes one, which t
 mounts the FAT32 data volume at /data/, reads the host's file and writes one, which the host finds
 with the target's sectors."
   (let* ((directory (uiop:temporary-directory))
-         (file (merge-pathnames (format nil "djos-ahci-~D.img" (random 1000000 (make-random-state t))) directory))
+         (file (temporary-path "djos-ahci" "img" directory))
          (pattern 129000))                ; 600 sectors of TEST-DISK-BYTE, in the volume's free clusters
     (djos-disk-image:write-data-disk file :size-mib 64 :cluster-bytes 512
-                                          :files (list (cons "hello.txt" (map 'vector #'char-code (format nil "from the host~%")))))
+                                          :files (list (cons "hello.txt" (text-octets (format nil "from the host~%")))))
     (with-open-file (out file :direction :io :element-type '(unsigned-byte 8) :if-exists :overwrite)
       (let ((sector (make-array 512 :element-type '(unsigned-byte 8))))
         (file-position out (* pattern 512))
@@ -573,19 +547,10 @@ with the target's sectors."
                         :timeout 300
                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=sata0" (namestring file))
                                               "-device" "ide-hd,drive=sata0,bus=ide.1"))))
-           (has output "DJOS: block: AHCI at 0:31.2 port 1 (QEMU HARDDISK), 131072 sectors (64 MiB), MSI vector ")
-           (has output "AHCI-DEVICES 2 DISK FOUND")
-           (has output "READ-1 OK")
-           (has output "READ-300 OK 153600")
-           (has output "PROTECTIVE OK")
-           (has output "WROTE 300")
-           (has output "FLUSH T")
-           (has output "READ-BACK OK")
-           (has output "OUTSIDE :ERROR")
-           (has output "MOUNTED (")
-           (has output "HELLO \"from the host\"")
-           (has output "AHCI-VECTOR SOME AHCI-INTERRUPTS SOME")
-           (has output "DJOS: compiled code returned")
+           (has output "DJOS: block: AHCI at 0:31.2 port 1 (QEMU HARDDISK), 131072 sectors (64 MiB), MSI vector "
+                       "AHCI-DEVICES 2 DISK FOUND" "READ-1 OK" "READ-300 OK 153600" "PROTECTIVE OK" "WROTE 300"
+                       "FLUSH T" "READ-BACK OK" "OUTSIDE :ERROR" "MOUNTED (" "HELLO \"from the host\""
+                       "AHCI-VECTOR SOME AHCI-INTERRUPTS SOME" "DJOS: compiled code returned")
            (let ((disk (read-octets-file file)))
              ;; the target's sectors, and the host's around them untouched
              (is-true (dotimes (k (* 300 512) t)

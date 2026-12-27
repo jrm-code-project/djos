@@ -90,30 +90,36 @@ its IR body, free-variable ordering and generated entry."
   ;; code generation: the entry label; whether its code has been generated
   (label nil) (compiled nil))
 
-(defstruct (blk (:conc-name blk/) (:predicate blk?) (:copier nil))
-  "Lexically scoped BLOCK exit shared by its RETURN-FROM nodes. A nonlocal exit requires a
-runtime identity in addition to the local continuation."
-  ;; conversion: the BLOCK's name and the function it is in
-  (name nil :read-only t) owner
+(defun accepts-count? (fn count)
+  "Does FN's lambda list accept COUNT arguments?"
+  (and (>= count (fn/nreq fn))
+       (or (fn/rest? fn) (<= count (+ (fn/nreq fn) (fn/nopt fn))))))
+
+(defstruct (exit-scope (:conc-name exit-scope/) (:constructor nil) (:copier nil) (:predicate nil))
+  "What a BLOCK and a TAGBODY, the two things code can leave, have in common."
+  ;; conversion: the function it is in
+  owner
   ;; analysis: exited from another function or across a dynamic-state boundary; the variable that
   ;; holds the exit's identity for such exits
   (nonlocal nil) (idvar nil)
-  ;; optimization: its RETURN nodes
-  (returns 0)
-  ;; inference: the PLACE of its values
-  (place nil)
   ;; code generation: an EXIT-POINT
   (exit nil))
 
-(defstruct (tb (:conc-name tb/) (:predicate tb?) (:copier nil))
+(defstruct (blk (:include exit-scope) (:conc-name blk/) (:predicate blk?) (:copier nil))
+  "Lexically scoped BLOCK exit shared by its RETURN-FROM nodes. A nonlocal exit requires a
+runtime identity in addition to the local continuation."
+  ;; conversion: the BLOCK's name
+  (name nil :read-only t)
+  ;; optimization: its RETURN nodes
+  (returns 0)
+  ;; inference: the PLACE of its values
+  (place nil))
+
+(defstruct (tb (:include exit-scope) (:conc-name tb/) (:predicate tb?) (:copier nil))
   "TAGBODY scope owning an ordered set of jumps. Analysis records whether any GO must unwind
 across a function or dynamic boundary."
-  ;; conversion: the function the TAGBODY is in and its tags (TAG objects, in order)
-  owner (tags '())
-  ;; analysis: as for BLK
-  (nonlocal nil) (idvar nil)
-  ;; code generation: an EXIT-POINT
-  (exit nil))
+  ;; conversion: its tags (TAG objects, in order)
+  (tags '()))
 
 (defstruct (tag (:conc-name tag/) (:predicate tag?) (:copier nil))
   "Distinct GO target in a particular TAGBODY, with source name, ordinal for nonlocal dispatch
@@ -270,6 +276,25 @@ labels. FUNCTION's results are ignored; use MAP-NODE to rebuild the parent."
         ((:nodes) (dolist (child value) (funcall function child)))
         ((:items) (dolist (item value) (when (node? item) (funcall function item))))))))
 
+(defun some-child? (predicate node)
+  "Is PREDICATE true of one of NODE's direct child expressions? In evaluation order, up to the first."
+  (map-children (lambda (child) (when (funcall predicate child) (return-from some-child? t))) node)
+  nil)
+
+(defun node-variables (node)
+  "The variables a :BIND or :MVBIND node binds; no other kind binds any."
+  (case (node/kind node)
+    (:bind (bind-node/vars node))
+    (:mvbind (mvbind-node/vars node))
+    (t '())))
+
+(defun node-exit-scope (node)
+  "The EXIT-SCOPE a :BLOCK or :TAGBODY node makes, or NIL."
+  (case (node/kind node)
+    (:block (block-node/blk node))
+    (:tagbody (tagbody-node/tb node))
+    (t nil)))
+
 (defun same-source (node new)
   "NEW, a node that takes NODE's place, with NODE's source text unless it has its own.  A leaf can be
 shared by several expressions, so it never has one."
@@ -379,7 +404,7 @@ identity.  Returns FN."
                  (setf (gethash v bound) t)))
              (check-exit (thing id current exits node)
                ;; THING (a blk or tb) must enclose NODE; ID is the exit's identity
-               (let ((owner (if (blk? thing) (blk/owner thing) (tb/owner thing))))
+               (let ((owner (exit-scope/owner thing)))
                  (unless (member thing exits)
                    (ir-error "~S outside the ~S it exits" (node/kind node) (if (blk? thing) (blk/name thing) :tagbody)))
                  (unless (visible? owner current)
@@ -388,10 +413,9 @@ identity.  Returns FN."
                    (when (and (not (eq owner current)) (null id))
                      (ir-error "a non-local ~S has no identity" (node/kind node)))
                    (when id
-                     (let ((idvar (if (blk? thing) (blk/idvar thing) (tb/idvar thing))))
-                       (unless (and (if (blk? thing) (blk/nonlocal thing) (tb/nonlocal thing))
-                                    (ref-node? id) (eq (ref-node/var id) idvar))
-                         (ir-error "a ~S's identity is not its exit's identity variable" (node/kind node))))))))
+                     (unless (and (exit-scope/nonlocal thing) (ref-node? id)
+                                  (eq (ref-node/var id) (exit-scope/idvar thing)))
+                       (ir-error "a ~S's identity is not its exit's identity variable" (node/kind node)))))))
              (walk (node current scope exits)
                (unless (node? node) (ir-error "~S is not a node" node))
                (dolist (field (node-fields node))

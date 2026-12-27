@@ -132,8 +132,7 @@ each of RUNS, (directory program argument ...), with /djos as the program's root
 forms PRELUDE, with QEMU-ARGUMENTS on QEMU's command line too.  Returns the boot's output and the (program-and-arguments status text) of each run,
 status a number or (:signal N).  The output also has the frame pool's use before and after the
 runs, the page cache's aside (D93): \"FRAMES before after\"."
-  (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((disk (temporary-path "djos-root" "img")))
     (djos-disk-image:write-disk-image disk files :size-mib size-mib)
     (unwind-protect
          (let ((output (boot-split
@@ -156,9 +155,8 @@ runs, the page cache's aside (D93): \"FRAMES before after\"."
                           (format t "~&FRAMES ~D ~D~%" *frames-before* (- (djos-system::pool-frames-used) (djos-system::page-cache-frames)))
                           (djos-system::unmount))
                         :timeout timeout :memory memory
-                        :qemu-arguments (list* "-cpu" "max" "-smp" (princ-to-string cpus)
-                                               "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
-                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on" qemu-arguments))))
+                        :qemu-arguments (append (list "-cpu" "max" "-smp" (princ-to-string cpus))
+                                                (virtio-disk-arguments disk) qemu-arguments))))
            (values output (busybox-results output)))
       (ignore-errors (delete-file disk)))))
 
@@ -210,10 +208,9 @@ A program that is cut short is refused with an error that names it."
               ;; a damaged program is refused by name (D215)
               (format t "~&CUT ~A~%" (handler-case (djos-system::run-program "/cut") (error (c) c))))
             :extra-files (list (cons "/runs" elf) (cons "/cut" (subseq elf 0 100))))))
-    (dolist (line '("RUNS 5" "GAP -12" "SPLIT 0" "PAGE 0 5 4096" "PAGE 1 1 8192"
-                    "PAGE 2 5 12288" "PAGE 3 5 20480" "PAGE 4 1 24576" "PAGE 5 3 NIL"
-                    "PAGE 6 NIL NIL" "PAGE 7 5 16384" "CUT /cut cannot be loaded: its headers are cut short"))
-      (has output line))))
+    (has output "RUNS 5" "GAP -12" "SPLIT 0" "PAGE 0 5 4096" "PAGE 1 1 8192"
+                "PAGE 2 5 12288" "PAGE 3 5 20480" "PAGE 4 1 24576" "PAGE 5 3 NIL"
+                "PAGE 6 NIL NIL" "PAGE 7 5 16384" "CUT /cut cannot be loaded: its headers are cut short")))
 
 (defparameter *ubuntu-test-files*
   '("lib64/ld-linux-x86-64.so.2" "usr/bin/ls" "usr/bin/cat" "usr/bin/readlink" "usr/bin/wc" "usr/bin/bash"
@@ -228,8 +225,7 @@ bash, whose loader maps libc and libtinfo from their files, runs three times.  T
 finds its pages there, writes into its private copies of them (relocations, copy-on-write) and
 adds none; rewriting libtinfo, with the same bytes, makes the cache forget it, and the third run
 fills it again.  The frame pool's use comes back after each run but for the cache's pages."
-  (let ((disk (merge-pathnames (format nil "djos-root-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
+  (let ((disk (temporary-path "djos-root" "img")))
     (djos-disk-image:write-disk-image disk (rootfs-files *ubuntu-rootfs* *ubuntu-test-files*) :size-mib 64)
     (unwind-protect
          (let* ((output
@@ -265,8 +261,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                      (bash "echo three $((6*7))")
                      (djos-system::unmount))
                    :timeout 600 :memory 1024
-                   :qemu-arguments (list "-cpu" "max" "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
-                                         "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on")))
+                   :qemu-arguments (list* "-cpu" "max" (virtio-disk-arguments disk))))
                 (runs (let ((all '()) (at 0))
                         (do () (nil)
                           (let ((p (search "RUN \"" output :start2 at)))
@@ -360,12 +355,11 @@ fills it again.  The frame pool's use comes back after each run but for the cach
   (let* ((script (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "programs/cffi-linux-test.lisp")))
          (files (cons (cons "usr/lib/fixture.so" (cffi-test-library "gnu")) (linux-library-files)))
          (output (library-script-output files script)))
-    (dolist (line '("DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262 1.3.1"
-                    "DSO ZLIB ROUNDTRIP T T" "DSO ZLIB ERRORS -5 -3" "DSO SQL 42"
-                    "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
-                    "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
-                    "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO END 0 0"))
-      (has output line))))
+    (has output "DSO MISSING T" "DSO HANDLE #<" "DSO ZLIB 3421780262 1.3.1"
+                "DSO ZLIB ROUNDTRIP T T" "DSO ZLIB ERRORS -5 -3" "DSO SQL 42"
+                "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
+                "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
+                "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO END 0 0")))
 
 (test glibc-library-cage
   "Use the same RPC source with Ubuntu's versioned glibc and unmodified libssl."
@@ -384,53 +378,45 @@ fills it again.  The frame pool's use comes back after each run but for the cach
   "D210: what hung the chatbot.  An HTTPS client's kept connection has been reset; from the error's handler, on top
 of the write that failed, it closes the TLS stream with :ABORT and opens another.  Against OpenSSL's s_server on the
 host, which answers each line reversed: the close sends nothing and signals nothing, and the new connection answers."
-  (let ((openssl (host-openssl)))
-    (if (null openssl)
-        (skip "no openssl on the host")
-        (let* ((directory (merge-pathnames (format nil "djos-pki-~36R/" (random (expt 36 8) (make-random-state t))) (uiop:temporary-directory)))
-               ;; s_server serves one connection at a time, and nobody tells it of the reset
-               (ports (list (unused-tcp-port) (unused-tcp-port)))
-               (servers '()))
-          (ensure-directories-exist directory)
-          (make-test-pki openssl directory)
-          (unwind-protect
-               (let ((root (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"))))
-                 (dolist (port ports)
-                   (push (launch-tls-server openssl directory port "rsa" "-rev") servers))
-                 (wait-for-tls-servers directory ports)
-                 (let ((output
-                         (run-in-root
-                          (list* (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar root))
-                                 (cons "etc/ssl/certs/ca-certificates.crt" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
-                                 (cons "client.lisp" (read-octets-file (djos-build-file "ql-overrides/cl+ssl/client.lisp")))
-                                 root)
-                          nil :memory 2048 :cpus 2 :timeout 90 :qemu-arguments *qemu-network-arguments*
-                          :prelude
-                          `(,@*connection-reset-forms*
-                            (load "/djos/client.lisp")
-                            (set (intern "*LINUX-ROOT*" "CL+SSL") "/djos")
-                            (djos-system::network-start)
-                            (handler-case
-                                (let ((socket nil))
-                                  (flet ((connect (port)
-                                           (setq socket (djos-system::open-tcp-stream "10.0.2.2" port))
-                                           (funcall (intern "MAKE-SSL-CLIENT-STREAM" "CL+SSL") socket :hostname "localhost")))
-                                    (let ((stream (connect ,(first ports))))
-                                      (format t "~&FIRST ~S~%" (ask stream "first"))
-                                      (reset-connection (djos-system::tcp-stream/connection socket))
-                                      (multiple-value-bind (answer stream)
-                                          (ask-again stream (djos-system::tcp-stream/connection socket) "second"
-                                                     (lambda () (connect ,(second ports))))
-                                        (format t "~&AGAIN ~S~%" answer)
-                                        (close stream)
-                                        (format t "~&CLOSED ~S~%" (open-stream-p stream))))))
-                              (serious-condition (e) (format t "~&TLS ERROR ~A~%" e)))))))
-                   (check-guest-lines output "FIRST \"tsrif\""
-                                      (format nil "BROKEN TCP connection to 10.0.2.2:~D reset by the peer. LOCKS (NIL NIL)" (first ports))
-                                      "ABORT (T NIL)" "AGAIN \"dnoces\"" "CLOSED NIL")
-                   (is (not (search "TLS ERROR" output)) "~A" output)))
-            (dolist (server servers) (ignore-errors (uiop:terminate-process server :urgent t)))
-            (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))))
+  (call-with-tls-servers
+   (lambda (directory launch)
+     ;; s_server serves one connection at a time, and nobody tells it of the reset
+     (let ((ports (list (unused-tcp-port) (unused-tcp-port))))
+       (let ((root (rootfs-files *alpine-rootfs* '("lib/ld-musl-x86_64.so.1" "usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"))))
+         (dolist (port ports)
+           (funcall launch port "rsa" "-rev"))
+         (wait-for-tls-servers directory ports)
+         (let ((output
+                 (run-in-root
+                  (list* (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar root))
+                         (cons "etc/ssl/certs/ca-certificates.crt" (read-octets-file (merge-pathnames "ca-rsa.pem" directory)))
+                         (cons "client.lisp" (read-octets-file (djos-build-file "ql-overrides/cl+ssl/client.lisp")))
+                         root)
+                  nil :memory 2048 :cpus 2 :timeout 90 :qemu-arguments *qemu-network-arguments*
+                  :prelude
+                  `(,@*connection-reset-forms*
+                    (load "/djos/client.lisp")
+                    (set (intern "*LINUX-ROOT*" "CL+SSL") "/djos")
+                    (djos-system::network-start)
+                    (handler-case
+                        (let ((socket nil))
+                          (flet ((connect (port)
+                                   (setq socket (djos-system::open-tcp-stream "10.0.2.2" port))
+                                   (funcall (intern "MAKE-SSL-CLIENT-STREAM" "CL+SSL") socket :hostname "localhost")))
+                            (let ((stream (connect ,(first ports))))
+                              (format t "~&FIRST ~S~%" (ask stream "first"))
+                              (reset-connection (djos-system::tcp-stream/connection socket))
+                              (multiple-value-bind (answer stream)
+                                  (ask-again stream (djos-system::tcp-stream/connection socket) "second"
+                                             (lambda () (connect ,(second ports))))
+                                (format t "~&AGAIN ~S~%" answer)
+                                (close stream)
+                                (format t "~&CLOSED ~S~%" (open-stream-p stream))))))
+                      (serious-condition (e) (format t "~&TLS ERROR ~A~%" e)))))))
+           (check-guest-lines output "FIRST \"tsrif\""
+                              (format nil "BROKEN TCP connection to 10.0.2.2:~D reset by the peer. LOCKS (NIL NIL)" (first ports))
+                              "ABORT (T NIL)" "AGAIN \"dnoces\"" "CLOSED NIL")
+           (lacks output "TLS ERROR")))))))
 
 (test dynamic-programs
   "Programs of a distribution run from a volume that is their root (D88, STRATEGY.md M11 step 7):
@@ -439,7 +425,7 @@ loader maps from their files; the loader run as the program, loading busybox its
   (let* ((files (rootfs-files *alpine-rootfs* *alpine-test-files*))
          (greeting (format nil "hello from the host~%")))
     (multiple-value-bind (output results)
-        (run-in-root (cons (cons "etc/greeting.txt" (map 'vector #'char-code greeting)) files)
+        (run-in-root (cons (cons "etc/greeting.txt" (text-octets greeting)) files)
                      '(("/" "/bin/busybox" "echo" "hello from alpine")
                        ("/" "/bin/busybox" "cat" "/etc/greeting.txt")
                        ("/" "/bin/busybox" "ls" "/usr/lib")
@@ -468,7 +454,7 @@ libpcre2-8 and libtinfo in its default directories; the loader run as the progra
   (let* ((files (rootfs-files *ubuntu-rootfs* *ubuntu-test-files*))
          (greeting (format nil "hello from the host~%")))
     (multiple-value-bind (output results)
-        (run-in-root (cons (cons "etc/greeting.txt" (map 'vector #'char-code greeting)) files)
+        (run-in-root (cons (cons "etc/greeting.txt" (text-octets greeting)) files)
                      '(("/" "/usr/bin/cat" "/etc/greeting.txt")
                        ("/" "/usr/bin/ls" "/usr/lib/x86_64-linux-gnu")
                        ("/" "/usr/bin/readlink" "/proc/self/exe")
@@ -525,8 +511,8 @@ is back where it was once every process is released."
   (let* ((busybox (busybox-octets))
          (files (append (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox))
                                 '("sh" "cat" "wc" "sort" "head" "tr" "sleep"))
-                        (list (cons "test.sh" (map 'vector #'char-code *shell-script*))
-                              (cons "work/keep.txt" (map 'vector #'char-code "kept"))))))
+                        (list (cons "test.sh" (text-octets *shell-script*))
+                              (cons "work/keep.txt" (text-octets "kept"))))))
     (multiple-value-bind (output results)
         (run-in-root files '(("/" "/bin/sh" "/test.sh")))
       (check-runs output results `((("/bin/sh" "/test.sh") 0 ,*shell-script-output*)))
@@ -554,7 +540,7 @@ the arena the boot reports.")
 (defun md5-hex (octets)
   "The MD5 of OCTETS as 32 lower-case hex digits (SBCL's sb-md5)."
   (require :sb-md5)
-  (format nil "~(~{~2,'0X~}~)" (coerce (funcall (intern "MD5SUM-SEQUENCE" "SB-MD5") octets) 'list)))
+  (octets-hex (funcall (intern "MD5SUM-SEQUENCE" "SB-MD5") octets)))
 
 (defparameter *open-file-script*
   "echo one >> /work/log
@@ -594,7 +580,7 @@ descriptors on one file, truncate and a gap that reads as zeros."
          (md5 (md5-hex big))
          (files (append (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox))
                                 '("sh" "cat" "md5sum" "wc" "dd" "tr" "truncate"))
-                        (list (cons "test.sh" (map 'vector #'char-code *open-file-script*))
+                        (list (cons "test.sh" (text-octets *open-file-script*))
                               (cons "work/big.bin" big)))))
     (multiple-value-bind (output results)
         (run-in-root files '(("/" "/bin/md5sum" "/work/big.bin")

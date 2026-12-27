@@ -76,25 +76,21 @@ an intervening major invalidates the lease instead of exposing recycled pages."
                (djos-system::%image-release)
                (format t "~&RELEASED ~S ~D~%" (integerp again) (djos-system::gc-verify))))
            :memory 1024 :qemu-arguments '("-smp" "2"))))
-    (is (search "FROZEN T 99" output) "~A" output)
-    (is (search "INVALID NIL NIL" output) "~A" output)
-    (is (search "RELEASED T 0" output) "~A" output)))
+    (has output "FROZEN T 99" "INVALID NIL NIL" "RELEASED T 0")))
 
 (test image-save-and-boot
   "An image (D65): a genesis boot saves its heap and the code of every unit it linked, then a boot from
 that image alone (no module loaded) finds the same objects, calls the same code and collects; it saves
 again, and that image boots too."
-  (let ((file (merge-pathnames (format nil "djos-image-~D.img" (random 1000000 (make-random-state t)))
-                               (uiop:temporary-directory)))
+  (let ((file (temporary-path "djos-image" "img"))
         (later (fasl-bundle (list (djos-clc::unit-object-bytes
                                    '((in-package "DJOS-CL-USER") (defun linked-later (x) (list :later x)))
                                    :name "LATER")))))
-    (djos-disk-image:write-disk-image file (list (cons "README.TXT" (map 'vector #'char-code "images"))) :size-mib 256)
+    (djos-disk-image:write-disk-image file (list (cons "README.TXT" (text-octets "images"))) :size-mib 256)
     (unwind-protect
          (labels ((disk-args ()
                     "Attach the same writable virtio disk on each image boot."
-                    (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring file))
-                          "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
+                    (virtio-disk-arguments file))
                   (disk-file (name)
                     "Read a saved image by NAME from the latest disk contents, or NIL if absent."
                     (let ((disk (read-octets-file file)))
@@ -103,7 +99,7 @@ again, and that image boots too."
                   (boot-image (image expect)
                     "Restore IMAGE with the original DMA pool size; return serial output and elapsed seconds."
                     (let ((start (get-internal-real-time)))
-                      (values (boot-bundle (member-frame (split-runtime) 0) :initrd image :memory 1536 :timeout 600
+                      (values (boot-bundle (fasl-bundle (list (split-runtime))) :initrd image :memory 1536 :timeout 600
                                            ;; the kernel BOOT-SPLIT built: the same DMA pool
                                            :dma-pool-bytes +test-dma-pool-bytes+
                                            :expect expect :qemu-arguments (disk-args))
@@ -155,10 +151,8 @@ again, and that image boots too."
                           :extra-files (list (cons "/extra/later.lfb" later))
                           :memory 1024 :timeout 600 :expect "DJOS: saved image" :qemu-arguments (disk-args)))
                   (first-seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0)))
-             (has first "MOUNTED /djos/")
-             (has first "FIRST-CLOSURE 1")
-             (has first "FIRST-LATER (:LATER 4)")
-             (has first "DJOS: saved image /djos/test.core")
+             (has first "MOUNTED /djos/" "FIRST-CLOSURE 1" "FIRST-LATER (:LATER 4)"
+                        "DJOS: saved image /djos/test.core")
              (let ((image (wait-until (lambda () (ignore-errors (disk-file "test.core"))))))
                (is (and image (> (length image) 100000)) "no image on the disk")
                (when image
@@ -167,9 +161,7 @@ again, and that image boots too."
                    (is (not (search "DJOS: fasloaded" second)) "an image boot loaded modules:~%~A" second)
                    (has second "DJOS: image started")
                    (report second "IMAGE")
-                   (has second "IMAGE-CLOSURE 2")
-                   (has second "IMAGE-MOUNTED /djos/")
-                   (has second "DJOS: saved image /djos/second.core")
+                   (has second "IMAGE-CLOSURE 2" "IMAGE-MOUNTED /djos/" "DJOS: saved image /djos/second.core")
                    (format t "~&;; image: ~D bytes; genesis boot to the save ~,1F s, image boot to the second save ~,1F s~%"
                            (length image) first-seconds second-seconds)
                    (let ((again (wait-until (lambda () (ignore-errors (disk-file "second.core"))))))
@@ -179,16 +171,14 @@ again, and that image boots too."
                          (has third "DJOS: genesis: image of ")
                          (is (not (search "DJOS: fasloaded" third)))
                          (report third "SECOND")
-                         (has third "SECOND-CLOSURE 3")
-                         (has third "DJOS: compiled code returned")))))))))
+                         (has third "SECOND-CLOSURE 3" "DJOS: compiled code returned")))))))))
       (ignore-errors (delete-file file)))))
 
 (test orthogonal-sls-pages
   "Write through an explicit slot-zero mount, then rediscover the same pages in slot one.
 Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
   (let* ((size (ash 11 30))
-         (file (merge-pathnames (format nil "sls-~D.vhdx" (random 1000000000 (make-random-state t)))
-                                (uiop:temporary-directory)))
+         (file (temporary-path "sls" "vhdx"))
          (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace block (djos-constants:sls-initial-header size))
     (setf (aref block (+ 32768 17)) 73)
@@ -201,8 +191,7 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                   (let ((log (boot-split
                               (cons '(in-package "DJOS-SYSTEM") forms)
                               :qemu-arguments
-                              (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
-                                    "-device" "virtio-blk-pci,drive=sls,disable-legacy=on" "-smp" "2"))))
+                              (append (virtio-disk-arguments file :format "vhdx") '("-smp" "2")))))
                     (is (search expected log) "~A" (text-tail log 1500)))))
            (boot '((assert (handler-case (progn (djos-system::mount-sls 0 #x240000000 #x300000000) nil)
                              (error () t)))
@@ -262,17 +251,13 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
 
 (test single-level-store
   "Two frames, three pages, a raw address, an interior pointer, and a fresh boot."
-  (let ((file (merge-pathnames (format nil "djos-store-~D.img" (random 1000000000 (make-random-state t)))
-                               (uiop:temporary-directory))))
-    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :error)
-      (write-sequence (make-array (* 2 1024 1024) :element-type '(unsigned-byte 8) :initial-element 0) out))
+  (let ((file (temporary-path "djos-store" "img")))
+    (write-octets-file file (make-array (* 2 1024 1024) :element-type '(unsigned-byte 8) :initial-element 0))
     (unwind-protect
          (flet ((check-boot (forms expected)
                   (let ((log (boot-split (cons '(in-package "DJOS-SYSTEM") forms)
                                          :qemu-arguments
-                                         (list "-drive" (format nil "file=~A,if=none,format=raw,id=store" file)
-                                               "-device" "virtio-blk-pci,drive=store,disable-legacy=on"
-                                               "-smp" "2"))))
+                                         (append (virtio-disk-arguments file) '("-smp" "2")))))
                     (dolist (e (if (listp expected) expected (list expected)))
                       (is (search e log) "Missing ~S: ~A" e (text-tail log 2000))))))
            (check-boot

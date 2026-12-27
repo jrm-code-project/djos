@@ -14,7 +14,7 @@ with the console as its terminal (D91), prompt \"djos$ \"), then sends ITEMS (LI
 up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
   (let* ((directory (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory))
-         (disk (merge-pathnames (format nil "djos-shell-~D.img" (random 1000000 (make-random-state t))) directory))
+         (disk (temporary-path "djos-shell" "img" directory))
          (files (or files
                     (let ((busybox (busybox-octets)))
                       (mapcar (lambda (name) (cons (format nil "bin/~A" name) busybox)) '("sh" "wc" "sleep" "cat")))))
@@ -26,8 +26,7 @@ up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
                         (listener-session
                          image
                          (cons form items)
-                         :qemu-arguments (list "-drive" (format nil "file=~A,if=none,format=raw,id=blk0" (namestring disk))
-                                               "-device" "virtio-blk-pci,drive=blk0,disable-legacy=on"))
+                         :qemu-arguments (virtio-disk-arguments disk))
                      (ignore-errors (delete-file disk))))))
     (let ((start (search "(run-program" output)))
       (when start (format t "~&; the session:~%~A~%" (subseq output start (min (length output) (+ start 2500))))))
@@ -35,8 +34,7 @@ up to 2,500 characters starting at the echoed RUN-PROGRAM call for diagnosis."
 
 (defun check-shell-output (output &rest expected)
   "Checks that OUTPUT has each string of EXPECTED and no system call DJOS lacks."
-  (dolist (s expected)
-    (has output s))
+  (apply #'has output expected)
   (is (not (search "lacks system call" output)) "a system call DJOS lacks: ~A"
       (let ((p (search "lacks system call" output))) (and p (subseq output (max 0 (- p 100)) (+ p 60))))))
 
@@ -170,13 +168,13 @@ stopped job in the background, and kill ends it."
             :memory 2048 :timeout 60 :qemu-arguments '("-smp" "2")))
          (safe (search ":SAFE" output))
          (masked (search ":MASKED" output)))
-    (is (search "(:OWNER T)" output) "~A" output)
+    (has output "(:OWNER T)")
     (is (search ":RESUMED" output))
     (is (and masked safe (< masked safe)
              (not (search "Keyboard interrupt" output :start2 masked :end2 safe))))
-    (is (search "in thread \"worker\"" output) "~A" output)
+    (has output "in thread \"worker\"")
     (is (search "(:READ :TYPED)" output))
-    (is (search ":WAITED" output) "~A" output)
+    (has output ":WAITED")
     (is (search "Back in debugger level 1 ---- BREAK: Keyboard interrupt (Ctrl-C)" output))
     ;; five interrupts, and the return to the last one's prompt
     (is (= 6 (count-if (lambda (line) (search "Keyboard interrupt (Ctrl-C)" line))

@@ -5,6 +5,16 @@
 
 (in-suite clc-qemu)
 
+(defun write-sls-disk (file size)
+  "Write FILE, a VHDX of SIZE bytes with an SLS volume that holds nothing yet."
+  (let ((block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0)))
+    (replace block (djos-constants:sls-initial-header size))
+    (write-octets-file file (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))))))
+
+(defun has-lines (log &rest lines)
+  "Check that LOG has each of LINES up to its end, in any order."
+  (apply #'has log (mapcar (lambda (line) (format nil "~A~%" line)) lines)))
+
 (test sls-listener-checkpoint
   "Cold-resume small and large images, refreshing a stale FORMAT between checkpoints.  The first has unboxed double-floats
 in the frames it saves (D217).  The large
@@ -17,8 +27,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
          (refresh (uiop:read-file-string (asdf:system-relative-pathname "djos-clc" "tools/refresh-format.lisp")))
          (size (ash 10 30))
          (arenas '())
-         (file (merge-pathnames (format nil "arena-~D.vhdx" (random 1000000000 (make-random-state t))) directory))
-         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+         (file (temporary-path "arena" "vhdx" directory))
          (descriptor
            (format nil "(let ((r (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1)) ~
                                (g (checkpoint-banks))) ~
@@ -31,11 +40,8 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                                   (getf g :first-page-lba)))"
                    djos-constants:+sls-resume-sector+ djos-constants:+sls-expanded-length-offset+
                    djos-constants:+sls-packed-length-offset+ djos-constants:+sls-codec-offset+))
-         (drive (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
-                      "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
-    (replace block (djos-constants:sls-initial-header size))
-    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :error)
-      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+         (drive (virtio-disk-arguments file :format "vhdx")))
+    (write-sls-disk file size)
     (unwind-protect
          (flet ((revision! (digit)
                   ;; The anchor's second revision byte, through the VHDX's virtual disk.
@@ -125,9 +131,9 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
 (defun peer-listener (port)
   "A host TCP socket listening on 127.0.0.1:PORT, whose backlog completes a guest's connections to 10.0.2.2."
   (require :sb-bsd-sockets)
-  (let ((socket (make-instance (find-symbol "INET-SOCKET" "SB-BSD-SOCKETS") :type :stream :protocol :tcp)))
-    (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-BIND" socket (vector 127 0 0 1) port)
-    (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-LISTEN" socket 5)
+  (let ((socket (make-instance (sock "INET-SOCKET") :type :stream :protocol :tcp)))
+    (funcall (sock "SOCKET-BIND") socket (vector 127 0 0 1) port)
+    (funcall (sock "SOCKET-LISTEN") socket 5)
     socket))
 
 (test checkpoint-locks
@@ -139,18 +145,14 @@ fails at once and closes, and a new one opens."
          (disk (build-genesis-disk! directory))
          (size (ash 10 30))
          (file (merge-pathnames "arena.vhdx" directory))
-         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
          (peer-port (djos-kernel::qemu-port 45975))
          (peer (peer-listener peer-port)))
-    (replace block (djos-constants:sls-initial-header size))
-    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+    (write-sls-disk file size)
     (unwind-protect
          (flet ((session (port lines)
                   (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 100
                                     :qemu-arguments
-                                    (append (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
-                                                  "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")
+                                    (append (virtio-disk-arguments file :format "vhdx")
                                             *qemu-network-arguments*))))
            (let ((log (session 45977
                                `("(in-package \"DJOS-SYSTEM\")"
@@ -169,9 +171,8 @@ fails at once and closes, and a new one opens."
                                  "(format t \"~&CLOSE ~A~%\" (tcp-close *old*))"
                                  ,(format nil "(format t \"~~&NEW ~~A~~%\" (tcp-connection-state (tcp-connect \"10.0.2.2\" ~D)))" peer-port)
                                  "(cl-user::quit)"))))
-             (dolist (line '("RESUMED" "SAME ID T" "HOLDER NIL" "MUTEX T" "is lost." "CLOSE T" "NEW ESTABLISHED"))
-               (is (search (format nil "~A~%" line) log) "missing ~S in:~%~A" line (text-tail log 1800)))))
-      (uiop:symbol-call "SB-BSD-SOCKETS" "SOCKET-CLOSE" peer)
+             (has-lines log "RESUMED" "SAME ID T" "HOLDER NIL" "MUTEX T" "is lost." "CLOSE T" "NEW ESTABLISHED")))
+      (funcall (sock "SOCKET-CLOSE") peer)
       (delete-file-patiently file))))
 
 (test checkpoint-full-heap
@@ -182,22 +183,14 @@ leaves the previous one in place (D207)."
          (disk (build-genesis-disk! directory))
          (size (ash 10 30))
          (file (merge-pathnames "arena.vhdx" directory))
-         (block (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
          (state (djos-constants:static-address :gc-state)))
-    (replace block (djos-constants:sls-initial-header size))
-    (with-open-file (out file :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
-      (write-sequence (djos-disk-image::make-vhdx-from-blocks size (lambda (b) (when (zerop b) block))) out))
+    (write-sls-disk file size)
     (unwind-protect
          (flet ((session (port lines)
                   (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 60 :memory 6144
                                     :qemu-arguments
-                                    (list "-drive" (format nil "file=~A,if=none,format=vhdx,id=sls" file)
-                                          "-device" "virtio-blk-pci,drive=sls,disable-legacy=on")))
-                (check (log &rest lines)
-                  (dolist (line lines)
-                    (is (search (format nil "~A~%" line) log)
-                        "missing ~S in:~%~A" line (text-tail log 1800)))))
-           (check (session 45981
+                                    (virtio-disk-arguments file :format "vhdx"))))
+           (has-lines (session 45981
                            `("(in-package \"DJOS-SYSTEM\")"
                              ,(format nil "(defvar *unit* (%word ~D))" (+ state djos-constants:+gc-unit+))
                              ;; quarters of U in generation 3's vector half after a full collection
@@ -208,7 +201,7 @@ leaves the previous one in place (D207)."
                              "(format t \"~&QUARTERS ~D~%~A~%\" (quarters) (if (checkpoint!) :resumed :saved))"
                              "(cl-user::quit)"))
                   "QUARTERS 11" "SAVED")
-           (check (session 45983
+           (has-lines (session 45983
                            '("(format t \"~&INTACT ~A ~D~%\" (every (lambda (x) (= x 73)) (subseq *fill* (- (length *fill*) 100000))) (quarters))"
                              "(dotimes (i 200) (make-array (floor *unit* 8) :element-type '(unsigned-byte 8)))"
                              "(format t \"~&CHURNED ~D ~A~%\" (quarters) (gc-verify))"
@@ -217,5 +210,5 @@ leaves the previous one in place (D207)."
                              "(format t \"~&~A~%\" (handler-case (checkpoint!) (error (c) (subseq (princ-to-string c) 0 38))))"
                              "(cl-user::quit)"))
                   "RESUMED" "INTACT T 11" "CHURNED 11 0" "EXHAUSTED" "The heap is too full for a checkpoint:")
-           (check (session 45985 '("(format t \"~&STILL ~D~%\" (quarters))" "(cl-user::quit)")) "RESUMED" "STILL 11"))
+           (has-lines (session 45985 '("(format t \"~&STILL ~D~%\" (quarters))" "(cl-user::quit)")) "RESUMED" "STILL 11"))
       (delete-file-patiently file))))

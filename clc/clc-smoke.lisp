@@ -50,9 +50,7 @@ when it was still running and had to be stopped."
 
 (defun check-smoke-lines (lines)
   "Check that each of LINES is in the smoke boot's output, the end of which a failure shows."
-  (let ((output (smoke-boot)))
-    (dolist (line lines)
-      (has output line))))
+  (apply #'has (smoke-boot) lines))
 
 (test smoke-kernel
   "The kernel boots, genesis and the warm modules load, three collections keep 20,000 lists whole and age them, and the
