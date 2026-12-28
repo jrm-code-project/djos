@@ -12,8 +12,8 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - Old and new kernel in turn, two boots each, WHPX: `(gc 3)` of 300,000 lists of 8 took 8.4 and 6.5 ms, of a tree of a
     million conses 18.1 and 13.8 ms, of a tree of 262,000 vectors 20.7 and 16.1 ms; a minor collection 1.9 and 1.7 ms. Visiting
     300,000 lists out of order took 185 and 97 ms; walking the same data in order took the same time as before.
-  - Passed: GC-SIM, GC-GEN-SIM, CLC, CLC-SMOKE, `kernel-probes`, `kernel-stops`, `room-report` and `printer-identity-lifetime`.
-    Not run: the rest of CLC-QEMU, CLC-SELFHOST and CLC-ANSI.
+  - Passed under WHPX: GC-SIM, GC-GEN-SIM, CLC, CLC-SMOKE, all of CLC-QEMU with 60-second stress tests, and CLC-SELFHOST.
+    Not run: CLC-ANSI, CLC-WINDOWS and the Hyper-V scripts.
 - AVX is on where the CPU has it (D226, 2026-12-27).
   - `avx-state-preserved`: three ring-3 programs at once keep YMM0-15 over 20,000 system calls each, fork, and signals whose handler
     zeroes them; four Lisp threads keep YMM0 while an interrupt's function zeroes it and collections run. `avx-absent`: on QEMU's
