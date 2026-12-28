@@ -145,10 +145,68 @@ the cascade's copies fit (COLLECT-GENERATION! asserts it)."
     (signals gen-out-of-memory
       (dotimes (i 100) (make-vector-root! heap (mod i 8) 600)))))
 
+(defun spine (heap descriptor)
+  "The descriptors of the conses of the simulated list DESCRIPTOR of HEAP."
+  (let next ((conses '()) (descriptor descriptor))
+    (if (= descriptor +nil-descriptor+)
+        (nreverse conses)
+        (next (cons descriptor conses) (gen-cdr heap descriptor)))))
+
+(defun adjacent? (descriptors)
+  "Whether the conses DESCRIPTORS follow each other in memory."
+  (every (lambda (a b) (= (+ a 16) b)) descriptors (rest descriptors)))
+
+(test copying-is-depth-first
+  "D227: a list of lists built interleaved comes out as its spine, then each element's spine in turn."
+  (let ((heap (make-gen-heap)))
+    (dotimes (i 5) (dolist (root '(0 1 2)) (push-number! heap root i)))
+    (dolist (root '(2 1 0))
+      (gen-set-root! heap 3 (gen-allocate-cons! heap (gen-root heap root) (gen-root heap 3)))
+      (gen-set-root! heap root +nil-descriptor+))
+    (is (not (adjacent? (spine heap (gen-car heap (gen-root heap 3))))))
+    (gen-collect! heap)
+    (let ((spine (spine heap (gen-root heap 3))))
+      (is (adjacent? (append spine (mapcan (lambda (cell) (spine heap (gen-car heap cell))) spine)))))
+    (is (zerop (gen-left-count heap)))
+    (is (zerop (gen-verify heap)))))
+
+(defun nested-count (heap descriptor)
+  "How many objects are nested in DESCRIPTOR of HEAP through CARs and first elements."
+  (let next ((n 0) (descriptor descriptor))
+    (cond ((= descriptor +nil-descriptor+) n)
+          ((= (tag-of descriptor) +list-lowtag+) (next (1+ n) (gen-car heap descriptor)))
+          (t (next (1+ n) (gen-svref heap descriptor 0))))))
+
+(test cheney-takes-over-from-a-full-stack
+  "Conses and vectors nested 60 deep survive with any depth of the stack, which overflows only when it is too short."
+  (dolist (frames '(0 1 2 7 100))
+    (let ((heap (make-gen-heap :trace-frames frames)))
+      (dotimes (i 60)
+        (gen-with-gc! heap
+                      (lambda ()
+                        (if (evenp i)
+                            (gen-set-root! heap 0 (gen-allocate-cons! heap (gen-root heap 0) (fixnum-descriptor i)))
+                            (let ((vector (gen-allocate-vector! heap 2)))
+                              (gen-svset! heap vector 0 (gen-root heap 0))
+                              (gen-svset! heap vector 1 (fixnum-descriptor i))
+                              (gen-set-root! heap 0 vector))))))
+      (dotimes (g 4)
+        (gen-collect! heap g)
+        (is (= 60 (nested-count heap (gen-root heap 0))))
+        (is (zerop (gen-verify heap))))
+      (is (eq (< frames 60) (plusp (gen-left-count heap)))))))
+
 ;;; Random mutator over host mirrors of lists of numbers, a vector of lists and strings.
 (test stress-against-model
+  (stress-against-model 64))
+
+(test stress-with-a-short-stack
+  (is (plusp (stress-against-model 0))))
+
+(defun stress-against-model (trace-frames)
+  "Check 30,000 random steps on a heap whose collector's stack has TRACE-FRAMES frames; how often it was full."
   (let* ((state (sb-ext:seed-random-state 7))
-         (heap (make-gen-heap :root-count 6))
+         (heap (make-gen-heap :root-count 6 :trace-frames trace-frames))
          (model (make-array 4 :initial-element nil))
          (slots (make-array 8 :initial-element nil))
          (string-model ""))
@@ -203,4 +261,5 @@ the cascade's copies fit (COLLECT-GENERATION! asserts it)."
       (check)
       (gen-collect! heap 3)
       (is (zerop (gen-verify heap)))
-      (check))))
+      (check))
+    (gen-left-count heap)))

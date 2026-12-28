@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- The collector copies depth first (D227, 2026-12-27).
+  - `collector-order`: lists built side by side come out with adjacent conses; data nested 100,000 deep, weak pointers and a
+    circular list survive the collection of every generation. `collector-short-stack` does the same with a stack of one range.
+    The simulator has the same algorithm, tested with stacks of 0 to 100 ranges and by its random mutator.
+  - Old and new kernel in turn, two boots each, WHPX: `(gc 3)` of 300,000 lists of 8 took 8.4 and 6.5 ms, of a tree of a
+    million conses 18.1 and 13.8 ms, of a tree of 262,000 vectors 20.7 and 16.1 ms; a minor collection 1.9 and 1.7 ms. Visiting
+    300,000 lists out of order took 185 and 97 ms; walking the same data in order took the same time as before.
+  - Passed: GC-SIM, GC-GEN-SIM, CLC, CLC-SMOKE, `kernel-probes`, `kernel-stops`, `room-report` and `printer-identity-lifetime`.
+    Not run: the rest of CLC-QEMU, CLC-SELFHOST and CLC-ANSI.
 - AVX is on where the CPU has it (D226, 2026-12-27).
   - `avx-state-preserved`: three ring-3 programs at once keep YMM0-15 over 20,000 system calls each, fork, and signals whose handler
     zeroes them; four Lisp threads keep YMM0 while an interrupt's function zeroes it and collections run. `avx-absent`: on QEMU's

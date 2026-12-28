@@ -64,6 +64,7 @@ copy of that file it finds on any volume (IMAGE-SEARCH-ROUTINE, D67), which gene
       ,@(card-scan-routines)
       ,@(slot-scan-routines)
       ,@(ambiguous-root-routines)
+      ,@(gc-trace-routines)
       ,@(gc-evacuation-routines)
       ,@(heap-service-routines)
       ,@(fast-allocation-routines)

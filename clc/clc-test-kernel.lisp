@@ -119,6 +119,55 @@ port I/O reads the q35 host bridge's vendor ID through PCI configuration space."
     (is (search "KP-BOOT-INFO DJOSBOOT" output))
     (is (search "KP-PCI 8086" output))))
 
+(defparameter *trace-forms*
+  '((in-package "DJOS-CL-USER")
+    (defun nest (n) (let ((x nil)) (dotimes (i n x) (setq x (if (evenp i) (cons x i) (vector x i))))))
+    (defun nested (x)
+      (let next ((n 0) (x x))
+        (cond ((consp x) (next (1+ n) (car x)))
+              ((simple-vector-p x) (next (1+ n) (svref x 0)))
+              (t n))))
+    (defun adjacent? (cells)
+      (every (lambda (a b) (= (- (djos-system::%address b) (djos-system::%address a)) 16)) cells (rest cells)))
+    (defun cells (list) (maplist #'identity list))
+    ;; rows built side by side, so that their conses alternate until a collection
+    (let ((rows (make-list 10 :initial-element nil)))
+      (dotimes (i 20) (setq rows (mapcar (lambda (row) (cons i row)) rows)))
+      (let ((before (notany (lambda (row) (adjacent? (cells row))) rows)))
+        (djos-system::%gc 1)
+        (format t "~&TR-ROWS ~S ~S ~S~%" before (every (lambda (row) (adjacent? (cells row))) rows)
+                (adjacent? (cells rows)))))
+    ;; deeper than the stack, with weak pointers on the way
+    (let* ((deep (nest 100000)) (kept (list 7))
+           (weak (list (djos-system::make-weak-pointer kept) (djos-system::make-weak-pointer (list 8))
+                       (djos-system::make-weak-pointer (svref deep 0))))
+           (ring (list 1 2 3)))
+      (setf (cdddr ring) ring)
+      (dotimes (n 4)
+        (djos-system::%gc n)
+        (format t "~&TR-DEEP ~D ~D ~D ~S ~D~%" n (nested deep) (djos-system::gc-verify)
+                (list (eq kept (djos-system::weak-pointer-value (first weak)))
+                      (djos-system::weak-pointer-value (second weak))
+                      (eq (svref deep 0) (djos-system::weak-pointer-value (third weak))))
+                (fourth ring)))))
+  "Guest forms of the tests of the collector's order and of its stack (D227).")
+
+(defun check-trace-forms ()
+  "Boot *TRACE-FORMS* and check what every kernel prints, whatever the depth of its stack; the output."
+  (let ((output (boot-split *trace-forms*)))
+    (apply #'has output (mapcar (lambda (n) (format nil "TR-DEEP ~D 100000 0 (T NIL T) 1" n)) '(0 1 2 3)))
+    output))
+
+(test collector-order
+  "D227: after a collection each list's conses are adjacent; data nested 100,000 deep, far beyond the stack's 16,384
+frames, weak pointers and circular lists survive every generation's collection."
+  (has (check-trace-forms) "TR-ROWS T T T"))
+
+(test collector-short-stack
+  "D227: with a stack of one frame nearly everything is left to the Cheney scan, and nothing is lost."
+  (let ((djos-kernel::*trace-stack-bytes* djos-kernel::+trace-frame-bytes+))
+    (check-trace-forms)))
+
 (test kernel-stops
   "The ways the kernel stops the machine (D97 step 1, from the KERNEL suite): an exception thread 0
 takes is a panic naming its vector; unbounded recursion on thread 0 signals CONTROL-STACK-EXHAUSTED

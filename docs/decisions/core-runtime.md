@@ -165,6 +165,28 @@ its referent. Cancellation removes live registrations. An image creates a
 fresh lock and restarts the worker when needed. Conservative roots can delay
 collection. Weak hash tables are not implemented.
 
+## D227. Depth-first copying, with Cheney as the fallback (GC.md 6.4)
+
+**Problem.** The Cheney scan copied breadth first, so it interleaved the conses of lists that lie beside each other: in a list
+of lists no cons lay next to its cdr.
+
+**Decision.** `:gc-evacuate` copies an object and then everything reachable from it, depth first.
+
+- **`:gc-copy`** copies one object, or a list along its cdrs into adjacent conses, and returns the range of the slots it copied.
+  Following cdrs needs no stack.
+- **The stack** holds ranges still to trace, 16 bytes each. The rest of a range is pushed before a new object is entered, unless
+  nothing is left of it. So only nesting through cars, and through elements that are not the last, costs depth.
+- **Its size** is 256 KiB, 16,384 ranges (`*trace-stack-bytes*`), taken once from the boot heap. Only a collection uses it, but
+  memory taken at the start of one could not be counted on: collections run when memory is short, and the spare space can be
+  leased to a snapshot.
+- **When it is full**, the new object is left to the Cheney scan. Copies go to rising addresses, so the first object left in each
+  half is the lowest, and a scan from there to the free pointer finds them all. It meets traced objects again, which does no harm.
+- **Weak pointers** are queued when they are copied, not when they are scanned, since a scan can now meet one twice.
+
+**Alternatives.**
+- *Cheney with cdr copying alone:* no stack, but trees of vectors and what cars refer to would still be scattered.
+- *A queue for a strict breadth-first order:* more memory for worse locality.
+
 ## D222. Standard errors for bad arguments, and files of any integer type (D115, D221)
 **Problem.** A comparison of 565 forms with SBCL found places where the
 runtime broke the standard or the machine:

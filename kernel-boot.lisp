@@ -529,6 +529,12 @@ memory lies between static space and NURSERY-BASE."
     (mov (@ (+ :rbx ,+gc-unit+)) :rax)
     (mov :qword (@ ,(snapshot-cell 184)) 0)
     (mov :qword (@ (+ :rbx ,+gc-count-offset+)) 0)
+    ;; the tracer's stack (D227), from the boot heap: a collection may find no free memory
+    (add :r15 ,(1- +trace-frame-bytes+))
+    (and :r15 ,(- +trace-frame-bytes+))
+    (mov (@ (+ :rbx ,+gc-trace-stack+)) :r15)
+    (add :r15 ,*trace-stack-bytes*)
+    (mov (@ (+ :rbx ,+gc-trace-limit+)) :r15)
     (mov :rcx :r13)
     ,@(mappend (lambda (generation shift)
                  `(,(if (< generation 3) '(mov :rdx :rax) '(lea :rdx (@ (+ :rax (* :rax 4)))))

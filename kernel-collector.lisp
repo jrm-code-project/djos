@@ -86,8 +86,9 @@ DONE.  Clobbers RAX, RCX and RDX."
 values and the other threads."
   `(;; Collects generation [rbx+80] into the next one (a major collection of generation 3
     ;; copies into the spare space).  RSI/RCX = roots.  Cards of the older generations are
-    ;; roots too.  R10/R11 = from-range, R9 = destination cons free pointer, [rbx+40]/[rbx+48]
-    ;; = destination vector scan/free pointers, [rbx+88]/[rbx+96] = source/destination entries.
+    ;; roots too.  R10/R11 = from-range, R9 = destination cons free pointer, [rbx+48] = destination
+    ;; vector free pointer, [rbx+24]/[rbx+40] = what is left to the Cheney scan (D227),
+    ;; [rbx+88]/[rbx+96] = source/destination entries.
     (:label :gc-collect-gen)
     (mov :qword (@ (+ :rbx ,+gc-weak-head+)) 0)
     (mov :rax (@ (+ :rbx ,+gc-generation+)))
@@ -100,9 +101,9 @@ values and the other threads."
     (mov :r11 (@ (+ :rdx ,+gen-size+)))
     (add :r11 :r10)
     (mov :r9 (@ (+ :rax ,+gen-cons-free+)))
-    (mov :rdi :r9)
+    (mov :qword (@ (+ :rbx ,+gc-cons-scan+)) 0)
+    (mov :qword (@ (+ :rbx ,+gc-vector-scan+)) 0)
     (mov :rdx (@ (+ :rax ,+gen-vector-free+)))
-    (mov (@ (+ :rbx ,+gc-vector-scan+)) :rdx)
     (mov (@ (+ :rbx ,+gc-vector-free+)) :rdx)
     (mov :r8d :ecx)
     ,@(evacuate-slots :gc-roots :gc-static-roots :gc-evacuate-ambiguous)
@@ -180,10 +181,15 @@ values and the other threads."
     (jmp :gc-cards)))
 
 (defun collection-scan-routines ()
-  "The rest of GC-COLLECT-GEN: scan what was copied until nothing is left unscanned."
+  "The rest of GC-COLLECT-GEN: the Cheney scan of what the tracer left when its stack was full (D227), usually nothing.
+It scans from the first object left to the free pointer of its half, so also objects that are traced; that is harmless."
   `((:label :gc-scan)
+    (mov :rdi (@ (+ :rbx ,+gc-cons-scan+)))
+    (test :rdi :rdi)
+    (je :gc-scan-vectors)
+    (:label :gc-scan-conses)
     (cmp :rdi :r9)
-    (jae :gc-scan-vectors)
+    (jae :gc-scan-conses-done)
     (mov :rax (@ :rdi))
     (call :gc-evacuate)
     (mov (@ :rdi) :rax)
@@ -191,14 +197,19 @@ values and the other threads."
     (call :gc-evacuate)
     (mov (@ (+ :rdi 8)) :rax)
     (add :rdi 16)
-    (jmp :gc-scan)
-    ;; Vector area: [to-base+S/2, vfree).  +40 = scan pointer, +48 = free pointer.
+    (jmp :gc-scan-conses)
+    (:label :gc-scan-conses-done)
+    (mov :qword (@ (+ :rbx ,+gc-cons-scan+)) 0)
+    ;; one object of the vector half, then any conses left meanwhile
     (:label :gc-scan-vectors)
     (mov :rsi (@ (+ :rbx ,+gc-vector-scan+)))
+    (test :rsi :rsi)
+    (je :gc-resolve-weak)
     (cmp :rsi (@ (+ :rbx ,+gc-vector-free+)))
-    (jae :gc-resolve-weak)
+    (jae :gc-scan-vectors-done)
+    ;; a weak pointer was queued when it was copied
     (cmp :qword (@ :rsi) ,(djos-constants:widetag :weak-pointer))
-    (je :gc-queue-weak)
+    (je :gc-vector-done)
     ;; raw objects (strings and octet vectors: header, length, bytes) hold no descriptors
     (cmp :qword (@ :rsi) ,(djos-constants:widetag :simple-base-string))
     (je :gc-string-done)
@@ -223,19 +234,23 @@ values and the other threads."
     (word-object-bytes :rax)
     (add :rsi :rax)
     (mov (@ (+ :rbx ,+gc-vector-scan+)) :rsi)
+    (jmp :gc-scan)
+    (:label :gc-scan-vectors-done)
+    (mov :qword (@ (+ :rbx ,+gc-vector-scan+)) 0)
     (jmp :gc-scan)))
 
 (defun weak-pointer-routines ()
   "Queue the weak pointers a collection copies, and resolve or break them at its end."
   `(;; Live weak cells use their unbroken flag (zero) as a raw link until
     ;; the strong closure is complete. Broken cells have no edges.
+    ;; The end of GC-COPY for the copy at RAX, whose descriptor is RCX: queued as it is copied, so once.
     (:label :gc-queue-weak)
-    (cmp :qword (@ (+ :rsi 24)) 0)
-    (jne :gc-vector-done)
-    (mov :rax (@ (+ :rbx ,+gc-weak-head+)))
-    (mov (@ (+ :rsi 24)) :rax)
-    (mov (@ (+ :rbx ,+gc-weak-head+)) :rsi)
-    (jmp :gc-vector-done)
+    (cmp :qword (@ (+ :rax 24)) 0)
+    (jne :gc-copied-leaf)
+    (mov :rdx (@ (+ :rbx ,+gc-weak-head+)))
+    (mov (@ (+ :rax 24)) :rdx)
+    (mov (@ (+ :rbx ,+gc-weak-head+)) :rax)
+    (jmp :gc-copied-leaf)
     (:label :gc-resolve-weak)
     (mov :rsi (@ (+ :rbx ,+gc-weak-head+)))
     (test :rsi :rsi)
@@ -282,7 +297,7 @@ values and the other threads."
     (:label :gc-cards-gen)
     (mov :rax (@ (+ :rbx ,+gc-scan-generation+)))
     (cmp :rax ,+old-generation+)
-    (ja :gc-cards-done)
+    (ja :gc-scan)
     (shl :rax ,+gen-shift+)
     (lea :rdx (@ (+ :rbx :rax ,+gc-table+)))
     (mov :r8 (@ :rdx))
@@ -298,11 +313,7 @@ values and the other threads."
     (mov :rdi (@ (+ :rdx ,+gen-vector-free+)))
     (call :gc-scan-vectors-cards)
     (add :qword (@ (+ :rbx ,+gc-scan-generation+)) 1)
-    (jmp :gc-cards-gen)
-    (:label :gc-cards-done)
-    (mov :rax (@ (+ :rbx ,+gc-destination+)))
-    (mov :rdi (@ (+ :rax ,+gen-cons-free+)))
-    (jmp :gc-scan)))
+    (jmp :gc-cards-gen)))
 
 (defun range-scan-routines ()
   "GC-SCAN-RANGE, for a range of words, and NOTE-OBJECT, which records where the objects of a card begin."
@@ -542,13 +553,87 @@ values and the other threads."
     (:label :gca-leave)
     (ret)))
 
+(defun gc-trace-routines ()
+  "GC-EVACUATE: forward the descriptor RAX and, if that copied an object, everything reachable from it, depth first
+(D227).  Same registers as GC-COPY, whose callers need not know of the tracer's stack."
+  `((:label :gc-evacuate)
+    (call :gc-copy)
+    (test :rdx :rdx)
+    (jne :gc-trace)
+    (ret)
+    ;; RSI..RDI = the slots being traced, R8 = the stack's free pointer.  A copied object is traced before
+    ;; the rest of the slots, which wait on the stack unless there are none: so the last slot
+    ;; of an object costs no depth.
+    (:label :gc-trace)
+    (push :rax)
+    (push :rsi)
+    (push :rdi)
+    (push :r8)
+    (mov :r8 (@ (+ :rbx ,+gc-trace-stack+)))
+    (mov :rsi :rcx)
+    (mov :rdi :rdx)
+    (:label :gc-trace-slot)
+    (cmp :rsi :rdi)
+    (jae :gc-trace-pop)
+    (mov :rax (@ :rsi))
+    (add :rsi 8)
+    ;; most slots hold a fixnum, or a CDR that was linked as its list was copied: no call for them
+    (cmp :rax :r10)
+    (jb :gc-trace-slot)
+    (cmp :rax :r11)
+    (jae :gc-trace-slot)
+    (call :gc-copy)
+    (mov (@ (+ :rsi -8)) :rax)
+    (test :rdx :rdx)
+    (je :gc-trace-slot)
+    (cmp :rsi :rdi)
+    (jae :gc-trace-descend)
+    (cmp :r8 (@ (+ :rbx ,+gc-trace-limit+)))
+    (jae :gc-trace-full)
+    (mov (@ :r8) :rsi)
+    (mov (@ (+ :r8 8)) :rdi)
+    (add :r8 ,+trace-frame-bytes+)
+    (:label :gc-trace-descend)
+    (mov :rsi :rcx)
+    (mov :rdi :rdx)
+    (jmp :gc-trace-slot)
+    (:label :gc-trace-pop)
+    (cmp :r8 (@ (+ :rbx ,+gc-trace-stack+)))
+    (je :gc-trace-done)
+    (sub :r8 ,+trace-frame-bytes+)
+    (mov :rsi (@ :r8))
+    (mov :rdi (@ (+ :r8 8)))
+    (jmp :gc-trace-slot)
+    ;; The stack is full: leave the new object to the Cheney scan.  The first one left has the
+    ;; lowest address of its half, so the scan from there finds the others.
+    (:label :gc-trace-full)
+    (and :eax ,djos-constants:+lowtag-mask+)
+    (cmp :eax ,djos-constants:+list-lowtag+)
+    (jne :gc-trace-full-vector)
+    (cmp :qword (@ (+ :rbx ,+gc-cons-scan+)) 0)
+    (jne :gc-trace-slot)
+    (mov (@ (+ :rbx ,+gc-cons-scan+)) :rcx)
+    (jmp :gc-trace-slot)
+    (:label :gc-trace-full-vector)
+    (cmp :qword (@ (+ :rbx ,+gc-vector-scan+)) 0)
+    (jne :gc-trace-slot)
+    (sub :rcx 16)                      ; its header
+    (mov (@ (+ :rbx ,+gc-vector-scan+)) :rcx)
+    (jmp :gc-trace-slot)
+    (:label :gc-trace-done)
+    (pop :r8)
+    (pop :rdi)
+    (pop :rsi)
+    (pop :rax)
+    (ret)))
+
 (defun gc-evacuation-routines ()
-  "With KLOCK held and the world stopped, forward RAX in [R10,R11).
+  "GC-COPY: with KLOCK held and the world stopped, forward RAX in [R10,R11).
 RBX is GC state; advance R9 for conses or the vector cursor in GC state.
-Scratch RCX, RDX and flags. GC-EVACUATE-AMBIGUOUS tail-jumps to GC-EVACUATE;
-all paths return, none fall through to GC-FORCED."
-  `(;; RAX = descriptor; returns the (possibly forwarded) descriptor
-    (:label :gc-evacuate)
+If that copied an object with references, return their range in RCX and RDX, else 0 in RDX.
+A list is copied along its CDRs, one range for all its new conses.
+Scratch RCX, RDX and flags. All paths return, none fall through to GC-FORCED."
+  `((:label :gc-copy)
     (mov :ecx :eax)
     (and :ecx ,djos-constants:+lowtag-mask+)
     (cmp :ecx ,djos-constants:+other-lowtag+)
@@ -565,6 +650,9 @@ all paths return, none fall through to GC-FORCED."
     (mov :rcx (@ :rdx))
     (cmp :rcx ,(djos-constants:widetag :forwarding-marker))
     (je :gc-forwarded)
+    (push :r9)                         ; the run's start
+    ;; HEAP-FAULT-CHECK knows the code from here to GC-EVACUATED: it writes past the frontier.
+    ;; RDX = a cons, RCX = its CAR.
     (:label :gc-copy-cons)
     (mov (@ :r9) :rcx)
     (mov :rcx (@ (+ :rdx 8)))
@@ -573,10 +661,33 @@ all paths return, none fall through to GC-FORCED."
     (mov :qword (@ :rdx) ,(djos-constants:widetag :forwarding-marker))
     (mov (@ (+ :rdx 8)) :rax)
     (add :r9 16)
+    ;; a CDR that is a cons to copy goes right behind; the tracer forwards any other
+    (cmp :rcx :r10)
+    (jb :gc-copied-conses)
+    (cmp :rcx :r11)
+    (jae :gc-copied-conses)
+    (mov :eax :ecx)
+    (and :eax ,djos-constants:+lowtag-mask+)
+    (cmp :eax ,djos-constants:+list-lowtag+)
+    (jne :gc-copied-conses)
+    (lea :rdx (@ (+ :rcx -7)))
+    (mov :rcx (@ :rdx))
+    (cmp :rcx ,(djos-constants:widetag :forwarding-marker))
+    (je :gc-copied-conses)
+    (lea :rax (@ (+ :r9 7)))
+    (mov (@ (+ :r9 -8)) :rax)
+    (jmp :gc-copy-cons)
+    (:label :gc-copied-conses)
+    (pop :rcx)
+    (lea :rax (@ (+ :rcx 7)))
+    (mov :rdx :r9)
+    (ret)
     (:label :gc-evacuated)
+    (xor :edx :edx)
     (ret)
     (:label :gc-forwarded)
     (mov :rax (@ (+ :rdx 8)))
+    (xor :edx :edx)
     (ret)
     ;; Other-pointer (vector) or fun-pointer (closure) descriptor in the from-space, ECX = its
     ;; lowtag: header, length, elements; total rounded up to an even number of words.  Copies
@@ -598,6 +709,7 @@ all paths return, none fall through to GC-FORCED."
     (mov :rax (@ (+ :rdx 8)))
     (and :rax -16)
     (or :rax :rcx)
+    (xor :edx :edx)
     (ret)
     (:label :gc-vector-live)
     (mov :rcx (@ (+ :rdx 8)))
@@ -631,11 +743,26 @@ all paths return, none fall through to GC-FORCED."
     (call :note-object)
     (lea :r8 (@ (+ :rax :rcx)))
     (mov (@ (+ :rbx ,+gc-vector-free+)) :r8)
-    (pop :r8)
-    (pop :rcx)
-    (or :rax :rcx)
+    (mov :rcx (@ (+ :rsp 8)))          ; the lowtag
+    (or :rcx :rax)
     (mov :qword (@ :rdx) ,(djos-constants:widetag :forwarding-marker))
-    (mov (@ (+ :rdx 8)) :rax)
+    (mov (@ (+ :rdx 8)) :rcx)
+    (mov :rdx :r8)
+    (pop :r8)
+    (add :rsp 8)
+    ;; the copy at RAX ends at RDX; RCX = its descriptor
+    (cmp :qword (@ :rax) ,(djos-constants:widetag :simple-base-string))
+    (je :gc-copied-leaf)
+    (cmp :qword (@ :rax) ,(djos-constants:widetag :simple-array-unsigned-byte-8))
+    (je :gc-copied-leaf)
+    (cmp :qword (@ :rax) ,(djos-constants:widetag :weak-pointer))
+    (je :gc-queue-weak)
+    (add :rax 16)
+    (xchg :rax :rcx)
+    (ret)
+    (:label :gc-copied-leaf)
+    (mov :rax :rcx)
+    (xor :edx :edx)
     (ret)))
 
 (defun heap-service-routines ()

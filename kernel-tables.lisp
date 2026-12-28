@@ -13,13 +13,18 @@
 (defconstant +gc-first-object-table+ 16
   "GC state offset of the biased table base. Index by absolute card number to find the
 vector-area object covering the start of that card.")
+(defconstant +gc-cons-scan+ 24
+  "GC state offset of the first copied cons the tracer left to the Cheney scan, or 0 when it left none.")
 (defconstant +gc-weak-head+ 32
   "GC state offset of the raw chain of copied weak pointers awaiting forwarding decisions.")
 (defconstant +gc-vector-scan+ 40
-  "GC state offset of the next copied vector-area object whose references need scanning.")
+  "GC state offset of the first copied vector-area object the tracer left to the Cheney scan, or 0.")
 (defconstant +gc-vector-free+ 48
-  "GC state offset of the next free byte in the destination vector half during evacuation.
-The scanner catches up to this moving boundary as it traces copied objects.")
+  "GC state offset of the next free byte in the destination vector half during evacuation.")
+(defconstant +gc-trace-stack+ 64
+  "GC state offset of the address of the tracer's stack (D227), which grows upward.")
+(defconstant +gc-trace-limit+ 72
+  "GC state offset of the end of the tracer's stack.")
 (defconstant +gc-generation+ 80
   "GC state offset of the untagged generation number currently being evacuated in a cascade.")
 (defconstant +gc-source+ 88
@@ -34,6 +39,13 @@ visit, even if earlier promotions do not exceed their triggers.")
   "GC state scratch offset holding the older generation whose dirty cards are being scanned.")
 (defconstant +gc-table+ 128
   "Byte offset from GC state to the first generation entry, followed by older entries and the spare.")
+
+;;; The tracer's stack (D227): frames of two words, the next slot to trace and the end of its range.
+(defconstant +trace-frame-bytes+ 16
+  "Bytes of a frame of the tracer's stack.")
+(defparameter *trace-stack-bytes* (* 256 1024)
+  "Bytes of the tracer's stack. A frame is an object, or a run of conses, with slots still to trace, so
+it is deep only in data nested through CARs and elements that are not the last.")
 
 ;;; Offsets within one entry, used both by GC-ENTRY and by dynamic walks.
 (defconstant +gen-shift+ 6

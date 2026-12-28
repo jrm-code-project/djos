@@ -16,7 +16,9 @@
 ;;; extents; vector areas are entered through the first-object table (one entry per card: the
 ;;; object covering the card's first byte).  Card states: 0 dirty, 1 clean, and 2 / 3 while a
 ;;; collection runs (scanned without / with a pointer to a younger generation).  Vectors larger
-;;; than half the nursery are allocated directly in generation 3.
+;;; than half the nursery are allocated directly in generation 3.  Survivors are copied depth first,
+;;; lists along their cdrs, with a stack of TRACE-FRAMES frames; what does not fit is left to a
+;;; Cheney scan (D227).
 
 (defpackage "DJOS-GC-GEN-SIM"
   (:use "COMMON-LISP" "DJOS-CONSTANTS")
@@ -27,7 +29,7 @@
            "GEN-VECTOR-LENGTH" "GEN-STRING-LENGTH" "GEN-SCHAR" "GEN-STRING-SET!"
            "GEN-ROOT" "GEN-SET-ROOT!" "GEN-COLLECT!" "GEN-WITH-GC!" "GEN-VERIFY"
            "GEN-RAW-RPLACA!" "GEN-GENERATION-OF" "GEN-GENERATION-COUNT" "GEN-GENERATION-BYTES"
-           "GEN-TOTAL-COUNT" "GEN-DIRTY-CARD-COUNT"
+           "GEN-TOTAL-COUNT" "GEN-DIRTY-CARD-COUNT" "GEN-LEFT-COUNT"
            "GEN-ALLOCATION-FAILED" "GEN-OUT-OF-MEMORY"))
 
 (in-package "DJOS-GC-GEN-SIM")
@@ -58,10 +60,12 @@ either half before a collection."
   (regions nil :read-only t)           ; 5 entries; 3 and 4 are exchanged by a major collection
   (counts nil :read-only t)            ; per generation (0-4), by table position
   (roots nil :read-only t)
+  (trace-frames 0 :read-only t)
+  (left-count 0)                       ; objects and runs of conses left to the Cheney scan
   (total-count 0))
 
-(defun make-gen-heap (&key (unit 4096) (root-count 8))
-  "UNIT is U, half the nursery, in bytes (a multiple of 1024)."
+(defun make-gen-heap (&key (unit 4096) (root-count 8) (trace-frames 64))
+  "UNIT is U, half the nursery, in bytes (a multiple of 1024); TRACE-FRAMES the depth of the collector's stack."
   (assert (zerop (mod unit 1024)))
   (let* ((total (* 30 unit))
          (cards (ceiling total +card-bytes+)))
@@ -77,6 +81,7 @@ either half before a collection."
                         (region-at 10 10 (floor (* 5 unit) 2))
                         (region-at 20 10 (floor (* 5 unit) 2)))
        :counts (make-array 5 :initial-element 0)
+       :trace-frames trace-frames
        :roots (make-array root-count :initial-element +nil-descriptor+)))))
 
 (defun region-vec-base (region)
@@ -103,6 +108,10 @@ either half before a collection."
   "Whether either half of REGION holds more than its trigger allows."
   (or (> (region-cons-used region) (region/trigger region))
       (> (region-vec-used region) (region/trigger region))))
+
+(defun gen-left-count (heap)
+  "How often HEAP's collections found the trace stack full."
+  (gen-heap/left-count heap))
 
 (defun gen-total-count (heap)
   "How many collections HEAP has had."
@@ -314,40 +323,71 @@ full."
          (dest (region heap (1+ g)))
          (from-low (region/base source))
          (from-high (region-end source))
-         (cons-scan (region/cons-free dest))
-         (vec-scan (region/vec-free dest))
-         (cons-free cons-scan)
-         (vec-free vec-scan))
+         (cons-scan nil)                ; the first object left to the Cheney scan in each half
+         (vec-scan nil)
+         (cons-free (region/cons-free dest))
+         (vec-free (region/vec-free dest)))
     (labels ((condemned? (address) (and (<= from-low address) (< address from-high)))
-             (evacuate-cons (descriptor)
-               (let ((old (car-address descriptor)))
-                 (cond ((not (condemned? old)) descriptor)
-                       ((= (word heap old) (widetag :forwarding-marker))
-                        (word heap (+ old 8)))
-                       (t (copy-bytes! heap old cons-free 16)
-                          (let ((new (+ cons-free +list-lowtag+)))
-                            (set-word! heap old (widetag :forwarding-marker))
-                            (set-word! heap (+ old 8) new)
-                            (incf cons-free 16)
-                            new)))))
-             (evacuate-object (descriptor)
-               (let ((old (object-address descriptor)))
-                 (cond ((not (condemned? old)) descriptor)
-                       ((= (word heap old) (widetag :forwarding-marker))
-                        (word heap (+ old 8)))
-                       (t (let ((size (header-bytes heap old)))
-                            (copy-bytes! heap old vec-free size)
-                            (note-object! heap vec-free size)
-                            (let ((new (+ vec-free +other-lowtag+)))
-                              (set-word! heap old (widetag :forwarding-marker))
-                              (set-word! heap (+ old 8) new)
-                              (incf vec-free size)
-                              new))))))
+             (forwarded? (old) (= (word heap old) (widetag :forwarding-marker)))
+             (forward! (old new)
+               (set-word! heap old (widetag :forwarding-marker))
+               (set-word! heap (+ old 8) new))
+             (cons-to-copy? (value)
+               (and (= (tag-of value) +list-lowtag+)
+                    (condemned? (car-address value))
+                    (not (forwarded? (car-address value)))))
+             ;; COPY and its two parts return the new descriptor and, if they copied something with
+             ;; references, the range of its slots
+             (copy-list! (descriptor)
+               (let ((start cons-free))
+                 (let next ((descriptor descriptor))
+                   (let ((old (car-address descriptor)) (new cons-free))
+                     (copy-bytes! heap old new 16)
+                     (forward! old (+ new +list-lowtag+))
+                     (incf cons-free 16)
+                     (let ((cdr (word heap (+ new 8))))
+                       (when (cons-to-copy? cdr)
+                         (set-word! heap (+ new 8) (+ cons-free +list-lowtag+))
+                         (next cdr)))))
+                 (values (+ start +list-lowtag+) start cons-free)))
+             (copy-object! (descriptor)
+               (let* ((old (object-address descriptor)) (new vec-free) (size (header-bytes heap old)))
+                 (copy-bytes! heap old new size)
+                 (note-object! heap new size)
+                 (forward! old (+ new +other-lowtag+))
+                 (incf vec-free size)
+                 (if (string-object? heap new)
+                     (+ new +other-lowtag+)
+                     (values (+ new +other-lowtag+) (+ new 16) vec-free))))
+             (copy (value)
+               (let* ((tag (tag-of value)) (old (- value tag)))
+                 (cond ((not (and (or (= tag +list-lowtag+) (= tag +other-lowtag+)) (condemned? old))) value)
+                       ((forwarded? old) (word heap (+ old 8)))
+                       ((= tag +list-lowtag+) (copy-list! value))
+                       (t (copy-object! value)))))
+             (leave! (descriptor)
+               ;; the first one left has the lowest address of its half
+               (incf (gen-heap/left-count heap))
+               (if (= (tag-of descriptor) +list-lowtag+)
+                   (unless cons-scan (setf cons-scan (car-address descriptor)))
+                   (unless vec-scan (setf vec-scan (object-address descriptor)))))
+             (trace! (slot end)
+               (let next ((slot slot) (end end) (stack '()) (depth 0))
+                 (if (< slot end)
+                     (multiple-value-bind (new child child-end) (copy (word heap slot))
+                       (set-word! heap slot new)
+                       (let ((rest (+ slot 8)))
+                         (cond ((null child) (next rest end stack depth))
+                               ((>= rest end) (next child child-end stack depth))
+                               ((< depth (gen-heap/trace-frames heap))
+                                (next child child-end (cons (cons rest end) stack) (1+ depth)))
+                               (t (leave! new) (next rest end stack depth)))))
+                     (when stack
+                       (next (car (first stack)) (cdr (first stack)) (rest stack) (1- depth))))))
              (evacuate (value)
-               (let ((tag (tag-of value)))
-                 (cond ((= tag +list-lowtag+) (evacuate-cons value))
-                       ((= tag +other-lowtag+) (evacuate-object value))
-                       (t value))))
+               (multiple-value-bind (new slot end) (copy value)
+                 (when slot (trace! slot end))
+                 new))
              (forward-slot! (address)
                (set-word! heap address (evacuate (word heap address))))
              (scan-slot! (address threshold)
@@ -392,19 +432,22 @@ full."
                    (2 (set-card-state! heap address +card-clean+))
                    (3 (set-card-state! heap address +card-dirty+)))))
              (cheney! ()
-               ;; until both scan pointers catch up with their free pointers
-               (do () ((and (>= cons-scan cons-free) (>= vec-scan vec-free)))
-                 (if (< cons-scan cons-free)
-                     (progn (forward-slot! cons-scan)
-                            (forward-slot! (+ cons-scan 8))
-                            (incf cons-scan 16))
-                     (let ((size (header-bytes heap vec-scan)))
-                       (unless (string-object? heap vec-scan)
-                         (do ((slot (+ vec-scan 16) (+ slot 8))
-                              (slot-end (+ vec-scan size)))
-                             ((>= slot slot-end))
-                           (forward-slot! slot)))
-                       (incf vec-scan size))))))
+               ;; until both scan pointers have caught up with their free pointers
+               (do () ((not (or cons-scan vec-scan)))
+                 (cond ((and cons-scan (< cons-scan cons-free))
+                        (forward-slot! cons-scan)
+                        (forward-slot! (+ cons-scan 8))
+                        (incf cons-scan 16))
+                       (cons-scan (setf cons-scan nil))
+                       ((< vec-scan vec-free)
+                        (let ((size (header-bytes heap vec-scan)))
+                          (unless (string-object? heap vec-scan)
+                            (do ((slot (+ vec-scan 16) (+ slot 8))
+                                 (slot-end (+ vec-scan size)))
+                                ((>= slot slot-end))
+                              (forward-slot! slot)))
+                          (incf vec-scan size)))
+                       (t (setf vec-scan nil))))))
       (let ((roots (gen-heap/roots heap)))
         (dotimes (i (length roots))
           (setf (aref roots i) (evacuate (aref roots i)))))

@@ -437,7 +437,8 @@ to-space region (the Cheney invariant).
 Breadth-first traversal order means objects are copied in the order they
 are discovered. (Depth-first or hybrid reordering to improve locality is an
 optional refinement, e.g. copying the pointed-to cdr list immediately
-to keep lists contiguous.)
+to keep lists contiguous. The kernel does both: section 13,
+[D227](decisions/core-runtime.md#d227-depth-first-copying-with-cheney-as-the-fallback-gcmd-64).)
 
 ### 6.5 Evacuation (`evacuate`)
 
@@ -783,6 +784,7 @@ slot 96. R12 subtracts the first dynamic card number, not the low DMA base.
 - The arena is split at boot into fixed regions `[gen0 2U][gen1 4U][gen2 4U][gen3 10U][spare 10U]` (U = arena/32 rounded to pages; [D169](decisions/storage-and-images.md#d169-a-2u-nursery)); each has a cons half and a vector half with separate bump pointers (conses and vector headers cannot be told apart by a linear walk).
 - `collect(g)` condemns exactly generation g and copies survivors to g+1 (generation 3 into the spare, after which the two swap). A cascade then collects g+1 when its half exceeds its trigger: U/4, U/4 and 2.5U for generations 1 to 3. Nothing checks for room while copying; the triggers guarantee it, since a half receives at most a whole cascade from below on top of its trigger (1.25U and 1.5U of the aging halves' 2U; 4U of generation 3's 5U). A major collection that leaves a generation 3 half over 3U signals HEAP-EXHAUSTED; over 4U the kernel halts, since a full nursery (U a half) might not fit.
 - Roots are the stack plus all non-clean 512-byte cards of generations above g, scanned over their used extents. Card states during a collection: 0 dirty, 1 clean, 2 scanned with no younger pointer (becomes clean), 3 still points to a younger generation (stays dirty).
+- Survivors are copied depth first ([D227](decisions/core-runtime.md#d227-depth-first-copying-with-cheney-as-the-fallback-gcmd-64)): a list along its cdrs into adjacent conses, then what each car or element refers to. The stack holds 16,384 ranges of slots (256 KiB of boot heap, state +64 and +72). What does not fit is left to a Cheney scan, which starts at the first object left in each half (state +24 and +40, 0 when there is none).
 - Vectors larger than half the nursery are allocated directly in generation 3.
 - `(gc n)`, `(gc-verify)`, `(generation-of x)`, `(generation-count g)` and `(generation-bytes g)` expose it to tests (DECISIONS.md section 5).
 - A first-object table (one qword per card, pointer at state +16) records the object covering each card's first byte, so dirty cards in vector areas are scanned without walking from the area start.
