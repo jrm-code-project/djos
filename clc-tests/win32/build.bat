@@ -25,6 +25,7 @@ cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clip.cpp /Feclip.exe /link /Brepro /S
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro storage.cpp /Festorage.exe /link /Brepro ole32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro properties.cpp /Feproperties.exe /link /Brepro ole32.lib oleaut32.lib
 cl /nologo /EHs /std:c++20 /O2 /MT /Brepro clipdrive.cpp /Feclipdrive.exe /link /Brepro user32.lib kernel32.lib
+cl /nologo /W4 /O2 /MT /Brepro avx.c
 cl /nologo /W4 /O2 /MT /Brepro narrow.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro subclass.c /link /Brepro user32.lib
 cl /nologo /W4 /O2 /MT /Brepro codepage.c /link /Brepro /MANIFEST:EMBED /MANIFESTINPUT:codepage.manifest user32.lib gdi32.lib

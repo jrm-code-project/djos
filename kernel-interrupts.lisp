@@ -149,9 +149,52 @@ to the caller, never falling through to SEND-IPI."
 (defparameter *step-frame-bytes* (* 8 (1+ (length *lisp-call-registers*)))
   "What STEP-ENTRY pushes below RBP: RFLAGS and *LISP-CALL-REGISTERS*.")
 
+(defun save-float-state (base name)
+  "Save the x87, SSE and (D226) AVX state in the save area (+USER-XSAVE-BYTES+) at the register BASE,
+which is 64-byte aligned and neither RAX nor RDX.  NAME makes the label unique.  Clobbers RAX, RDX
+and the flags.  FXSAVE64 writes the x87/SSE part, always whole, which XSAVE need not."
+  (let ((done (intern (format nil "~A-FLOATS-SAVED" name) "KEYWORD")))
+    `((fxsave64 (@ ,base))
+      (cmp :dword ,(interrupt-field :avx) 0)
+      (je ,done)
+      ;; XSAVE keeps the header's other bits, and XRSTOR faults on one
+      ,@(mapcar (lambda (k) `(mov :qword (@ (+ ,base ,(+ +xsave-header-offset+ (* 8 k)))) 0))
+                (integer-range 0 8))
+      (mov :eax ,+xstate-avx+)
+      (xor :edx :edx)
+      (xsave64 (@ ,base))
+      (:label ,done))))
+
+(defun restore-float-state (base name)
+  "Load the state SAVE-FLOAT-STATE saved at the register BASE, with the same clobbers."
+  (let ((done (intern (format nil "~A-FLOATS-RESTORED" name) "KEYWORD")))
+    `((fxrstor64 (@ ,base))
+      (cmp :dword ,(interrupt-field :avx) 0)
+      (je ,done)
+      (mov :eax ,+xstate-avx+)
+      (xor :edx :edx)
+      (xrstor64 (@ ,base))
+      (:label ,done))))
+
+(defun clear-user-avx (name)
+  "After ring 3's state is saved: zero the high halves of the YMM registers, so that Lisp's SSE code
+does not pay for them.  NAME makes the label unique.  Clobbers the flags."
+  (let ((done (intern (format nil "~A-AVX-CLEARED" name) "KEYWORD")))
+    `((cmp :dword ,(interrupt-field :avx) 0)
+      (je ,done)
+      (vzeroupper)
+      (:label ,done))))
+
+(defun switch-save-area (register)
+  "REGISTER = the save area of the thread whose interrupt frame is at RSP: below it, 64-byte aligned
+(thread-areas.lisp makes a new thread's)."
+  `((lea ,register (@ (+ :rsp ,(- +user-xsave-bytes+))))
+    (and ,register -64)))
+
 (defun save-lisp-state (name)
   "D135, D196: code for a stub that calls Lisp on top of an interrupted Lisp thread: saves the values
-buffer and the x87/SSE state under RSP and leaves RSP aligned.  NAME makes the label unique.  Clobbers RAX, RCX, RSI and RDI."
+buffer and the x87, SSE and AVX state under RSP and leaves RSP aligned.  NAME makes the labels unique.
+Clobbers RAX, RCX, RDX, RSI and RDI."
   (let ((pack (intern (format nil "~A-PACK-FX" name) "KEYWORD")))
     `((sub :rsp ,(* 8 +values-slots+))
       (cld)
@@ -161,12 +204,12 @@ buffer and the x87/SSE state under RSP and leaves RSP aligned.  NAME makes the l
       (mov :rdi :rsp)
       (mov :ecx ,+values-slots+)
       (rep (movs :qword))
-      (and :rsp -16)
-      ;; The GC rewrites ambiguous stack roots. Expand the aligned FXSAVE64 image
-      ;; backwards into fixnums so arbitrary XMM bits cannot look like pointers.
-      (sub :rsp ,(* 2 +user-fxsave-bytes+))
-      (fxsave64 (@ :rsp))
-      (mov :ecx ,(/ +user-fxsave-bytes+ 4))
+      (and :rsp -64)
+      ;; The GC rewrites ambiguous stack roots. Expand the aligned save area
+      ;; backwards into fixnums so arbitrary register bits cannot look like pointers.
+      (sub :rsp ,(* 2 +user-xsave-bytes+))
+      ,@(save-float-state :rsp name)
+      (mov :ecx ,(/ +user-xsave-bytes+ 4))
       (:label ,pack)
       (sub :ecx 1)
       (mov :eax (@ (+ :rsp (* :rcx 4))))
@@ -179,17 +222,19 @@ buffer and the x87/SSE state under RSP and leaves RSP aligned.  NAME makes the l
   "Undo SAVE-LISP-STATE for the same NAME, which RSP = RBP - BELOW preceded.  Clobbers
 RAX, RCX, RSI and RDI; RSP is then below RBP - BELOW."
   (let ((unpack (intern (format nil "~A-UNPACK-FX" name) "KEYWORD")))
-    `((lea :rsp (@ (+ :rbp ,(- (+ below (* 8 +values-slots+) (* 2 +user-fxsave-bytes+))))))
-      (and :rsp -16)
+    `((lea :rsp (@ (+ :rbp ,(- (+ below (* 8 +values-slots+) (* 2 +user-xsave-bytes+))))))
+      (and :rsp -64)
       (xor :ecx :ecx)
       (:label ,unpack)
       (mov :rax (@ (+ :rsp (* :rcx 8))))
       (shr :rax 1)
       (mov (@ (+ :rsp (* :rcx 4))) :eax)
       (add :ecx 1)
-      (cmp :ecx ,(/ +user-fxsave-bytes+ 4))
+      (cmp :ecx ,(/ +user-xsave-bytes+ 4))
       (jb ,unpack)
-      (fxrstor64 (@ :rsp))
+      (mov :rsi :rdx)                    ; the Lisp function's value
+      ,@(restore-float-state :rsp name)
+      (mov :rdx :rsi)
       (lea :rsi (@ (+ :rbp ,(- (+ below (* 8 +values-slots+))))))
       (lea :rdi (@ (+ :r13 ,+values-offset+)))
       (mov :ecx ,+values-slots+)
@@ -620,7 +665,10 @@ world."
     (jmp :irq-switch-keep)
     ;; nothing else can run: a thread that blocked keeps waiting on the idle thread
     (:label :irq-switch-busy)
-    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
+    (mov :r9 :rax)
+    ,@(switch-save-area :r8)
+    ,@(save-float-state :r8 "SWITCH-IDLE")
+    (mov :rax :r9)
     (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (mov :rcx ,(cpu-field :idle-thread))
@@ -636,7 +684,10 @@ world."
     (je :irq-switch-claim)
     ;; The aligned IRQ frame is the GC scan floor. Save below it only after the
     ;; last call on this stack, while SCHED-LOCK still owns both contexts.
-    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
+    (mov :r9 :rax)
+    ,@(switch-save-area :r8)
+    ,@(save-float-state :r8 "SWITCH")
+    (mov :rax :r9)
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (:label :irq-switch-claim)
     (mov :rdx ,(cpu-field :self))
@@ -651,7 +702,8 @@ world."
     (flush-tlb :rdx)
     (:label :irq-switch-tlb-current)
     (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
-    (fxrstor64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
+    ,@(switch-save-area :r8)
+    ,@(restore-float-state :r8 "SWITCH")
     (call :sched-unlock)
     (jmp :irq-return)
     (:label :irq-switch-stop)
@@ -713,9 +765,10 @@ world."
     (mov :qword (@ (+ :rsp ,(frame-offset :vector))) ,+frame-exception+)
     (jmp :syscall-common)
     (:label :irq-return-user-good)
-    ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
+    ;; ring 3's x87, SSE and AVX state and FS base (STRATEGY.md M11 step 4, D226); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
-    (fxrstor64 (@ (+ :rcx ,(- +user-fxsave-bytes+))))
+    (sub :rcx ,+user-xsave-bytes+)
+    ,@(restore-float-state :rcx "USER")
     (mov :rax (@ (+ :rdi ,(thread-offset :fs-base))))
     (mov :rdx :rax)
     (shr :rdx 32)
@@ -935,8 +988,13 @@ and the last of the way back."
     (mov :cr3 :rax)
     (mov :rax ,(cpu-field :current-thread))
     (mov :rax (@ (+ :rax ,(thread-offset :control-stack-high))))
-    (fxsave64 (@ (+ :rax ,(- +user-fxsave-bytes+)))) ; ring 3's x87/SSE
-    (sub :rax ,+user-fxsave-bytes+)
+    (sub :rax ,+user-xsave-bytes+)
+    (push :rcx)
+    (mov :rcx :rax)
+    ,@(save-float-state :rcx "ENTRY")    ; ring 3's
+    ,@(clear-user-avx "ENTRY")
+    (mov :rax :rcx)
+    (pop :rcx)
     (sub :rax :rcx)
     (:label :entry-copy)
     (sub :rcx 8)
@@ -977,8 +1035,7 @@ and the last of the way back."
     (mov :cr3 :rsp)
     (mov :rsp ,(cpu-field :current-thread))
     (mov :rsp (@ (+ :rsp ,(thread-offset :control-stack-high))))
-    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
-    (sub :rsp ,+user-fxsave-bytes+)
+    (sub :rsp ,+user-xsave-bytes+)
     (push #x33)                          ; SS
     (sub :rsp 8)                         ; RSP, stored below
     (push :r11)                          ; RFLAGS
@@ -989,6 +1046,9 @@ and the last of the way back."
     (mov (@ (+ :rsp 32)) :r11)
     (mov :r11 (@ (+ :rsp 24)))
     ,@(save-frame-registers)
+    (lea :rcx (@ (+ :rsp ,+frame-bytes+)))
+    ,@(save-float-state :rcx "SYSCALL")
+    ,@(clear-user-avx "SYSCALL")
     (lea :rax (@ :entry-mxcsr))
     (ldmxcsr (@ :rax))
     (lea :rax (@ :syscall-common))

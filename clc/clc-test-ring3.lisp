@@ -422,6 +422,144 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
 exit.  Under WHPX it costs about 6,700 alone and about 13,700 while the whole suite runs beside
 it, with or without global pages; neither WHPX nor TCG offers the guest PCID.")
 
+;;; the AVX state (D226)
+
+(defun ymm-moves (load? address)
+  "Instructions that load YMM0-15 from the 512 bytes at ADDRESS, or with LOAD? false store them there."
+  (mapcar (lambda (n)
+            (let ((register (intern (format nil "YMM~D" n) "KEYWORD")) (place `(@ ,(+ address (* 32 n)))))
+              (if load? `(vmovdqu ,register ,place) `(vmovdqu ,place ,register))))
+          (integer-range 0 16)))
+
+(defun avx-elf ()
+  "A static executable that fills YMM0-15 with a pattern of its process id and checks them in a forked
+child and after each of 20,000 getpid calls, every 64th followed by a signal whose handler checks the
+frame's high half of YMM0 and zeroes the registers.  Exits 42; 43 when CPUID and XCR0 offer no AVX; 1
+at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without a signal."
+  (let* ((pattern #x600000) (seen #x600200) (action #x600400) (count #x600500) (status #x600508)
+         (code (lap:assemble
+                `((mov :eax 1) (cpuid)
+                  (and :ecx #x18000000) (cmp :ecx #x18000000)    ; OSXSAVE, AVX
+                  (mov :edi 43) (jne :exit)
+                  (xor :ecx :ecx) (xgetbv) (cmp :eax 7) (mov :edi 43) (jne :exit)
+                  (mov :eax 39) (syscall)
+                  (mov :ebp :eax)                                ; the process id
+                  (shl :rax 32)
+                  (mov :ebx ,pattern) (mov :ecx 64)
+                  (:label :fill)
+                  (add :rax #x01010101)
+                  (mov (@ :rbx) :rax) (add :rbx 8) (sub :ecx 1) (jne :fill)
+                  (lea :rax (@ :handler)) (mov (@ ,action) :rax)
+                  (mov :qword (@ ,(+ action 8)) #x04000004)      ; SA_SIGINFO SA_RESTORER
+                  (lea :rax (@ :restorer)) (mov (@ ,(+ action 16)) :rax)
+                  (mov :edi 10) (mov :esi ,action) (xor :edx :edx) (mov :r10d 8)
+                  (mov :eax 13) (syscall)
+                  ,@(ymm-moves t pattern)
+                  (mov :eax 57) (syscall)                        ; fork: the child checks its copy
+                  (test :eax :eax) (je :child)
+                  (mov :rdi :rax) (mov :esi ,status) (xor :edx :edx) (xor :r10d :r10d)
+                  (mov :eax 61) (syscall)
+                  (cmp :dword (@ ,status) 0) (mov :edi 3) (jne :exit)
+                  (mov :r12d 20000)
+                  (:label :round)
+                  (mov :eax 39) (syscall)
+                  (test :r12d 63) (jne :no-signal)
+                  (mov :edi :ebp) (mov :esi 10) (mov :eax 62) (syscall)
+                  (:label :no-signal)
+                  (call :check)
+                  (sub :r12d 1) (jne :round)
+                  (cmp :dword (@ ,count) 0) (mov :edi 4) (je :exit)
+                  (mov :edi 42)
+                  (:label :exit)
+                  (mov :eax 231) (syscall)
+                  (:label :child)
+                  (call :check) (xor :edi :edi) (jmp :exit)
+                  (:label :check)
+                  ,@(ymm-moves nil seen)
+                  (mov :ebx ,pattern) (mov :ecx 64)
+                  (:label :compare)
+                  (mov :rax (@ :rbx)) (cmp :rax (@ (+ :rbx ,(- seen pattern))))
+                  (mov :edi 1) (jne :exit)
+                  (add :rbx 8) (sub :ecx 1) (jne :compare)
+                  (ret)
+                  ;; RDX = the ucontext: UC_FP_XSTATE, FP_XSTATE_MAGIC1 and YMM0's high half
+                  (:label :handler)
+                  (mov :edi 2)
+                  (test :dword (@ :rdx) 1) (je :exit)
+                  (mov :rcx (@ (+ :rdx 224)))
+                  (cmp :dword (@ (+ :rcx 464)) #x46505853) (jne :exit)
+                  (mov :rax (@ (+ :rcx 576))) (cmp :rax (@ ,(+ pattern 16))) (jne :exit)
+                  (vzeroall)
+                  (add :dword (@ ,count) 1)
+                  (ret)
+                  (:label :restorer)
+                  (mov :eax 15) (syscall))
+                :origin #x401000 :enforce-pic nil)))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment #x401000 code)
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6))
+     #x401000)))
+
+(defun avx-output (cpu forms)
+  "What a boot with the QEMU CPU prints that runs FORMS with AVX-ELF's program in /bin/avx."
+  (boot-split
+   `((in-package "DJOS-CL-USER")
+     (djos-system::load-warm-modules :verbose nil)
+     (djos-system::write-file-bytes
+      "/bin/avx" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/avx")))
+     ,@forms)
+   :extra-files (list (cons "/extra/avx" (avx-elf)))
+   :qemu-arguments (list "-smp" "2" "-cpu" cpu) :timeout 300))
+
+(test avx-state-preserved
+  "D226: the kernel turns AVX on, and the whole YMM registers survive system calls, fork, signals and
+preemption in three ring-3 programs at once, and in four Lisp threads that spin with a value in YMM0
+while collections run and an interrupt's function zeroes the registers of each."
+  (let ((output
+          (avx-output
+           "max"
+           '((format t "~&AVX-ON ~S~%" (djos-system::avx?))
+             (let* ((gate (djos-system::%dma-allocate 4096))
+                    (programs (progn
+                                (djos-system::%mem-set32 gate 0)
+                                (mapcar (lambda (k) (declare (ignore k)) (djos-system::run-program "/bin/avx" :wait nil)) '(1 2 3))))
+                    (workers
+                      (mapcar (lambda (k)
+                                (djos-system::make-thread
+                                 (lambda ()
+                                   (djos-system::%lap ((:rdi gate :raw) (:rax k :raw)) (:rax :raw :pa nil)
+                                     (vmovq :xmm1 :rax)
+                                     (vinsertf128 :ymm0 :ymm1 :xmm1 1)
+                                     (lock (add :dword (@ (+ :rdi 4)) 1))
+                                     (:label :waiting)
+                                     (pause)
+                                     (cmp :dword (@ :rdi) 1)
+                                     (jne :waiting)
+                                     (vextractf128 :xmm1 :ymm0 1)
+                                     (vmovq :rax :xmm1)))))
+                              '(1001 1002 1003 1004)))
+                    (interrupted 0))
+               (wait-until (lambda () (= 4 (djos-system::%mem-ref32 (+ gate 4)))))
+               (dolist (worker workers)
+                 (djos-system::interrupt-thread
+                  worker (lambda ()
+                           (djos-system::%lap () nil (vzeroall))
+                           (djos-system::without-interrupts (incf interrupted)))))
+               (dotimes (k 20) (djos-system::%gc 0) (sleep 0.02))
+               (wait-until (lambda () (= interrupted 4)))
+               (djos-system::%mem-set32 gate 1)
+               (format t "~&AVX-LISP ~S~%" (mapcar #'djos-system::join-thread workers))
+               (format t "~&AVX-PROGRAMS ~S~%"
+                       (mapcar (lambda (p) (djos-system::process/exit-code (djos-system::process-wait p))) programs)))))))
+    (has output "AVX-ON T" "AVX-LISP (1001 1002 1003 1004)" "AVX-PROGRAMS (42 42 42)")))
+
+(test avx-absent
+  "D226: on a CPU without XSAVE the kernel leaves AVX off, and programs see that and run."
+  (let ((output (avx-output "qemu64"
+                            '((format t "~&AVX-ON ~S~%" (djos-system::avx?))
+                              (format t "~&AVX-PROGRAM ~S~%" (djos-system::run-program "/bin/avx"))))))
+    (has output "AVX-ON NIL" "AVX-PROGRAM 43")))
+
 (defun cost-elf ()
   "A static executable that times, with RDTSC, 100,000 getpid calls, and then 20,000 rounds of a
 getpid call and a write to each of 128 pages, and writes the cycles of each on standard output as

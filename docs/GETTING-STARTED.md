@@ -285,6 +285,9 @@ WHPX and Hyper-V work side by side. If QEMU stops with an error from `-accel whp
 the feature is off: enable it, or use `-Accel tcg`. QEMU may print
 `warning: Ignoring request for interrupt vector 0` under WHPX; you can ignore it.
 
+Both scripts give the guest all the features QEMU can (`-cpu max`), so programs can use
+AVX where the PC has it (DECISIONS.md D226); `(djos-system::avx?)` says whether it is on.
+
 The test suites follow the same rule. `run-tests.lisp --accel NAME` or
 `DJOS_QEMU_ACCEL` picks the accelerator, and the default is `whpx` on Windows and
 `tcg` elsewhere.

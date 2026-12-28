@@ -4437,3 +4437,36 @@ a question mark for what is not ASCII.
 **Alternatives.**
 - *Inconsolata at 20 pixels:* one bit a pixel leaves its strokes uneven here too, and it has no Greek but one letter.
 - *Terminus 10x20:* as clear, but 1,356 characters, without the sum, the product or the circled operators.
+
+## D226. AVX (D85, D135)
+
+**Problem.** DJOS saved only the x87 and SSE state of a thread, so it left AVX off (`CR4.OSXSAVE` clear), and no program could use
+it. QEMU's default CPU, which `run-qemu.ps1` gave DJOS, has no AVX at all.
+
+**Decision.** `:cpu-tables-load`, which every CPU runs, turns AVX on where CPUID offers XSAVE and AVX with its state at the standard
+offset 576: it sets `CR4.OSXSAVE` and writes 7 (x87, SSE, AVX) to `XCR0`. Interrupt field `:avx` then holds 1, and `(avx?)` says so
+in Lisp. On another CPU nothing changes but the size of the save areas.
+
+- **A save area** is 832 bytes (`+user-xsave-bytes+`), 64-byte aligned: FXSAVE64's 512 bytes, XSAVE's header, and the high halves of
+  YMM0-15. `save-float-state` and `restore-float-state` make all the kernel's saves: a thread switch, below the interrupt frame; ring
+  3's state at the top of its kernel stack; and `save-lisp-state`, for `interrupt-thread` and the stepper.
+- **FXSAVE64 stays**, and XSAVE64 and XRSTOR64 are given the mask 4, AVX alone. So the first 512 bytes are always whole and mean what
+  they did, for the runtime's code that reads and sets XMM registers there. With the mask 7, XSTATE_BV would say which of them count.
+- **After ring 3's state is saved**, `vzeroupper`: Lisp's SSE instructions do not pay for high halves, and later saves are shorter.
+- **Linux signals** have Linux's XSAVE frame: `UC_FP_XSTATE`, the two magics, the sizes and the state after the FXSAVE image.
+  `rt_sigreturn` takes the high halves from it, or zeroes them if the frame has none. `execve` zeroes them.
+- **Windows exceptions**: a program that goes on after one keeps its high halves, though a CONTEXT has no room for them; elsewhere
+  Windows' calling convention lets them go. `IsProcessorFeaturePresent` tells of XSAVE, AVX and AVX2.
+- **QEMU** gets `-cpu max` from the launchers and the tests, so DJOS sees the PC's own CPU.
+
+**Cost.** Under WHPX, against the same CPU with its AVX hidden: a thread switch takes 0.33 microseconds instead of 0.23, and a getpid
+call about 4,300 cycles instead of 4,100.
+
+**Limits.** AVX-512 stays off in XCR0, though CPUID may offer it: its state is 2.4 KB a save, and programs check XCR0. Every CPU is taken to
+be like the first. A CONTEXT has no XSTATE part, so a Windows handler cannot see or change the high halves. CLC does not generate AVX
+code; `%lap` can.
+
+**Alternatives.**
+- *XSAVE for all three parts, or XSAVEOPT or XSAVEC:* one instruction for two, but the runtime would have to respect XSTATE_BV
+  wherever it reads or writes an XMM register.
+- *Lazy switching by `CR0.TS`:* less to save, but a trap on first use, and a known leak between processes (CVE-2018-3665).

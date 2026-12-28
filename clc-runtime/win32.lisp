@@ -258,7 +258,7 @@ that gives :ENDED ends the thread (D151)."
     ;; a call that may call the program back, or the result of such a callback (D123)
     (cond ((= index #xFFFF) (%w-resume (list :result (%frame-word frame #.(djos-constants:frame-offset :r10))
                                              ;; XMM0, a floating-point result (D153)
-                                             (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160)))))
+                                             (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-xsave-bytes+) 160)))))
           ;; a Lisp callback of a foreign library's (D153): its id in RAX's high half, and XMM0-3 for its arguments
           ((and entry (eq (fourth entry) 'w-lisp-callback))
            (w-invoke 'w-lisp-callback
@@ -442,14 +442,16 @@ back.  RSP is the program's stack pointer: at a return address, or anywhere for 
 (defparameter +w-context-registers+ '#.(mapcar #'djos-constants:frame-offset '(:rax :rcx :rdx :rbx :rsp :rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15))
   "Where the kernel's frame has the 16 registers a CONTEXT keeps from its byte #x78, in their order.")
 
-(defun w-apply-context (context frame block)
-  "Set the thread's registers in FRAME and its x87/SSE state in BLOCK from CONTEXT, a CONTEXT's 1232 octets (D151)."
+(defun w-apply-context (context avx frame block)
+  "Set the thread's registers in FRAME and its x87/SSE state in BLOCK from CONTEXT, a CONTEXT's 1232 octets (D151),
+and its AVX state from AVX (USER-AVX-STATE)."
+  (user-avx-state-set block avx)
   (for-each-from #x78 8 +w-context-registers+
     (lambda (at register) (%frame-set frame register (u64 context at))))
   (%frame-set frame #.(djos-constants:frame-offset :rip) (u64 context #xF8))
   ;; RFLAGS: the bits a program may change, IF on
   (%frame-set frame #.(djos-constants:frame-offset :rflags) (logior #x202 (logand (little-endian-u32 context #x44) #xDD5)))
-  (let ((image (- block #.djos-constants:+user-fxsave-bytes+)))
+  (let ((image (- block #.djos-constants:+user-xsave-bytes+)))
     (for-each-in-range 0 #.djos-constants:+user-fxsave-bytes+
       (lambda (i)
         (%mem-set32 (+ image i) (little-endian-u32 context (+ #x100 i))))
@@ -469,7 +471,7 @@ the function, RCX RDX R8 R9 its arguments); or for the context the program goes 
     (let ((answer (catch '%w-stop (w-take (w-thread/to-program thread)))))
       (flet ((set-word (register value) (%frame-set frame register (ldb (byte 64 0) value))))
         (case (first answer)
-          (:resume (w-apply-context (second answer) frame *w-block*))
+          (:resume (w-apply-context (second answer) (third answer) frame *w-block*))
           (:call
            (destructuring-bind (function a b c d rsp &optional xmm) (rest answer)
              ;; floating-point arguments: the low 64 bits of XMM0-3 in the image the return to ring 3 loads (D153)

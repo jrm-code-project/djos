@@ -56,7 +56,7 @@
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "*UNWIND-FIELDS*" "UNWIND-OFFSET" "+UNWIND-BYTES+" "+UNWIND-WORDS+" "UNWIND-KIND"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+RAW-DOUBLE-LOCATION+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-AREA-BYTES+"
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+RAW-DOUBLE-LOCATION+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-XSAVE-BYTES+" "+XSAVE-HEADER-OFFSET+" "+AVX-STATE-OFFSET+" "+AVX-STATE-BYTES+" "+XSTATE-AVX+" "+USER-AREA-BYTES+"
            "+PE-CORE-MAGIC+"))
 
 (in-package "DJOS-CONSTANTS")
@@ -275,10 +275,19 @@ frame above the soft limit puts it back.")
   "THREADS.md 10: waiting until a word changes or a tick count passes (:WAIT-WORD).")
 (defconstant +thread-dead+ 5 "THREADS.md 10: finished; its area waits on the free list.")
 (defconstant +user-fxsave-bytes+ 512
-  "D85 (STRATEGY.md M11 step 4): ring 3's x87/SSE state, FXSAVE64's image, at the very top of a
-ring-3 thread's kernel stack, above its user frame.  Saved at every entry from ring 3 and restored
-at every exit to it, so Lisp, which keeps no float in XMM across a preemption, may use the
-registers in between.")
+  "The x87/SSE state, FXSAVE64's image: the start of a save area of +USER-XSAVE-BYTES+.")
+(defconstant +xsave-header-offset+ +user-fxsave-bytes+
+  "Offset in a save area of XSAVE's 64-byte header, whose first word, XSTATE_BV, has the bit
++XSTATE-AVX+ when the AVX state is not the initial one, all zero.")
+(defconstant +avx-state-offset+ 576
+  "Offset in a save area of the high halves of YMM0-15, 16 bytes each, as in every CPU's standard format.")
+(defconstant +avx-state-bytes+ 256 "The size of the high halves of YMM0-15.")
+(defconstant +xstate-avx+ 4 "The AVX state's bit in XCR0, XSTATE_BV and XSAVE's mask.")
+(defconstant +user-xsave-bytes+ (+ +avx-state-offset+ +avx-state-bytes+)
+  "D85, D226: a save area, 64-byte aligned: FXSAVE64's image, then XSAVE's header and the AVX state,
+unused without AVX.  Ring 3's is at the very top of a ring-3 thread's kernel stack, above its user
+frame.  Saved at every entry from ring 3 and restored at every exit to it, so Lisp, which keeps no
+float in XMM across a preemption, may use the registers in between.")
 (defconstant +tcb-pseudo-atomic-depth-offset+ #x100
   "Offset in the thread block of the number of pseudo-atomic sections the thread is in.")
 (defconstant +tcb-interrupt-pending-offset+ #x108
@@ -516,6 +525,7 @@ per layout."
     :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
     :klock-waiters 212                   ; D190: CPUs waiting for the kernel lock (32 bits)
     :gdtr 216                            ; the BSP's GDTR (10 bytes)
+    :avx 228                             ; D226: 1 when AVX is on, so save areas hold its state (32 bits)
     :card-base 232                       ; R12 (the biased card table), for the APs
     :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
     ;; device interrupts (D47; OS.md 4.1, HAL.md 6.4)
@@ -709,8 +719,8 @@ sets it (processes.lisp %FRAME-WORD).")
 
 (defconstant +frame-bytes+ 176 "The size of a frame laid out as *FRAME-FIELDS*.")
 
-(defconstant +user-area-bytes+ (+ +frame-bytes+ +user-fxsave-bytes+)
-  "D85: the top of a ring-3 thread's kernel stack that holds ring 3's state (the FXSAVE image, then
+(defconstant +user-area-bytes+ (+ +frame-bytes+ +user-xsave-bytes+)
+  "D85: the top of a ring-3 thread's kernel stack that holds ring 3's state (the save area, then
 below it the user frame), which no collection scans.")
 
 (defun frame-offset (field)

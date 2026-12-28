@@ -93,7 +93,7 @@ $arguments = @(
     '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
     '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
     '-drive', "file=$disk,format=raw",
-    '-accel', $Accel
+    '-accel', $Accel, '-cpu', 'max'     # the PC's own features (AVX, D226), not QEMU's plain default CPU
 )
 # QEMU does not wait for a client: what COM1 prints before one connects is lost to it
 $console = if ($SerialPort -gt 0) { "socket,id=console,host=127.0.0.1,port=$SerialPort,server=on,wait=off,nodelay=on" }

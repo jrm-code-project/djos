@@ -21,7 +21,7 @@
 (defun w-frame-context (frame block)
   "The CONTEXT of the program's thread whose registers are in the kernel's FRAME and the save area of BLOCK."
   (let ((c (zero-octets +w-context-bytes+))
-        (image (- block #.djos-constants:+user-fxsave-bytes+)))
+        (image (- block #.djos-constants:+user-xsave-bytes+)))
     (flet ((word (register) (ldb (byte 64 0) (%frame-word frame register))))
       (put-u32 c #x30 #x10000F)
       (for-each-in-range 0 #.djos-constants:+user-fxsave-bytes+
@@ -48,12 +48,13 @@
     (declare (ignore rsp))
     (w-return! (w-frame-context frame block))))
 
-(defun w-resume-at (context)
+(defun w-resume-at (context &optional avx)
   "The program's thread goes on in CONTEXT: every call of the program's that is done below its stack pointer is
-left, with the Lisp that waits in it."
+left, with the Lisp that waits in it.  AVX, from USER-AVX-STATE, is the rest of its YMM registers; where a
+function is entered or returns they hold nothing."
   (let* ((rsp (u64 context +w-context-rsp+))
          (tag (or (find-if (lambda (invoke) (<= (first invoke) rsp)) *w-invokes* :from-end t) (first *w-invokes*))))
-    (throw tag (list :resume context))))
+    (throw tag (list :resume context avx))))
 
 (defun w-stop-program (code reason)
   "End the program with the exit code CODE, saying REASON; from its Lisp thread."
@@ -265,11 +266,12 @@ on where one of them says, or ends with the exception's code."
         (let* ((area (w-area (+ 160 +w-context-bytes+ +w-context-bytes+ 16 80 16)))
                (context-at (+ area 160)) (caller-at (+ context-at +w-context-bytes+))
                (dispatcher (+ caller-at +w-context-bytes+ 16)) (pointers (+ dispatcher 80))
+               (avx (user-avx-state (third (first *w-invokes*))))   ; before a handler changes it
                (*w-low* area))
           (flet ((resume ()
                    (when (logtest (little-endian-u32 record 4) 1)
                      (w-stop-program #xC0000025 "it went on after an exception that does not allow it"))
-                   (w-resume-at (w-read context-at +w-context-bytes+))))
+                   (w-resume-at (w-read context-at +w-context-bytes+) avx)))
             (w-write area record)
             (w-write context-at context)
             (w-put-u64 pointers area) (w-put-u64 (+ pointers 8) context-at)

@@ -446,7 +446,9 @@ given, once it has claimed its memory or ended."
          (process (sb-ext:run-program
                    *qemu*
                    ;; -nic none: no default NIC, whose option ROM OVMF would load (network tests add theirs)
+                   ;; -cpu max: the launchers' CPU, unless ARGUMENTS name another (the last one counts)
                    (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
+                          "-cpu" "max"
                           "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
                           (append (and serial-port
                                        (list "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" serial-port)))

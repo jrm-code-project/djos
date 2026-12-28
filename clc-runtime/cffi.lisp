@@ -211,7 +211,7 @@ No user register selects a Lisp object or a kernel address."
           ((/= kind +process-frame-system-call+) nil)
           ((and (= number #xcf01) (= rip (+ (cffi-cage/trampoline-rip cage) 10)))
            (setf (cage-call/result call)
-                 (cons arg (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160)))
+                 (cons arg (%frame-word (- block #.djos-constants:+user-xsave-bytes+) 160)))
            nil)
           ((= number #xcf02)
            (if (minusp arg) 0 (call-with-mutex (cffi-cage/lock cage) (lambda () (cage-allocate cage arg)))))
@@ -581,12 +581,12 @@ mov r10, rcx; mov rax, index << 32 | #xCF05; syscall; ret.  The page is mapped w
 
 (defun user-xmm (block index)
   "The low 64 bits of XMM register INDEX of the ring-3 thread whose block is BLOCK, as it entered the kernel."
-  (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) (+ 160 (* 16 index)))))
+  (ldb (byte 64 0) (%frame-word (- block #.djos-constants:+user-xsave-bytes+) (+ 160 (* 16 index)))))
 
 (defun user-xmm-set (block index bits)
   "Set the low 64 bits of XMM register INDEX of the ring-3 thread whose block is BLOCK to BITS, the high ones to
 zero, in the FXSAVE image the return to ring 3 loads."
-  (let ((at (+ (- block #.djos-constants:+user-fxsave-bytes+) 160 (* 16 index))))
+  (let ((at (+ (- block #.djos-constants:+user-xsave-bytes+) 160 (* 16 index))))
     (%mem-set32 at (ldb (byte 32 0) bits))
     (%mem-set32 (+ at 4) (ldb (byte 32 32) bits))
     (%mem-set32 (+ at 8) 0)

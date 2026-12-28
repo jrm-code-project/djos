@@ -251,6 +251,12 @@ terminate and its handler."
                        "CODE (3 NIL)" (format nil "unhandled c0000005~%FILTER (3221225477 NIL)") (format nil "terminate: error 2~%TERMINATE (5 NIL)")
                        "FRAMES 0")))
 
+(test win32-avx
+  "D226: a Windows program sees AVX by CPUID, XCR0 and IsProcessorFeaturePresent, and keeps the whole of a YMM register
+when it goes on after a fault whose handler zeroes them."
+  (let ((output (boot-split (guest-run-forms '(("AVX" "/avx.exe"))) :extra-files (win32-fixture-files '("avx")) :timeout 300)))
+    (check-guest-lines output (format nil "AVX 1, features 1 1~%kept 1~%AVX (0 NIL)") "FRAMES 0")))
+
 (test win32-c++-library
   "D151: the same programs linked with Microsoft's C++ library in DLLs, taken from this Windows; C++ streams."
   (if (null (win32-library-files))

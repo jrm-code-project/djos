@@ -81,9 +81,10 @@ until the thread is in the ring, where collections find them."
                              (- block #.djos-constants:+user-area-bytes+)
                              (- block #.djos-constants:+frame-bytes+))))
               (%word-set (+ block #.(djos-constants:thread-offset :saved-context)) frame)
-              ;; First switch-in restores the same private x87/SSE state as later switches.
-              (let ((fx (- frame #.djos-constants:+user-fxsave-bytes+)))
-                (%words-fill fx #.(/ djos-constants:+user-fxsave-bytes+ 8) 0)
+              ;; First switch-in restores the same private save area as later switches
+              ;; (kernel-interrupts.lisp SWITCH-SAVE-AREA).
+              (let ((fx (logandc2 (- frame #.djos-constants:+user-xsave-bytes+) 63)))
+                (%words-fill fx #.(/ djos-constants:+user-xsave-bytes+ 8) 0)
                 (%mem-set32 fx #x37F)
                 (%mem-set32 (+ fx 24) #x1F80))
               (cond ((null pml4)
@@ -102,11 +103,11 @@ until the thread is in the ring, where collections find them."
                      (%word-set (+ frame #.(djos-constants:frame-offset :rsp)) block)
                      (%word-set (+ frame #.(djos-constants:frame-offset :ss)) #x10))
                     (t
-                     ;; ring 3: the frame lies below the user area's FXSAVE image (D85)
+                     ;; ring 3: the frame lies below the user area's save area (D85)
                      (%word-set (+ block #.(djos-constants:thread-offset :cr3)) pml4)
                      (%words-fill frame #.(/ djos-constants:+user-area-bytes+ 8) 0)
-                     (%mem-set32 (- block #.djos-constants:+user-fxsave-bytes+) #x37F)
-                     (%mem-set32 (+ (- block #.djos-constants:+user-fxsave-bytes+) 24) #x1F80)
+                     (%mem-set32 (- block #.djos-constants:+user-xsave-bytes+) #x37F)
+                     (%mem-set32 (+ (- block #.djos-constants:+user-xsave-bytes+) 24) #x1F80)
                      (%word-set (+ frame #.(djos-constants:frame-offset :rip)) rip)
                      (%word-set (+ frame #.(djos-constants:frame-offset :cs)) #x3B)   ; user code, RPL 3
                      (%word-set (+ frame #.(djos-constants:frame-offset :rflags)) #x202)
@@ -151,3 +152,27 @@ block, or 0."
   (%thread-create-any nil thread pml4 0 rsp fs-base
                       (- (%word (+ (current-thread-block) #.(djos-constants:thread-offset :control-stack-high)))
                          #.djos-constants:+user-area-bytes+)))
+
+;;; ---- ring 3's AVX state (D226)
+
+(defun avx? ()
+  "Whether the kernel turned AVX on: the CPU has it, and every save area keeps its state."
+  (= 1 (%mem-ref32 (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :avx)))))
+
+(defun user-avx-state (block)
+  "The high halves of YMM0-15, 256 octets, of the ring-3 thread whose block is BLOCK, as it entered the
+kernel; NIL when they are all zero, or without AVX."
+  (let ((area (- block #.djos-constants:+user-xsave-bytes+)))
+    (when (and (avx?) (logtest (%mem-ref32 (+ area #.djos-constants:+xsave-header-offset+)) #.djos-constants:+xstate-avx+))
+      (let ((b (make-array #.djos-constants:+avx-state-bytes+ :element-type '(unsigned-byte 8))))
+        (dotimes (i #.(/ djos-constants:+avx-state-bytes+ 4) b)
+          (put-u32 b (* 4 i) (%mem-ref32 (+ area #.djos-constants:+avx-state-offset+ (* 4 i)))))))))
+
+(defun user-avx-state-set (block octets)
+  "Have the ring-3 thread whose block is BLOCK return to ring 3 with OCTETS, as USER-AVX-STATE gives
+them, in the high halves of YMM0-15; NIL zeroes them."
+  (let ((area (- block #.djos-constants:+user-xsave-bytes+)))
+    (when octets
+      (dotimes (i #.(/ djos-constants:+avx-state-bytes+ 4))
+        (%mem-set32 (+ area #.djos-constants:+avx-state-offset+ (* 4 i)) (little-endian-u32 octets (* 4 i)))))
+    (%mem-set32 (+ area #.djos-constants:+xsave-header-offset+) (if octets #.djos-constants:+xstate-avx+ 0))))

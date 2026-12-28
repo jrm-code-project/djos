@@ -1127,8 +1127,12 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
 (define-win32 w-get-tick-count-64 ("kernel32.dll" "GetTickCount64") () "Milliseconds since DJOS started."
   (floor (* (get-internal-real-time) 1000) internal-time-units-per-second))
 (define-win32 w-processor-feature ("kernel32.dll" "IsProcessorFeaturePresent") ((feature :uint))
-  "Whether the processor has a feature: MMX, SSE, RDTSC, PAE, NX, SSE2 and CMPXCHG16B, which every x64 has."
-  (w-truth (member feature '(3 6 8 9 10 12 14))))
+  "Whether the processor has a feature: MMX, SSE, RDTSC, PAE, NX, SSE2 and CMPXCHG16B, which every x64 has; XSAVE
+and AVX, and AVX2 if CPUID has it, when the kernel turned AVX on."
+  (w-truth (or (member feature '(3 6 8 9 10 12 14))
+               (and (avx?)
+                    (or (member feature '(17 39))
+                        (and (= feature 40) (logbitp 5 (%cpuid 7 0 1))))))))
 (define-win32 w-get-system-info ("kernel32.dll" "GetSystemInfo" "GetNativeSystemInfo") (result)
   "The page size, the address range and the processors."
   (let ((b (zero-octets 48)))

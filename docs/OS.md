@@ -248,9 +248,8 @@ an IST entry is configured (4.3).
 
 ### 4.4 Context frame
 The frame pushed by `common_entry` has the layout of the saved context record
-(THREADS.md 9) except that the fxsave area is *not* saved by default; it is
-saved lazily only when the handler reschedules or calls `gc_entry`
-(section 6.2). A handler that uses SSE/AVX must save/restore state itself;
+(THREADS.md 9) except that the x87, SSE and AVX state is *not* saved by
+default; it is saved only when the handler reschedules (section 6.2). A handler that uses SSE/AVX must save/restore state itself;
 the runtime core never does.
 
 ### 4.5 Exceptions delivered to Lisp
@@ -403,10 +402,9 @@ thread's state (THREADS.md 10) maps to scheduler classes:
 Runs with `IF=0` and the CPU's run-queue lock held.
 
 1. Save callee-visible state of `old`: all GPRs except R12/R13, rflags, rsp,
-   return rip, into its context record (THREADS.md 9); mark `valid`. Save
-   fxsave state if the thread has used SSE since its last switch
-   (lazy: CR0.TS plus the `#NM` trap on first use; a thread's `fpu_owner`
-   bit is in `interrupt_flags` bit 8, reserved here).
+   return rip, into its context record (THREADS.md 9); mark `valid`. Always
+   save the x87, SSE and, where it is on, AVX state, in an area of 832 bytes
+   below the interrupt frame (DECISIONS.md D226).
 2. Store `old.state` as appropriate.
 3. Set `gs:[0x18] = new`; load R13 = `new`.
 4. Load `new`'s registers, rsp and rip; resume.

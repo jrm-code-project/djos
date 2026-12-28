@@ -59,7 +59,7 @@
                     (= (%frame-word frame #.(djos-constants:frame-offset :rip))
                        (+ 10 (linux-rpc/trampoline rpc))))
                (setf (linux-rpc/result rpc)
-                     (cons arg (%frame-word (- block #.djos-constants:+user-fxsave-bytes+) 160))))
+                     (cons arg (%frame-word (- block #.djos-constants:+user-xsave-bytes+) 160))))
               (t (return-from library-rendezvous nil)))
         (setf (linux-rpc/state rpc) :idle))))
   (when (eq :done (task-wait block nil (lambda () (not (eq (linux-rpc/state rpc) :idle)))))

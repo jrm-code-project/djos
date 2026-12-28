@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- AVX is on where the CPU has it (D226, 2026-12-27).
+  - `avx-state-preserved`: three ring-3 programs at once keep YMM0-15 over 20,000 system calls each, fork, and signals whose handler
+    zeroes them; four Lisp threads keep YMM0 while an interrupt's function zeroes it and collections run. `avx-absent`: on QEMU's
+    `qemu64` CPU AVX stays off, and the program sees that. `win32-avx`: a Windows program goes on after a fault with its register
+    whole; the same program prints the same on Windows.
+  - With XRSTOR64 taken out, or the exception path's high halves dropped, the first and the last of these fail.
+  - Passed under WHPX, now with `-cpu max`: the host suites, all of CLC-QEMU and CLC-SELFHOST (5,500 checks). The elevated Hyper-V scripts pass
+    (22, 29 and 11 checks; PCID is not offered here), and a probe there read XCR0 = 7 on each of 4 CPUs and ran the ring-3 program.
+  - Not run: CLC-ANSI, CLC-WINDOWS, `run-qemu.sh`, and any Intel or real hardware.
 - The root directory's Lisp files are simplified (2026-12-27).
   - Repeated kernel LAP is made by shared macros and generators (`each-cpu`, `evacuate-slots`, `flush-tlb`,
     `end-of-interrupt`, `running-guard` and others). The boot disk and the data disk share the writers of the GPT, the

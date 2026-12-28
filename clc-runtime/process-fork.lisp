@@ -147,17 +147,18 @@ on.  A \"#!\" script runs its interpreter."
             (maphash (lambda (fd value) (declare (ignore value)) (push fd closing)) (process/cloexec process))
             (dolist (fd closing) (fd-close process fd)))
           ;; the thread: the new address space (loaded at its next return to ring 3), registers,
-          ;; x87/SSE state and FS base
+          ;; x87, SSE and AVX state and FS base
           (%frame-set block #.(djos-constants:thread-offset :cr3) space)
           (%frame-set block #.(djos-constants:thread-offset :fs-base) 0)
           (dolist (offset '#.(mapcar #'djos-constants:frame-offset '(:rax :rcx :rdx :rbx :rbp :rsi :rdi :r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15))) (%frame-set frame offset 0))
           (%frame-set frame #.(djos-constants:frame-offset :rip) start)
           (%frame-set frame #.(djos-constants:frame-offset :rflags) #x202)
           (%frame-set frame #.(djos-constants:frame-offset :rsp) rsp)
-          (let ((image (- block #.djos-constants:+user-fxsave-bytes+)))
+          (let ((image (- block #.djos-constants:+user-xsave-bytes+)))
             (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4)) (%mem-set32 (+ image (* 4 i)) 0))
             (%mem-set32 image #x37F)                        ; FCW
             (%mem-set32 (+ image 24) #x1F80))               ; MXCSR
+          (user-avx-state-set block nil)
           ;; the old address space, once no thread runs in it
           (if (every (lambda (other) (thread-gone? (process-task/thread other))) others)
               (%address-space-free old)
@@ -348,11 +349,44 @@ running on that stack."
                    '(:r8 :r9 :r10 :r11 :r12 :r13 :r14 :r15 :rdi :rsi :rbp :rbx :rdx :rax :rcx :rsp :rip :rflags))
   "Offsets in the kernel frame ordered as the general registers and flags in Linux sigcontext.")
 
-(defun fxsave-image (block)
-  "The 512 bytes of ring 3's x87/SSE state, saved at the top of the thread's kernel stack."
-  (let ((b (make-array #.djos-constants:+user-fxsave-bytes+ :element-type '(unsigned-byte 8))))
-    (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4) b)
-      (put-u32 b (* 4 i) (%mem-ref32 (+ (- block #.djos-constants:+user-fxsave-bytes+) (* 4 i)))))))
+(defconstant +fp-xstate-magic1+ #x46505853
+  "Linux's FP_XSTATE_MAGIC1, at +FP-SW-BYTES+: an XSAVE area follows the FXSAVE image.")
+(defconstant +fp-xstate-magic2+ #x46505845 "Linux's FP_XSTATE_MAGIC2, the word after the XSAVE area.")
+(defconstant +fp-sw-bytes+ 464
+  "Offset in a signal frame's FXSAVE image of Linux's struct _fpx_sw_bytes: the magic, the size with the
+second magic, the state components (64 bits) and the XSAVE area's size.")
+(defconstant +uc-fp-xstate+ 1 "Linux's UC_FP_XSTATE in uc_flags: the signal frame has an XSAVE area.")
+(defconstant +user-xstate+ #.(logior 3 djos-constants:+xstate-avx+)
+  "The state components of a signal frame's XSAVE area: x87, SSE and AVX.")
+
+(defun signal-float-state (block)
+  "Ring 3's x87, SSE and AVX state as a Linux signal frame has it: the FXSAVE image, and with AVX (D226)
+the rest of the XSAVE area and the second magic."
+  (let ((b (zero-octets (if (avx?) #.(+ djos-constants:+user-xsave-bytes+ 4) #.djos-constants:+user-fxsave-bytes+))))
+    (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4))
+      (put-u32 b (* 4 i) (%mem-ref32 (+ (- block #.djos-constants:+user-xsave-bytes+) (* 4 i)))))
+    (when (avx?)
+      (let ((high (user-avx-state block)))
+        (put-u32 b +fp-sw-bytes+ +fp-xstate-magic1+)
+        (put-u32 b (+ +fp-sw-bytes+ 4) (length b))
+        (put-u64 b (+ +fp-sw-bytes+ 8) +user-xstate+)
+        (put-u32 b (+ +fp-sw-bytes+ 16) #.djos-constants:+user-xsave-bytes+)
+        (put-u64 b #.djos-constants:+xsave-header-offset+ (if high +user-xstate+ 3))
+        (when high (replace b high :start1 #.djos-constants:+avx-state-offset+))
+        (put-u32 b #.djos-constants:+user-xsave-bytes+ +fp-xstate-magic2+)))
+    b))
+
+(defun signal-avx-state (space fpstate image)
+  "The high halves of YMM0-15 in the signal frame's state at FPSTATE, whose FXSAVE image is IMAGE; NIL,
+all zero, when it has none, as Linux takes it."
+  (when (and (avx?)
+             (= (little-endian-u32 image +fp-sw-bytes+) +fp-xstate-magic1+)
+             (logtest (little-endian-u32 image (+ +fp-sw-bytes+ 8)) #.djos-constants:+xstate-avx+))
+    (let ((b (user-read space fpstate #.(+ djos-constants:+user-xsave-bytes+ 4))))
+      (and b
+           (= (little-endian-u32 b #.djos-constants:+user-xsave-bytes+) +fp-xstate-magic2+)
+           (logtest (little-endian-u32 b #.djos-constants:+xsave-header-offset+) #.djos-constants:+xstate-avx+)
+           (subseq b #.djos-constants:+avx-state-offset+ #.djos-constants:+user-xsave-bytes+)))))
 
 (defun push-signal-frame (task frame block signal action code address)
   "Builds Linux's rt_sigframe for SIGNAL on TASK's stack (its alternate stack for SA_ONSTACK) and
@@ -365,12 +399,13 @@ take it."
            (alternate (and (logtest flags +sa-onstack+) (/= (process-task/altstack-flags task) +ss-disable+)
                            (not (on-altstack? task rsp))))
            (top (if alternate (+ (process-task/altstack-sp task) (process-task/altstack-size task)) (- rsp 128)))
-           (fpstate (logandc2 (- top #.djos-constants:+user-fxsave-bytes+) 63))
+           (floats (signal-float-state block))
+           (fpstate (logandc2 (- top (length floats)) 63))
            (start (- (logandc2 (- fpstate 440) 15) 8))
            (b (zero-octets 440))
            (vector (%mem-ref32 (+ block #.(djos-constants:thread-offset :fault)))))
       (put-u64 b 0 restorer)                                  ; the handler's return address
-      (put-u64 b 8 6)                                         ; uc_flags: UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS
+      (put-u64 b 8 (if (avx?) (logior 6 +uc-fp-xstate+) 6))    ; uc_flags: UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS
       (replace b (altstack-bytes task rsp) :start1 24)        ; uc_stack
       (let ((i 0))
         (dolist (offset *sigcontext-registers*)
@@ -386,7 +421,7 @@ take it."
       (put-u32 b 312 signal)                                  ; siginfo: si_signo, si_errno, si_code
       (put-u32 b 320 (ldb (byte 32 0) code))
       (put-u64 b 328 address)                                 ; si_addr, or si_pid and si_uid
-      (unless (and (user-write space start b) (user-write space fpstate (fxsave-image block)))
+      (unless (and (user-write space start b) (user-write space fpstate floats))
         (process-end process nil +sigsegv+)
         (return-from push-signal-frame nil))
       (%frame-set frame #.(djos-constants:frame-offset :rip) handler)
@@ -443,7 +478,7 @@ goes to its handler (T), is dropped (T), or ends the process (NIL)."
              (push-signal-frame task frame block signal action (ldb (byte 32 0) +si-tkill+) (process/pid process))))))
 
 (defun sys-sigreturn (task frame block)
-  "rt_sigreturn: the registers, signal mask, alternate stack and x87/SSE state the signal frame at
+  "rt_sigreturn: the registers, signal mask, alternate stack and x87, SSE and AVX state the signal frame at
 the stack pointer saved, the handler's changes included.  The frame's vector slot tells the kernel
 to keep RAX as restored."
   (let* ((process (process-task/process task)) (space (process/space process))
@@ -468,7 +503,8 @@ to keep RAX as restored."
           (put-u32 image 24 (logand (little-endian-u32 image 24) #xFFFF))   ; MXCSR: no reserved bit, or FXRSTOR faults
           (put-u32 image 28 0)
           (dotimes (i #.(/ djos-constants:+user-fxsave-bytes+ 4))
-            (%mem-set32 (+ (- block #.djos-constants:+user-fxsave-bytes+) (* 4 i)) (little-endian-u32 image (* 4 i)))))))
+            (%mem-set32 (+ (- block #.djos-constants:+user-xsave-bytes+) (* 4 i)) (little-endian-u32 image (* 4 i))))
+          (user-avx-state-set block (signal-avx-state space fpstate image)))))
     (call-with-mutex
      (process/lock process)
      (lambda ()
