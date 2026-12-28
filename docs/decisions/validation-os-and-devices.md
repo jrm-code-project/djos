@@ -5,6 +5,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- TCP timeouts have a condition, and the USOCKET port its `timeout-error` (2026-12-28).
+  - Dexador 0.9.16 did not compile, for want of `usocket:timeout-error`. After most errors on a kept connection it sends the
+    request again, but not after a timeout, so the name alone would not do: `tcp-read`, `tcp-write` and `tcp-connect`
+    signal `tcp-timeout` when the peer keeps them waiting, and `usocket:timeout-error` is that type.
+  - `tcp-timeouts`: a slow read, a write to a closed window and an unanswered connect are timeouts; a reset is not.
+  - On an empty data disk that Dexador is quickloaded, fetches a page over HTTP and tells `tcp-timeout` from another error.
 - The console's 10x20 font (D225, 2026-12-27): 128 by 40 cells at 1280x800, the runlight in the last one.
   - The whole default run passes under WHPX: the host suites and CLC-QEMU (3,027 checks). `genesis-disk-listener` checks the
     grid, `graphics-bochs` the runlight's pixels, `console-unicode` glyphs bit for bit, DISK's `font-files` both font files.

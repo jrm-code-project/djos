@@ -62,7 +62,8 @@ which exists yet. STRATEGY.md puts networking at M9, after USB and hardening.
     duplicate acknowledgments, windows are scaled and a closed window is probed.
   - There is no window scaling, SACK, timestamps, TIME-WAIT, zero-window probe or listening. A
     segment for no connection is answered with RST.
-  - Connection failures signal errors (refused, reset, timed out).
+  - Connection failures signal errors (refused, reset, timed out). A peer that does not answer,
+    send or take data in time signals `tcp-timeout`, which `usocket:timeout-error` names.
 - **TCP streams.** `(open-tcp-stream host port)` is a binary stream of `(unsigned-byte 8)`, a
   `stream` struct with buffers both ways (64 KiB in, 16 KiB out). Output goes out on
   `finish-output`/`force-output`, which call a stream's new `flush-fn`, or when the buffer is

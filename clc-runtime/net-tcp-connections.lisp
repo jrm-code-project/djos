@@ -4,14 +4,21 @@
 
 (in-package "DJOS-SYSTEM")
 
+(define-condition tcp-timeout (simple-error)
+  ()
+  (:documentation "The peer of a TCP connection did not answer, send or take data in time.  An HTTP client must tell it from
+a connection that was closed: only then may it send its request again."))
+
 (defun tcp-check (tcb)
   "Signal any recorded connection failure on TCB with the remote address, port and reason."
   (let ((error (tcb/error tcb)))
     (when error
-      (error "TCP connection to ~A:~D ~A." (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)
-             (case error (:refused "refused") (:reset "reset by the peer") (:timed-out "timed out")
-               (:lost "was open when the system was saved, and is lost")
-               (t (string-downcase (string error))))))))
+      (error (if (eq error :timed-out) 'tcp-timeout 'simple-error)
+             :format-control "TCP connection to ~A:~D ~A."
+             :format-arguments (list (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)
+                                     (case error (:refused "refused") (:reset "reset by the peer") (:timed-out "timed out")
+                                       (:lost "was open when the system was saved, and is lost")
+                                       (t (string-downcase (string error)))))))))
 
 (defun forget-network ()
   "Called when an image starts, before *INTERFACE* is forgotten: the connections and listeners of the boot that
@@ -76,21 +83,22 @@ returns the number of bytes, once all of them are sent (not necessarily acknowle
                 ((net-wait (lambda () (call-with-tcb-lock tcb (lambda () (plusp (%tcp-room tcb)))))
                            (* 1000 timeout) (tcb/interface tcb))
                  (next i))
-                (t (error "TCP connection to ~A:~D: the peer's window stayed closed."
-                          (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb))))))))
+                (t (error 'tcp-timeout :format-control "TCP connection to ~A:~D: the peer's window stayed closed."
+                                       :format-arguments (list (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)))))))))
 
 (defun tcp-read (tcb buffer &key (start 0) (end (length buffer)) (timeout 30))
   "Reads into BUFFER from START to END what the connection TCB has received, waiting up to TIMEOUT
 seconds for the first byte; returns the number of bytes read, 0 at the end of the stream.
-Signals an error on timeout or a connection failure after buffered data has been consumed."
+Signals TCP-TIMEOUT if none comes, or an error on a connection failure after buffered data has been consumed."
   (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
     (let next ()
       (or (call-with-tcp tcb (lambda () (%tcp-read-ready tcb buffer start end)))
           (if (net-wait (lambda () (call-with-tcb-lock tcb (lambda () (%tcp-readable? tcb))))
                         (- deadline (get-internal-real-time)) (tcb/interface tcb))
               (next)
-              (error "TCP connection to ~A:~D: nothing received in ~D seconds."
-                     (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb) timeout))))))
+              (error 'tcp-timeout :format-control "TCP connection to ~A:~D: nothing received in ~D seconds."
+                                  :format-arguments (list (ip-address-string (tcb/remote tcb)) (tcb/remote-port tcb)
+                                                          timeout)))))))
 
 (defun %tcp-readable? (tcb)
   "With TCB locked, check for queued data, EOF or failure."

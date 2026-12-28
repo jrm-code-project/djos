@@ -448,6 +448,47 @@ connect signals it; so the handler can use the connection, close it and open ano
         (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer/socket peer))))
         (funcall (sock "SOCKET-CLOSE") listener)))))
 
+(test tcp-timeouts
+  "USOCKET:TIMEOUT-ERROR, by which Dexador tells a slow server from a connection to open again, is what a read, a write
+and a connect signal when the peer keeps them waiting, and not what a reset connection signals."
+  (require :sb-bsd-sockets)
+  (multiple-value-bind (listener port) (tcp-server-socket)
+    (let ((peers '()) (closed-port (unused-tcp-port)))
+      (unwind-protect
+           (let ((output
+                   (boot-split
+                    `((in-package "DJOS-CL-USER")
+                      ,@*connection-reset-forms*
+                      (load (make-string-input-stream ,(uiop:read-file-string (djos-build-file "ql-overrides/usocket/usocket.lisp"))))
+                      (djos-system::network-start)
+                      (flet ((connect (port)
+                               (funcall (find-symbol "SOCKET-CONNECT" "USOCKET") "10.0.2.2" port :timeout 1))
+                             (report (name function)
+                               (format t "~&~A ~S~%" name
+                                       (handler-case (progn (funcall function) :nothing)
+                                         (error (e) (list (typep e (find-symbol "TIMEOUT-ERROR" "USOCKET")) (princ-to-string e)))))))
+                        (let ((stream (connect ,port)))
+                          (funcall (fdefinition (list 'setf (find-symbol "SOCKET-OPTION" "USOCKET"))) 1 stream :receive-timeout)
+                          (report "SLOW-READ" (lambda () (read-byte stream)))
+                          (reset-connection (djos-system::tcp-stream/connection stream))
+                          (report "RESET-READ" (lambda () (read-byte stream))))
+                        (let ((c (djos-system::tcp-stream/connection (connect ,port))))
+                          (setf (djos-system::tcb/snd-wnd c) 0)
+                          (report "SLOW-WRITE" (lambda () (djos-system::tcp-write c #(1 2 3) :timeout 0))))
+                        ;; QEMU's user network on Windows drops this SYN; elsewhere the connection is refused
+                        (report "CONNECT" (lambda () (connect ,closed-port)))))
+                    :timeout 60 :qemu-arguments *qemu-network-arguments*
+                    :poll (lambda () (setq peers (tcp-serve listener peers))))))
+             (check-guest-lines output
+                                (format nil "SLOW-READ (T \"TCP connection to 10.0.2.2:~D: nothing received in 1 seconds.\")" port)
+                                (format nil "RESET-READ (NIL \"TCP connection to 10.0.2.2:~D reset by the peer.\")" port)
+                                (format nil "SLOW-WRITE (T \"TCP connection to 10.0.2.2:~D: the peer's window stayed closed.\")" port))
+             (is (or (search (format nil "CONNECT (T \"TCP connection to 10.0.2.2:~D timed out.\")" closed-port) output)
+                     (search (format nil "CONNECT (NIL \"TCP connection to 10.0.2.2:~D refused.\")" closed-port) output))
+                 "~A" (text-tail output)))
+        (dolist (peer peers) (ignore-errors (funcall (sock "SOCKET-CLOSE") (tcp-peer/socket peer))))
+        (funcall (sock "SOCKET-CLOSE") listener)))))
+
 (test tcp-background-timers
   "A silent fake NIC never ACKs. No NET-WAIT runs and another connection stays locked."
   (let ((output

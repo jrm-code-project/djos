@@ -1,8 +1,12 @@
 ;;; -*- mode: lisp; -*-
 (defpackage "USOCKET"
   (:use "COMMON-LISP")
-  (:export "SOCKET-CONNECT" "SOCKET-STREAM" "SOCKET-OPTION" "SOCKET-CLOSE"))
+  (:export "SOCKET-CONNECT" "SOCKET-STREAM" "SOCKET-OPTION" "SOCKET-CLOSE" "TIMEOUT-ERROR"))
 (in-package "USOCKET")
+
+(deftype timeout-error ()
+  "What DJOS's TCP signals when a peer is slow; Dexador sends a request again after any other error."
+  'djos-system::tcp-timeout)
 
 (defun socket-connect (host port &key timeout (element-type '(unsigned-byte 8)))
   "Open a binary TCP client connection with a connection deadline in seconds."
