@@ -56,7 +56,7 @@
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "*UNWIND-FIELDS*" "UNWIND-OFFSET" "+UNWIND-BYTES+" "+UNWIND-WORDS+" "UNWIND-KIND"
            "+FRAME-SYSTEM-CALL+" "+FRAME-EXCEPTION+" "+FRAME-SIGNAL+" "+FRAME-SIGRETURN+"
-           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+RAW-DOUBLE-LOCATION+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-XSAVE-BYTES+" "+XSAVE-HEADER-OFFSET+" "+AVX-STATE-OFFSET+" "+AVX-STATE-BYTES+" "+XSTATE-AVX+" "+USER-AREA-BYTES+"
+           "+FRAME-BYTES+" "+CPU-BLOCK-BYTES+" "+DEVICE-COUNTERS-OFFSET+" "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+" "+PTE-COPY-ON-WRITE+" "+PTE-DEVICE+" "+PTE-OWNED+" "+PTE-REGION+" "+USER-LIMIT+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+RAW-DOUBLE-LOCATION+" "+TLS-START+" "+TLS-SLOTS+" "+THREAD-STACK-BYTES+" "+STACK-SOFT-LIMIT-BYTES+" "+STACK-HANDLER-LIMIT-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-XSAVE-BYTES+" "+XSAVE-HEADER-OFFSET+" "+AVX-STATE-OFFSET+" "+AVX-STATE-BYTES+" "+XSTATE-AVX+" "+XSTATE-AVX-512+" "+XSTATE-COMPACT+" "+AVX-512-STATE-OFFSET+" "+AVX-512-STATE-BYTES+" "+USER-AREA-BYTES+"
            "+PE-CORE-MAGIC+"))
 
 (in-package "DJOS-CONSTANTS")
@@ -283,9 +283,17 @@ frame above the soft limit puts it back.")
   "Offset in a save area of the high halves of YMM0-15, 16 bytes each, as in every CPU's standard format.")
 (defconstant +avx-state-bytes+ 256 "The size of the high halves of YMM0-15.")
 (defconstant +xstate-avx+ 4 "The AVX state's bit in XCR0, XSTATE_BV and XSAVE's mask.")
-(defconstant +user-xsave-bytes+ (+ +avx-state-offset+ +avx-state-bytes+)
-  "D85, D226: a save area, 64-byte aligned: FXSAVE64's image, then XSAVE's header and the AVX state,
-unused without AVX.  Ring 3's is at the very top of a ring-3 thread's kernel stack, above its user
+(defconstant +xstate-avx-512+ #xE0
+  "The bits, as +XSTATE-AVX+, of AVX-512's three components: K0-7, the high halves of ZMM0-15, and ZMM16-31.")
+(defconstant +xstate-compact+ #x8000000000000000
+  "The bit of an XSAVE header's second word, XCOMP_BV, that says the area has XSAVEC's compact format.")
+(defconstant +avx-512-state-offset+ (+ +avx-state-offset+ +avx-state-bytes+)
+  "D228: offset in a save area of AVX-512's components, in XSAVEC's compact format, which is the same on
+every CPU; in the standard format they are where CPUID says, one after another (:CPU-TABLES-LOAD checks that).")
+(defconstant +avx-512-state-bytes+ (+ 64 512 1024) "The size of AVX-512's components, which have no gaps.")
+(defconstant +user-xsave-bytes+ (+ +avx-512-state-offset+ +avx-512-state-bytes+)
+  "D85, D226, D228: a save area, 64-byte aligned: FXSAVE64's image, then XSAVE's header, the AVX state and
+AVX-512's, unused where the CPU has none.  Ring 3's is at the very top of a ring-3 thread's kernel stack, above its user
 frame.  Saved at every entry from ring 3 and restored at every exit to it, so Lisp, which keeps no
 float in XMM across a preemption, may use the registers in between.")
 (defconstant +tcb-pseudo-atomic-depth-offset+ #x100
@@ -525,7 +533,8 @@ per layout."
     :idtr 200                            ; the BSP's IDTR (10 bytes), for the APs
     :klock-waiters 212                   ; D190: CPUs waiting for the kernel lock (32 bits)
     :gdtr 216                            ; the BSP's GDTR (10 bytes)
-    :avx 228                             ; D226: 1 when AVX is on, so save areas hold its state (32 bits)
+    :avx 228                             ; D226: the components beyond SSE that save areas hold (32 bits):
+                                         ; 0, +XSTATE-AVX+, or with +XSTATE-AVX-512+ too (D228)
     :card-base 232                       ; R12 (the biased card table), for the APs
     :trampoline 240                      ; the AP start-up page below 1 MiB, or 0
     ;; device interrupts (D47; OS.md 4.1, HAL.md 6.4)

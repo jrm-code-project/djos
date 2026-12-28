@@ -907,7 +907,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*nt-exports*) (*nt-images*) (*nt-stub-addresses*) (*nt-lisp-exports*) (*nt-stub-regions*)
     (*nt-alien-stacks*) (*nt-pool-free*) (*nt-pool-blocks*) (*nt-pool-regions*) (*nt-devices*)
     (*nt-completed-irps*) (*nt-messages*) (*nt-data*) (*nt-dpc-thread*) (*nt-timers*) (*nt-interrupts*)
-    (*random-key*) (*random-pool*) (*random-pool-position* . 0) (*random-since-reseed* . 0) (*random-entropy-source* . :none)
+    (*avx-512-standard-offset*) (*random-key*) (*random-pool*) (*random-pool-position* . 0) (*random-since-reseed* . 0) (*random-entropy-source* . :none)
     (*reported-failures*) (*console-next-pen*) (*console-parameter* . 0) (*hv-gpadl-problem*) (*identity-stamp* . -1)
     (*w-dragging*) (*w-image-drag*) (*w-last-press*) (*w-drop-targets*)
     (*w-screen*) (*w-windows*) (*w-attachments*) (*w-popups*) (*w-ports*) (*w-shared-frame* . 0) (*w-shared-programs*) (*w-realtime-base*) (*w-services*) (*w-pump*) (*w-net-sockets*) (*w-names*) (*w-waiters*) (*ps2-aux-byte*) (*ps2-keys*) (*mouse*) (*mouse-vector* . 0) (*w-mouse-buttons* . 0)

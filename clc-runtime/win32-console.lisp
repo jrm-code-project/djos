@@ -1128,8 +1128,9 @@ error 126 when there is none, or 193 when it cannot be loaded, which is reported
   (floor (* (get-internal-real-time) 1000) internal-time-units-per-second))
 (define-win32 w-processor-feature ("kernel32.dll" "IsProcessorFeaturePresent") ((feature :uint))
   "Whether the processor has a feature: MMX, SSE, RDTSC, PAE, NX, SSE2 and CMPXCHG16B, which every x64 has; XSAVE
-and AVX, and AVX2 if CPUID has it, when the kernel turned AVX on."
+and AVX, and AVX2 if CPUID has it, when the kernel turned AVX on; AVX-512F when it turned that on."
   (w-truth (or (member feature '(3 6 8 9 10 12 14))
+               (and (= feature 41) (avx-512?))
                (and (avx?)
                     (or (member feature '(17 39))
                         (and (= feature 40) (logbitp 5 (%cpuid 7 0 1))))))))

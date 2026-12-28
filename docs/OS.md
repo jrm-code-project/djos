@@ -248,7 +248,7 @@ an IST entry is configured (4.3).
 
 ### 4.4 Context frame
 The frame pushed by `common_entry` has the layout of the saved context record
-(THREADS.md 9) except that the x87, SSE and AVX state is *not* saved by
+(THREADS.md 9) except that the x87, SSE, AVX and AVX-512 state is *not* saved by
 default; it is saved only when the handler reschedules (section 6.2). A handler that uses SSE/AVX must save/restore state itself;
 the runtime core never does.
 
@@ -403,7 +403,7 @@ Runs with `IF=0` and the CPU's run-queue lock held.
 
 1. Save callee-visible state of `old`: all GPRs except R12/R13, rflags, rsp,
    return rip, into its context record (THREADS.md 9); mark `valid`. Always
-   save the x87, SSE and, where it is on, AVX state, in an area of 832 bytes
+   save the x87, SSE and, where they are on, AVX and AVX-512 state, in an area of 2,432 bytes
    below the interrupt frame (DECISIONS.md D226).
 2. Store `old.state` as appropriate.
 3. Set `gs:[0x18] = new`; load R13 = `new`.

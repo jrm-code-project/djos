@@ -425,6 +425,7 @@ a constant's name compiles to its value and the code is CASE's."
 (defconstant +at-secure+ 23 "Auxiliary vector tag for the secure execution indicator, supplied as zero.")
 (defconstant +at-random+ 25 "Auxiliary vector tag for the address of 16 random bytes on the initial stack.")
 (defconstant +at-execfn+ 31 "Auxiliary vector tag for the address of the executable pathname string.")
+(defconstant +at-minsigstksz+ 51 "Auxiliary vector tag for the least size of a signal handler's alternate stack.")
 
 ;; file systems
 (defconstant +statx-basic-stats+ #x7FF "statx mask covering the basic stat fields, excluding birth time.")

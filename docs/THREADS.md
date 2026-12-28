@@ -273,7 +273,7 @@ struct context {           /* 16-byte aligned */
   uint64_t rflags;                                   /* 0x88 */
   uint64_t valid;                                    /* 0x90 nonzero iff the record is current */
   uint64_t reserved;                                 /* 0x98 */
-  uint8_t  xsave[832];                               /* FXSAVE image, XSAVE header, AVX state (DECISIONS.md D226); 64-byte
+  uint8_t  xsave[2432];                              /* FXSAVE image, XSAVE header, AVX and AVX-512 state (D226, D228); 64-byte
                                                         aligned, so built below the record, not in it */
 };
 ```

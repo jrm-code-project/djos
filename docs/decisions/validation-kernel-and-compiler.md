@@ -5,6 +5,17 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- AVX-512 is on where the CPU has it (D228, 2026-12-27).
+  - `avx-512-state-preserved`: two ring-3 programs keep ZMM0-31 and K0-7 over 20,000 system calls each, fork, and signals whose
+    handler checks the frame's standard format and zeroes the registers, beside one that uses AVX alone; four Lisp threads keep
+    ZMM31 and K7 while an interrupt's function zeroes them and collections run. A signal frame that does not fit its alternate
+    stack ends the program. `avx-512-absent`: with AVX512F hidden only AVX is on. `win32-avx` also keeps a ZMM register over a
+    fault; the same program prints the same on Windows.
+  - With XRSTOR64 given the AVX component alone, the first of these fails.
+  - Passed under WHPX on a Ryzen AI 9 HX PRO 370: the host suites, all of CLC-QEMU and CLC-SELFHOST (5,718 checks). The elevated
+    Hyper-V scripts pass (22, 29 and 11 checks; PCID is not offered here), and a probe there read XCR0 = #xE7 on each of 4 CPUs
+    and ran the ring-3 program.
+  - Not run: CLC-ANSI, CLC-WINDOWS, and any Intel CPU, whose standard format has AVX-512 at other offsets, or real hardware.
 - The collector copies depth first (D227, 2026-12-27).
   - `collector-order`: lists built side by side come out with adjacent conses; data nested 100,000 deep, weak pointers and a
     circular list survive the collection of every generation. `collector-short-stack` does the same with a stack of one range.

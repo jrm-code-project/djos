@@ -252,10 +252,12 @@ terminate and its handler."
                        "FRAMES 0")))
 
 (test win32-avx
-  "D226: a Windows program sees AVX by CPUID, XCR0 and IsProcessorFeaturePresent, and keeps the whole of a YMM register
-when it goes on after a fault whose handler zeroes them."
+  "D226, D228: a Windows program sees AVX and AVX-512 by CPUID, XCR0 and IsProcessorFeaturePresent, and keeps the whole
+of a YMM and a ZMM register when it goes on after a fault whose handler zeroes them."
   (let ((output (boot-split (guest-run-forms '(("AVX" "/avx.exe"))) :extra-files (win32-fixture-files '("avx")) :timeout 300)))
-    (check-guest-lines output (format nil "AVX 1, features 1 1~%kept 1~%AVX (0 NIL)") "FRAMES 0")))
+    (check-guest-lines output (format nil "AVX 1, features 1 1~%kept 1~%AVX-512 ~:[0, feature 0~;1, feature 1~%kept 512 1~]~%AVX (0 NIL)"
+                                       (search "AVX-512 1" output))
+                       "FRAMES 0")))
 
 (test win32-c++-library
   "D151: the same programs linked with Microsoft's C++ library in DLLs, taken from this Windows; C++ streams."

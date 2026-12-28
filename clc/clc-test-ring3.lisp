@@ -422,30 +422,65 @@ preemption while Lisp threads compute with floats and collect on two CPUs (STRAT
 exit.  Under WHPX it costs about 6,700 alone and about 13,700 while the whole suite runs beside
 it, with or without global pages; neither WHPX nor TCG offers the guest PCID.")
 
-;;; the AVX state (D226)
+;;; the AVX and AVX-512 state (D226, D228)
 
 (defun ymm-moves (load? address)
   "Instructions that load YMM0-15 from the 512 bytes at ADDRESS, or with LOAD? false store them there."
   (mapcar (lambda (n)
-            (let ((register (intern (format nil "YMM~D" n) "KEYWORD")) (place `(@ ,(+ address (* 32 n)))))
+            (let ((register (numbered-register "YMM" n)) (place `(@ ,(+ address (* 32 n)))))
               (if load? `(vmovdqu ,register ,place) `(vmovdqu ,place ,register))))
           (integer-range 0 16)))
 
-(defun avx-elf ()
+(defun numbered-register (prefix n)
+  "The register PREFIX N, as :ZMM31."
+  (intern (format nil "~A~D" prefix n) "KEYWORD"))
+
+(defun zmm-moves (load? address)
+  "As YMM-MOVES, for ZMM0-31 and then the low 16 bits of K0-7: 2,064 bytes."
+  (append (mapcar (lambda (n)
+                    (let ((register (numbered-register "ZMM" n)) (place `(@ ,(+ address (* 64 n)))))
+                      (if load? `(vmovdqu64 ,register ,place) `(vmovdqu64 ,place ,register))))
+                  (integer-range 0 32))
+          (mapcar (lambda (n)
+                    (let ((register (numbered-register "K" n)) (place `(@ ,(+ address 2048 (* 2 n)))))
+                      (if load? `(kmovw ,register ,place) `(kmovw ,place ,register))))
+                  (integer-range 0 8))))
+
+(defun zmm-clear ()
+  "Instructions that zero ZMM0-31 and K0-7."
+  `((vzeroall)
+    ,@(mapcar (lambda (n) (let ((r (numbered-register "ZMM" n))) `(vpxorq ,r ,r ,r))) (integer-range 16 32))
+    ,@(mapcar (lambda (n) (let ((k (numbered-register "K" n))) `(kxorw ,k ,k ,k))) (integer-range 0 8))))
+
+(defun zmm-frame-check ()
+  "In a signal handler, with RCX = the frame's XSAVE area: ZMM16 and K0-3 are where CPUID says they are, and
+the area ends after ZMM31, with the second magic; else to :EXIT.  (Leaf #xD's own size for XCR0 is no measure: WHPX's
+guests see 576 whatever XCR0 holds.)  Clobbers RAX, RBX, RCX, RDX and RSI."
+  `((mov :rsi :rcx)
+    (mov :eax #xD) (mov :ecx 5) (cpuid)
+    (mov :eax (@ (+ :rsi :rbx))) (and :eax #xFFFF) (movzx :edx :word (@ #x600800)) (cmp :eax :edx) (jne :exit)
+    (mov :eax #xD) (mov :ecx 7) (cpuid)
+    (mov :rax (@ (+ :rsi :rbx))) (cmp :rax (@ ,(+ #x600000 (* 16 64)))) (jne :exit)
+    (add :ebx 1024)
+    (cmp (@ (+ :rsi 480)) :ebx) (jne :exit)
+    (cmp :dword (@ (+ :rsi :rbx)) #x46505845) (jne :exit)))
+
+(defun avx-elf (&key (components 6) (words 64) (moves #'ymm-moves) (clear '((vzeroall))) frame-check)
   "A static executable that fills YMM0-15 with a pattern of its process id and checks them in a forked
 child and after each of 20,000 getpid calls, every 64th followed by a signal whose handler checks the
 frame's high half of YMM0 and zeroes the registers.  Exits 42; 43 when CPUID and XCR0 offer no AVX; 1
-at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without a signal."
-  (let* ((pattern #x600000) (seen #x600200) (action #x600400) (count #x600500) (status #x600508)
+at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without a signal.  COMPONENTS are the
+bits it wants in XCR0; MOVES, CLEAR and FRAME-CHECK say which registers it uses, WORDS how many words they take."
+  (let* ((pattern #x600000) (seen #x600C00) (action #x601800) (count #x601900) (status #x601908)
          (code (lap:assemble
                 `((mov :eax 1) (cpuid)
                   (and :ecx #x18000000) (cmp :ecx #x18000000)    ; OSXSAVE, AVX
                   (mov :edi 43) (jne :exit)
-                  (xor :ecx :ecx) (xgetbv) (cmp :eax 7) (mov :edi 43) (jne :exit)
+                  (xor :ecx :ecx) (xgetbv) (and :eax ,components) (cmp :eax ,components) (mov :edi 43) (jne :exit)
                   (mov :eax 39) (syscall)
                   (mov :ebp :eax)                                ; the process id
                   (shl :rax 32)
-                  (mov :ebx ,pattern) (mov :ecx 64)
+                  (mov :ebx ,pattern) (mov :ecx ,words)
                   (:label :fill)
                   (add :rax #x01010101)
                   (mov (@ :rbx) :rax) (add :rbx 8) (sub :ecx 1) (jne :fill)
@@ -454,7 +489,7 @@ at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without 
                   (lea :rax (@ :restorer)) (mov (@ ,(+ action 16)) :rax)
                   (mov :edi 10) (mov :esi ,action) (xor :edx :edx) (mov :r10d 8)
                   (mov :eax 13) (syscall)
-                  ,@(ymm-moves t pattern)
+                  ,@(funcall moves t pattern)
                   (mov :eax 57) (syscall)                        ; fork: the child checks its copy
                   (test :eax :eax) (je :child)
                   (mov :rdi :rax) (mov :esi ,status) (xor :edx :edx) (xor :r10d :r10d)
@@ -475,8 +510,8 @@ at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without 
                   (:label :child)
                   (call :check) (xor :edi :edi) (jmp :exit)
                   (:label :check)
-                  ,@(ymm-moves nil seen)
-                  (mov :ebx ,pattern) (mov :ecx 64)
+                  ,@(funcall moves nil seen)
+                  (mov :ebx ,pattern) (mov :ecx ,words)
                   (:label :compare)
                   (mov :rax (@ :rbx)) (cmp :rax (@ (+ :rbx ,(- seen pattern))))
                   (mov :edi 1) (jne :exit)
@@ -489,7 +524,8 @@ at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without 
                   (mov :rcx (@ (+ :rdx 224)))
                   (cmp :dword (@ (+ :rcx 464)) #x46505853) (jne :exit)
                   (mov :rax (@ (+ :rcx 576))) (cmp :rax (@ ,(+ pattern 16))) (jne :exit)
-                  (vzeroall)
+                  ,@frame-check
+                  ,@clear
                   (add :dword (@ ,count) 1)
                   (ret)
                   (:label :restorer)
@@ -497,18 +533,49 @@ at a changed register, 2 after a bad signal frame, 3 for a bad child, 4 without 
                 :origin #x401000 :enforce-pic nil)))
     (djos-elf-image:elf-executable
      (list (djos-elf-image:elf-segment #x401000 code)
-           (djos-elf-image:elf-segment #x600000 #() :memory-size 4096 :flags 6))
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 8192 :flags 6))
+     #x401000)))
+
+(defun avx-512-elf ()
+  "AVX-ELF's program for ZMM0-31 and K0-7."
+  (avx-elf :components #xE6 :words 258 :moves #'zmm-moves :clear (zmm-clear) :frame-check (zmm-frame-check)))
+
+(defun small-altstack-elf (size)
+  "A static executable that takes a signal on an alternate stack of SIZE bytes, in the middle of its memory.
+Exits 42 from the handler."
+  (let ((action #x600000) (stack #x600100) (base #x602000))
+    (djos-elf-image:elf-executable
+     (list (djos-elf-image:elf-segment
+            #x401000
+            (lap:assemble
+             `((mov :qword (@ ,stack) ,base) (mov :qword (@ ,(+ stack 16)) ,size)
+               (mov :edi ,stack) (xor :esi :esi) (mov :eax 131) (syscall)   ; sigaltstack
+               (lea :rax (@ :handler)) (mov (@ ,action) :rax)
+               (mov :qword (@ ,(+ action 8)) #x0C000004)                      ; SA_SIGINFO SA_RESTORER SA_ONSTACK
+               (mov (@ ,(+ action 16)) :rax)
+               (mov :edi 10) (mov :esi ,action) (xor :edx :edx) (mov :r10d 8) (mov :eax 13) (syscall)
+               (mov :eax 39) (syscall)
+               (mov :edi :eax) (mov :esi 10) (mov :eax 62) (syscall)
+               (mov :edi 1) (mov :eax 231) (syscall)
+               (:label :handler)
+               (mov :edi 42) (mov :eax 231) (syscall))
+             :origin #x401000 :enforce-pic nil))
+           (djos-elf-image:elf-segment #x600000 #() :memory-size 32768 :flags 6))
      #x401000)))
 
 (defun avx-output (cpu forms)
-  "What a boot with the QEMU CPU prints that runs FORMS with AVX-ELF's program in /bin/avx."
+  "What a boot with the QEMU CPU prints that runs FORMS with AVX-ELF's program in /bin/avx, AVX-512-ELF's in
+/bin/avx512, and SMALL-ALTSTACK-ELF's with 2048 and 4096 bytes in /bin/altstack and /bin/bigstack."
   (boot-split
    `((in-package "DJOS-CL-USER")
      (djos-system::load-warm-modules :verbose nil)
-     (djos-system::write-file-bytes
-      "/bin/avx" (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes "/extra/avx")))
+     (dolist (name '("avx" "avx512" "altstack" "bigstack"))
+       (djos-system::write-file-bytes
+        (concatenate 'string "/bin/" name)
+        (map '(vector (unsigned-byte 8)) #'char-code (djos-system::file-bytes (concatenate 'string "/extra/" name)))))
      ,@forms)
-   :extra-files (list (cons "/extra/avx" (avx-elf)))
+   :extra-files (list (cons "/extra/avx" (avx-elf)) (cons "/extra/avx512" (avx-512-elf))
+                      (cons "/extra/altstack" (small-altstack-elf 2048)) (cons "/extra/bigstack" (small-altstack-elf 4096)))
    :qemu-arguments (list "-smp" "2" "-cpu" cpu) :timeout 300))
 
 (test avx-state-preserved
@@ -552,6 +619,67 @@ while collections run and an interrupt's function zeroes the registers of each."
                (format t "~&AVX-PROGRAMS ~S~%"
                        (mapcar (lambda (p) (djos-system::process/exit-code (djos-system::process-wait p))) programs)))))))
     (has output "AVX-ON T" "AVX-LISP (1001 1002 1003 1004)" "AVX-PROGRAMS (42 42 42)")))
+
+(test avx-512-state-preserved
+  "D228: where the CPU has AVX-512 the kernel turns it on, and ZMM0-31 and K0-7 survive as in
+AVX-STATE-PRESERVED, beside a program that uses only AVX.  A signal frame that does not fit its stack is SIGSEGV."
+  (let ((output
+          (avx-output
+           "max"
+           `((format t "~&AVX-512-ON ~S~%" (djos-system::avx-512?))
+             (when (djos-system::avx-512?)
+               (format t "~&ALTSTACKS ~S~%"
+                       (mapcar (lambda (path)
+                                 (multiple-value-list (djos-system::run-program path)))
+                               '("/bin/altstack" "/bin/bigstack")))
+               (let* ((gate (djos-system::%dma-allocate 4096))
+                      (programs (progn
+                                  (djos-system::%mem-set32 gate 0)
+                                  (mapcar (lambda (path) (djos-system::run-program path :wait nil))
+                                          '("/bin/avx512" "/bin/avx" "/bin/avx512"))))
+                      (workers
+                        (mapcar (lambda (k)
+                                  (djos-system::make-thread
+                                   (lambda ()
+                                     (djos-system::%lap ((:rdi gate :raw) (:rax k :raw)) (:rax :raw :pa nil)
+                                       (vpbroadcastq :zmm31 :rax)
+                                       (kmovw :k7 :eax)
+                                       (lock (add :dword (@ (+ :rdi 4)) 1))
+                                       (:label :waiting)
+                                       (pause)
+                                       (cmp :dword (@ :rdi) 1)
+                                       (jne :waiting)
+                                       (vextracti64x4 :ymm1 :zmm31 1)
+                                       (vextracti128 :xmm1 :ymm1 1)
+                                       (vmovq :rax :xmm1)
+                                       (kmovw :ecx :k7)
+                                       (shl :rcx 16)
+                                       (add :rax :rcx)))))
+                                '(1001 1002 1003 1004)))
+                      (interrupted 0))
+                 (wait-until (lambda () (= 4 (djos-system::%mem-ref32 (+ gate 4)))))
+                 (dolist (worker workers)
+                   (djos-system::interrupt-thread
+                    worker (lambda ()
+                             (djos-system::%lap () nil ,@(zmm-clear))
+                             (djos-system::without-interrupts (incf interrupted)))))
+                 (dotimes (k 20) (djos-system::%gc 0) (sleep 0.02))
+                 (wait-until (lambda () (= interrupted 4)))
+                 (djos-system::%mem-set32 gate 1)
+                 (format t "~&AVX-512-LISP ~S~%" (mapcar (lambda (w) (- (djos-system::join-thread w) (ash 1001 16) 1001)) workers))
+                 (format t "~&AVX-512-PROGRAMS ~S~%"
+                         (mapcar (lambda (p) (djos-system::process/exit-code (djos-system::process-wait p))) programs))))))))
+    (if (search "AVX-512-ON NIL" output)
+        (skip "this CPU, or QEMU's accelerator, has no AVX-512")
+        (has output "ALTSTACKS ((NIL 11) (42 NIL))" "AVX-512-ON T" "AVX-512-LISP (0 65537 131074 196611)" "AVX-512-PROGRAMS (42 42 42)"))))
+
+(test avx-512-absent
+  "D228: on a CPU with AVX alone the kernel turns only that on, and programs see that."
+  (let ((output (avx-output "max,-avx512f"
+                            '((format t "~&AVX-ON ~S ~S~%" (djos-system::avx?) (djos-system::avx-512?))
+                              (format t "~&AVX-PROGRAMS ~S~%"
+                                      (list (djos-system::run-program "/bin/avx") (djos-system::run-program "/bin/avx512")))))))
+    (has output "AVX-ON T NIL" "AVX-PROGRAMS (42 43)")))
 
 (test avx-absent
   "D226: on a CPU without XSAVE the kernel leaves AVX off, and programs see that and run."

@@ -4462,7 +4462,7 @@ in Lisp. On another CPU nothing changes but the size of the save areas.
 **Cost.** Under WHPX, against the same CPU with its AVX hidden: a thread switch takes 0.33 microseconds instead of 0.23, and a getpid
 call about 4,300 cycles instead of 4,100.
 
-**Limits.** AVX-512 stays off in XCR0, though CPUID may offer it: its state is 2.4 KB a save, and programs check XCR0. Every CPU is taken to
+**Limits.** AVX-512 stayed off here; D228 turns it on. Every CPU is taken to
 be like the first. A CONTEXT has no XSTATE part, so a Windows handler cannot see or change the high halves. CLC does not generate AVX
 code; `%lap` can.
 
@@ -4470,3 +4470,33 @@ code; `%lap` can.
 - *XSAVE for all three parts, or XSAVEOPT or XSAVEC:* one instruction for two, but the runtime would have to respect XSTATE_BV
   wherever it reads or writes an XMM register.
 - *Lazy switching by `CR0.TS`:* less to save, but a trap on first use, and a known leak between processes (CVE-2018-3665).
+
+## D228. AVX-512 (D226)
+
+**Problem.** D226 left AVX-512 off, so no program could use ZMM registers, XMM16-31 or the opmask registers K0-7, on PCs that have them.
+Its three state components lie at offsets 1088 to 2687 in Intel's standard XSAVE format and 832 to 2431 in AMD's.
+
+**Decision.** `:cpu-tables-load` also writes AVX-512's bits (`+xstate-avx-512+`, #xE0) to `XCR0` where CPUID offers AVX512F, the
+three components in `XCR0` and XSAVEC, and the components have their usual sizes and follow one another in the standard format.
+Interrupt field `:avx` now holds the components saved: 0, 4 or #xE4. `(avx-512?)` tells in Lisp. A CPU with AVX alone runs as in D226.
+
+- **A save area** is 2,432 bytes on every CPU. With AVX-512, XSAVEC64 writes it in the compact format, whose layout is the same on Intel
+  and AMD and whose AVX part is where it was. FXSAVE64 still writes the first 512 bytes. XSAVEC writes no component that is
+  unused, so a thread that never touched AVX-512 costs what it did.
+- **After ring 3's state is saved**, if it used AVX-512, XRSTOR64 from `:entry-initial-state` makes those registers initial, so that thread
+  switches in the kernel need not save them. VZEROUPPER does not reach ZMM16-31 and K0-7.
+- **Linux signals** have the standard format, as CPUID describes it to programs: `signal-float-state` and `signal-avx-state` convert.
+  The frame grows to about 3 KB, more than the 2,048 bytes of the old `MINSIGSTKSZ`, so programs get `AT_MINSIGSTKSZ`, as on Linux.
+- **Windows exceptions** keep the whole state, as in D226; `IsProcessorFeaturePresent` tells of AVX512F.
+
+**Cost.** None measured under WHPX, against the same CPU with its AVX-512 hidden: about 3.2 million thread switches a second and
+3,700 cycles a getpid call in both, also between threads that hold a value in ZMM31.
+
+**Limits.** A CPU with AVX-512 but without XSAVEC (Knights Landing) gets AVX alone. An alternate signal stack of 2,048 bytes is accepted, as
+before, but cannot take a frame; the program then ends by SIGSEGV, as on Linux (before, a frame too large ran past the stack's end). Under WHPX the size CPUID leaf #xD gives for the
+current `XCR0` stays at 576 bytes, whatever `XCR0` holds; DJOS does not use it. CLC does not generate AVX-512 code; `%lap` can.
+
+**Alternatives.**
+- *XSAVE in the standard format:* no conversion for signals, but 2,688 bytes, two layouts for the kernel, and every component written.
+- *XSAVEOPT:* it also skips a component unchanged since the last XRSTOR from the same address. Save areas lie on stacks, where
+  something else may have been written there since.

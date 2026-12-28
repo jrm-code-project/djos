@@ -150,19 +150,27 @@ to the caller, never falling through to SEND-IPI."
   "What STEP-ENTRY pushes below RBP: RFLAGS and *LISP-CALL-REGISTERS*.")
 
 (defun save-float-state (base name)
-  "Save the x87, SSE and (D226) AVX state in the save area (+USER-XSAVE-BYTES+) at the register BASE,
-which is 64-byte aligned and neither RAX nor RDX.  NAME makes the label unique.  Clobbers RAX, RDX
-and the flags.  FXSAVE64 writes the x87/SSE part, always whole, which XSAVE need not."
-  (let ((done (intern (format nil "~A-FLOATS-SAVED" name) "KEYWORD")))
+  "Save the x87, SSE and (D226, D228) AVX and AVX-512 state in the save area (+USER-XSAVE-BYTES+) at the register BASE,
+which is 64-byte aligned and neither RAX nor RDX.  NAME makes the labels unique.  Clobbers RAX, RDX
+and the flags.  FXSAVE64 writes the x87/SSE part, always whole, which XSAVE need not.  XSAVEC, which every
+CPU with AVX-512 has, writes no component that is unused; XSAVEOPT would also skip one unchanged since the last
+XRSTOR from the same address, which the stack may have overwritten."
+  (let ((done (intern (format nil "~A-FLOATS-SAVED" name) "KEYWORD"))
+        (compact (intern (format nil "~A-FLOATS-COMPACT" name) "KEYWORD")))
     `((fxsave64 (@ ,base))
       (cmp :dword ,(interrupt-field :avx) 0)
       (je ,done)
       ;; XSAVE keeps the header's other bits, and XRSTOR faults on one
       ,@(mapcar (lambda (k) `(mov :qword (@ (+ ,base ,(+ +xsave-header-offset+ (* 8 k)))) 0))
                 (integer-range 0 8))
-      (mov :eax ,+xstate-avx+)
+      (mov :eax ,(interrupt-field :avx))
       (xor :edx :edx)
+      (test :eax ,+xstate-avx-512+)
+      (jne ,compact)
       (xsave64 (@ ,base))
+      (jmp ,done)
+      (:label ,compact)
+      (xsavec64 (@ ,base))
       (:label ,done))))
 
 (defun restore-float-state (base name)
@@ -171,18 +179,24 @@ and the flags.  FXSAVE64 writes the x87/SSE part, always whole, which XSAVE need
     `((fxrstor64 (@ ,base))
       (cmp :dword ,(interrupt-field :avx) 0)
       (je ,done)
-      (mov :eax ,+xstate-avx+)
+      (mov :eax ,(interrupt-field :avx))
       (xor :edx :edx)
       (xrstor64 (@ ,base))
       (:label ,done))))
 
-(defun clear-user-avx (name)
-  "After ring 3's state is saved: zero the high halves of the YMM registers, so that Lisp's SSE code
-does not pay for them.  NAME makes the label unique.  Clobbers the flags."
+(defun clear-user-avx (base name)
+  "After ring 3's state is saved at the register BASE: zero the high halves of the YMM registers, so that
+Lisp's SSE code does not pay for them, and AVX-512's registers if ring 3 used them, so that a thread switch
+need not save them.  In the entry text.  NAME makes the label unique.  Clobbers RAX, RDX and the flags."
   (let ((done (intern (format nil "~A-AVX-CLEARED" name) "KEYWORD")))
     `((cmp :dword ,(interrupt-field :avx) 0)
       (je ,done)
       (vzeroupper)
+      (test :byte (@ (+ ,base ,+xsave-header-offset+)) ,+xstate-avx-512+)
+      (je ,done)
+      (mov :eax ,+xstate-avx-512+)
+      (xor :edx :edx)
+      (xrstor64 (@ :entry-initial-state))
       (:label ,done))))
 
 (defun switch-save-area (register)
@@ -193,7 +207,7 @@ does not pay for them.  NAME makes the label unique.  Clobbers the flags."
 
 (defun save-lisp-state (name)
   "D135, D196: code for a stub that calls Lisp on top of an interrupted Lisp thread: saves the values
-buffer and the x87, SSE and AVX state under RSP and leaves RSP aligned.  NAME makes the labels unique.
+buffer and SAVE-FLOAT-STATE's state under RSP and leaves RSP aligned.  NAME makes the labels unique.
 Clobbers RAX, RCX, RDX, RSI and RDI."
   (let ((pack (intern (format nil "~A-PACK-FX" name) "KEYWORD")))
     `((sub :rsp ,(* 8 +values-slots+))
@@ -765,7 +779,7 @@ world."
     (mov :qword (@ (+ :rsp ,(frame-offset :vector))) ,+frame-exception+)
     (jmp :syscall-common)
     (:label :irq-return-user-good)
-    ;; ring 3's x87, SSE and AVX state and FS base (STRATEGY.md M11 step 4, D226); the frame keeps the registers
+    ;; ring 3's x87, SSE, AVX and AVX-512 state and FS base (STRATEGY.md M11 step 4, D226); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
     (sub :rcx ,+user-xsave-bytes+)
     ,@(restore-float-state :rcx "USER")
@@ -992,7 +1006,7 @@ and the last of the way back."
     (push :rcx)
     (mov :rcx :rax)
     ,@(save-float-state :rcx "ENTRY")    ; ring 3's
-    ,@(clear-user-avx "ENTRY")
+    ,@(clear-user-avx :rcx "ENTRY")
     (mov :rax :rcx)
     (pop :rcx)
     (sub :rax :rcx)
@@ -1048,7 +1062,7 @@ and the last of the way back."
     ,@(save-frame-registers)
     (lea :rcx (@ (+ :rsp ,+frame-bytes+)))
     ,@(save-float-state :rcx "SYSCALL")
-    ,@(clear-user-avx "SYSCALL")
+    ,@(clear-user-avx :rcx "SYSCALL")
     (lea :rax (@ :entry-mxcsr))
     (ldmxcsr (@ :rax))
     (lea :rax (@ :syscall-common))
@@ -1066,6 +1080,9 @@ and the last of the way back."
     (:align 8)
     (:label :entry-mxcsr)                ; MXCSR's power-on value: every exception masked, nearest
     (:data :byte #x80 #x1F 0 0 0 0 0 0)
+    (:align 64)
+    (:label :entry-initial-state)        ; an XSAVE area whose header says every component is initial
+    (:data :byte ,@(make-list +avx-state-offset+ :initial-element 0))
     (:label :entry-targets)              ; filled by PER-CPU-SETUP
     (:data :byte ,@(make-list (* 8 256) :initial-element 0))
     (:label :entry-text-end)))

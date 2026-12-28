@@ -153,26 +153,42 @@ block, or 0."
                       (- (%word (+ (current-thread-block) #.(djos-constants:thread-offset :control-stack-high)))
                          #.djos-constants:+user-area-bytes+)))
 
-;;; ---- ring 3's AVX state (D226)
+;;; ---- ring 3's AVX and AVX-512 state (D226, D228)
 
 (defun avx? ()
   "Whether the kernel turned AVX on: the CPU has it, and every save area keeps its state."
-  (= 1 (%mem-ref32 (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :avx)))))
+  (/= 0 (saved-components)))
+
+(defun avx-512? ()
+  "Whether the kernel turned AVX-512 on, as AVX?."
+  (logtest (saved-components) #.djos-constants:+xstate-avx-512+))
+
+(defun saved-components ()
+  "The state components beyond SSE that a save area holds, as their bits in XCR0."
+  (%mem-ref32 (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :avx))))
 
 (defun user-avx-state (block)
-  "The high halves of YMM0-15, 256 octets, of the ring-3 thread whose block is BLOCK, as it entered the
-kernel; NIL when they are all zero, or without AVX."
-  (let ((area (- block #.djos-constants:+user-xsave-bytes+)))
-    (when (and (avx?) (logtest (%mem-ref32 (+ area #.djos-constants:+xsave-header-offset+)) #.djos-constants:+xstate-avx+))
-      (let ((b (make-array #.djos-constants:+avx-state-bytes+ :element-type '(unsigned-byte 8))))
-        (dotimes (i #.(/ djos-constants:+avx-state-bytes+ 4) b)
-          (put-u32 b (* 4 i) (%mem-ref32 (+ area #.djos-constants:+avx-state-offset+ (* 4 i)))))))))
+  "The AVX and AVX-512 state of the ring-3 thread whose block is BLOCK, as it entered the kernel: its save
+area from XSAVE's header on, as far as it is used.  A component whose bit in the first octet is clear is all
+zero, whatever its octets are.  NIL when every component is, or without AVX."
+  (let* ((header (+ (- block #.djos-constants:+user-xsave-bytes+) #.djos-constants:+xsave-header-offset+))
+         (used (if (avx?) (logand (%mem-ref32 header) (saved-components)) 0)))
+    (unless (zerop used)
+      (let ((b (make-array (avx-state-size used) :element-type '(unsigned-byte 8))))
+        (dotimes (i (ash (length b) -2) b)
+          (put-u32 b (* 4 i) (%mem-ref32 (+ header (* 4 i)))))))))
+
+(defun avx-state-size (components)
+  "The octets of a USER-AVX-STATE that uses COMPONENTS."
+  (if (logtest components #.djos-constants:+xstate-avx-512+)
+      #.(- djos-constants:+user-xsave-bytes+ djos-constants:+xsave-header-offset+)
+      #.(- djos-constants:+avx-512-state-offset+ djos-constants:+xsave-header-offset+)))
 
 (defun user-avx-state-set (block octets)
   "Have the ring-3 thread whose block is BLOCK return to ring 3 with OCTETS, as USER-AVX-STATE gives
-them, in the high halves of YMM0-15; NIL zeroes them."
-  (let ((area (- block #.djos-constants:+user-xsave-bytes+)))
-    (when octets
-      (dotimes (i #.(/ djos-constants:+avx-state-bytes+ 4))
-        (%mem-set32 (+ area #.djos-constants:+avx-state-offset+ (* 4 i)) (little-endian-u32 octets (* 4 i)))))
-    (%mem-set32 (+ area #.djos-constants:+xsave-header-offset+) (if octets #.djos-constants:+xstate-avx+ 0))))
+them, as its AVX and AVX-512 state; NIL zeroes it."
+  (let ((header (+ (- block #.djos-constants:+user-xsave-bytes+) #.djos-constants:+xsave-header-offset+)))
+    (if octets
+        (dotimes (i (ash (length octets) -2))
+          (%mem-set32 (+ header (* 4 i)) (little-endian-u32 octets (* 4 i))))
+        (%mem-set32 header 0))))

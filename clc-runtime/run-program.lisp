@@ -41,7 +41,8 @@ included."
                   space (cons path arguments) environment
                   (list +at-phdr+ phdr +at-phent+ 56 +at-phnum+ phnum +at-pagesz+ #.djos-constants:+hw-page-bytes+
                         +at-base+ interp-base +at-flags+ 0 +at-entry+ entry +at-uid+ 0 +at-euid+ 0
-                        +at-gid+ 0 +at-egid+ 0 +at-secure+ 0 +at-hwcap+ (%cpuid 1 0 3) +at-clktck+ 100)
+                        +at-gid+ 0 +at-egid+ 0 +at-secure+ 0 +at-hwcap+ (%cpuid 1 0 3) +at-clktck+ 100
+                        +at-minsigstksz+ (signal-stack-size))
                   exe stack-top))
             (stack-protection (if exec-stack 7 3)))
         ;; PT_GNU_STACK: the stack's pages mapped so far get its protection too

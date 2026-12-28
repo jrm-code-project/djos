@@ -209,8 +209,8 @@ state-changing operations end in `!`, predicates end in `?`.
 - Control registers: CR0, CR3, CR4, CR8 (unused: TPR is not used), XCR0.
   Standard values are written once at boot and identical on every CPU
   (BOOT.md 7.4); changes later are `hal:` calls that run on all CPUs by IPI.
-- **FPU/SIMD state.** x87, SSE and AVX, in an area of 832 bytes (DECISIONS.md
-  D226; no AVX-512); saved below the thread's interrupt frame on a context switch; kernel-mode
+- **FPU/SIMD state.** x87, SSE, AVX and AVX-512, in an area of 2,432 bytes (DECISIONS.md
+  D226, D228); saved below the thread's interrupt frame on a context switch; kernel-mode
   Lisp code uses SSE2 for floats and so state is **always** saved, no lazy
   FPU switching. Interrupt handlers that use SIMD registers (none of the
   raw handlers do) must save and restore them explicitly.
