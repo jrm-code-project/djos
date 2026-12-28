@@ -165,7 +165,7 @@ buffer and the x87/SSE state under RSP and leaves RSP aligned.  NAME makes the l
       ;; The GC rewrites ambiguous stack roots. Expand the aligned FXSAVE64 image
       ;; backwards into fixnums so arbitrary XMM bits cannot look like pointers.
       (sub :rsp ,(* 2 +user-fxsave-bytes+))
-      (:data :byte #x48 #x0F #xAE #x04 #x24) ; fxsave64 [rsp]
+      (fxsave64 (@ :rsp))
       (mov :ecx ,(/ +user-fxsave-bytes+ 4))
       (:label ,pack)
       (sub :ecx 1)
@@ -189,7 +189,7 @@ RAX, RCX, RSI and RDI; RSP is then below RBP - BELOW."
       (add :ecx 1)
       (cmp :ecx ,(/ +user-fxsave-bytes+ 4))
       (jb ,unpack)
-      (:data :byte #x48 #x0F #xAE #x0C #x24) ; fxrstor64 [rsp]
+      (fxrstor64 (@ :rsp))
       (lea :rsi (@ (+ :rbp ,(- (+ below (* 8 +values-slots+))))))
       (lea :rdi (@ (+ :r13 ,+values-offset+)))
       (mov :ecx ,+values-slots+)
@@ -620,7 +620,7 @@ world."
     (jmp :irq-switch-keep)
     ;; nothing else can run: a thread that blocked keeps waiting on the idle thread
     (:label :irq-switch-busy)
-    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF) ; fxsave64 [rsp-512]
+    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
     (mov (@ (+ :rax ,(thread-offset :saved-context))) :rsp)
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (mov :rcx ,(cpu-field :idle-thread))
@@ -636,7 +636,7 @@ world."
     (je :irq-switch-claim)
     ;; The aligned IRQ frame is the GC scan floor. Save below it only after the
     ;; last call on this stack, while SCHED-LOCK still owns both contexts.
-    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF) ; fxsave64 [rsp-512]
+    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
     (mov :qword (@ (+ :rax ,(thread-offset :cpu))) 0)
     (:label :irq-switch-claim)
     (mov :rdx ,(cpu-field :self))
@@ -651,7 +651,7 @@ world."
     (flush-tlb :rdx)
     (:label :irq-switch-tlb-current)
     (mov :rsp (@ (+ :rcx ,(thread-offset :saved-context))))
-    (:data :byte #x48 #x0F #xAE #x8C #x24 #x00 #xFE #xFF #xFF) ; fxrstor64 [rsp-512]
+    (fxrstor64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
     (call :sched-unlock)
     (jmp :irq-return)
     (:label :irq-switch-stop)
@@ -715,7 +715,7 @@ world."
     (:label :irq-return-user-good)
     ;; ring 3's x87/SSE state and FS base (STRATEGY.md M11 step 4); the frame keeps the registers
     (mov :rcx (@ (+ :rdi ,(thread-offset :control-stack-high))))
-    (:data :byte #x48 #x0F #xAE #x89 #x00 #xFE #xFF #xFF)   ; fxrstor64 [rcx-512]
+    (fxrstor64 (@ (+ :rcx ,(- +user-fxsave-bytes+))))
     (mov :rax (@ (+ :rdi ,(thread-offset :fs-base))))
     (mov :rdx :rax)
     (shr :rdx 32)
@@ -927,7 +927,7 @@ and the last of the way back."
     (je :entry-kernel)
     ;; from ring 3: the kernel's GS and CR3, then RAX bytes (to the frame's end) move from the
     ;; entry stack (or IST 1) to the top of the running thread's kernel stack
-    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (swapgs)
     (add :eax 32)
     (mov ,(cpu-field :entry-scratch) :rdx)
     (mov :rcx :rax)
@@ -935,7 +935,7 @@ and the last of the way back."
     (mov :cr3 :rax)
     (mov :rax ,(cpu-field :current-thread))
     (mov :rax (@ (+ :rax ,(thread-offset :control-stack-high))))
-    (:data :byte #x48 #x0F #xAE #x80 #x00 #xFE #xFF #xFF)   ; fxsave64 [rax-512]: ring 3's x87/SSE
+    (fxsave64 (@ (+ :rax ,(- +user-fxsave-bytes+)))) ; ring 3's x87/SSE
     (sub :rax ,+user-fxsave-bytes+)
     (sub :rax :rcx)
     (:label :entry-copy)
@@ -947,7 +947,7 @@ and the last of the way back."
     (mov :rdx ,(cpu-field :entry-scratch))
     (mov :rsp :rax)
     (lea :rcx (@ :entry-mxcsr))
-    (:data :byte #x0F #xAE #x11)         ; ldmxcsr [rcx]: Lisp's floats round as it expects
+    (ldmxcsr (@ :rcx))                   ; Lisp's floats round as it expects
     ;; [RSP] RCX, +8 RAX, +16 the vector, which becomes its stub's kernel-text address for RET
     (:label :entry-kernel)
     (mov :rcx (@ (+ :rsp 16)))
@@ -964,20 +964,20 @@ and the last of the way back."
     (mov :rax ,(cpu-field :user-cr3))
     (mov :cr3 :rax)
     (pop :rax)
-    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (swapgs)
     (iretq)
     ;; SYSCALL-ENTRY (LSTAR's alias; D85, STRATEGY.md M11 step 3): RCX = ring 3's RIP, R11 its RFLAGS,
     ;; RSP still ring 3's, interrupts off.  Builds a frame laid out like :IRQ-COMMON's at the top of
     ;; the thread's kernel stack (vector 0, CS and SS ring 3's), so that the call returns through
     ;; :IRQ-RETURN with RCX and R11 as SYSCALL left them, and continues at :SYSCALL-COMMON.
     (:label :syscall-entry)
-    (:data :byte #x0F #x01 #xF8)         ; swapgs
+    (swapgs)
     (mov ,(cpu-field :entry-scratch) :rsp)
     (mov :rsp ,(cpu-field :kernel-cr3))
     (mov :cr3 :rsp)
     (mov :rsp ,(cpu-field :current-thread))
     (mov :rsp (@ (+ :rsp ,(thread-offset :control-stack-high))))
-    (:data :byte #x48 #x0F #xAE #x84 #x24 #x00 #xFE #xFF #xFF)   ; fxsave64 [rsp-512]
+    (fxsave64 (@ (+ :rsp ,(- +user-fxsave-bytes+))))
     (sub :rsp ,+user-fxsave-bytes+)
     (push #x33)                          ; SS
     (sub :rsp 8)                         ; RSP, stored below
@@ -990,7 +990,7 @@ and the last of the way back."
     (mov :r11 (@ (+ :rsp 24)))
     ,@(save-frame-registers)
     (lea :rax (@ :entry-mxcsr))
-    (:data :byte #x0F #xAE #x10)         ; ldmxcsr [rax]
+    (ldmxcsr (@ :rax))
     (lea :rax (@ :syscall-common))
     (sub :rax ,(cpu-field :alias-delta))
     (jmp :rax)

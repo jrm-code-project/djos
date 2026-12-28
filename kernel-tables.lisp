@@ -124,7 +124,7 @@ end its thread only (D79); NMI, #DF, #MC and the rest halt.")
   `((lea :rax (@ ,label))
     (push 8)
     (push :rax)
-    (:data :byte #x48 #xCB)             ; retfq
+    (retfq)
     (:label ,label)
     (mov :eax #x10)
     (mov :ds :ax)
