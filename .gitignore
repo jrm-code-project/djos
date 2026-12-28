@@ -32,8 +32,6 @@ Desktop.ini
 .DS_Store
 
 # Distribution staging and release artifacts
-/staging/
+/staging/*
+!/staging/README-TEMPLATE.md
 /release/
-
-# Release script
-release.ps1
