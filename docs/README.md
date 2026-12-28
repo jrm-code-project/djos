@@ -80,6 +80,7 @@ is right. Read them in this order; each depends on the ones before it.
 | 5 | [FASL.md](FASL.md) | FASL files as COFF objects, the linking loader, bundles |
 | 6 | [BOOT.md](BOOT.md) | Cold boot and boot from a saved image |
 | 6a | [COLD.md](COLD.md) | The cold load, the warm load, saving the first image |
+| 6b | [MEMORY-MAP.md](MEMORY-MAP.md) | The memory map in one place: kernel, low memory, heap, ring 3 |
 | 7 | [THREADS.md](THREADS.md) | Thread blocks, stacks, thread lifecycle |
 | 8 | [SAVE-RESTORE.md](SAVE-RESTORE.md) | Saving a running image and restoring it |
 | 9 | [OS.md](OS.md) | Interrupts, scheduler, SMP, paging, devices, file system, panic |

@@ -96,6 +96,7 @@ executable and OVMF code image (`QEMU` and `OVMF` are fallbacks).
 | 5 | [FASL.md](docs/FASL.md) | FASL files as COFF objects; linking loader, relocations, load-time actions, bundles | 1-4 |
 | 6 | [BOOT.md](docs/BOOT.md) | Boot: cold boot (raw blocks, arena, card/page tables, static objects, mini-loader) and boot from a saved image (slots, validation, mapping, restore) | 1-5 |
 | 6a | [COLD.md](docs/COLD.md) | Cold load: delivering FASLs into QEMU, cold/warm sets, warm load, pre-save checks, saving the image (the cold image and warm load retired with D97; 6.9 is CLC's genesis) | 1-6 |
+| 6b | [MEMORY-MAP.md](docs/MEMORY-MAP.md) | The memory map in one place: address-space slots, low memory, static space, generations, ring-3 processes | 1-6 |
 | 7 | [THREADS.md](docs/THREADS.md) | Thread block (R13) layout, TLS area, stacks, pseudo-atomic and stop state, context record, lifecycle, Lisp `thread` instance | 1-3 |
 | 8 | [SAVE-RESTORE.md](docs/SAVE-RESTORE.md) | Dumping a running image as a PE/COFF core; restoring it with optional rebasing | 1-7 |
 | 9 | [OS.md](docs/OS.md) | OS layer: runtime core, interrupts, per-CPU state, scheduler, SMP/IPI, paging, devices, filesystem, panic | 1-8 |
