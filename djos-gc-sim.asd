@@ -7,14 +7,16 @@
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
   :depends-on ("djos-constants" "djos-let")
-  :components ((:file "gc-sim")
-               (:file "gc-gen-sim")))
+  :components ((:module "gc-sim"
+                :components ((:file "gc-sim")
+                             (:file "gc-gen-sim")))))
 
 (defsystem "djos-gc-sim/test"
   :description "Tests for the collector simulation"
   :author "Joe Marshall <eval.apply@gmail.com>"
   :license "MIT"
   :depends-on ("djos-gc-sim" "fiveam")
-  :components ((:file "gc-sim-test")
-               (:file "gc-gen-sim-test")))
+  :components ((:module "gc-sim"
+                :components ((:file "gc-sim-test")
+                             (:file "gc-gen-sim-test")))))
 

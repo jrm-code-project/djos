@@ -96,7 +96,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
        put)
       out)))
 (format t \"~~&DISK-BUILD initrd ~~D bytes~~%DISK-BUILD compiling disk-image.lisp~~%\" (length *initrd*))
-(compile-file \"/src/disk-image.lisp\" :output-file \"/tmp/disk-image.fasl\")
+(compile-file \"/src/disk/disk-image.lisp\" :output-file \"/tmp/disk-image.fasl\")
 (fasload \"/tmp/disk-image.fasl\")
 (format t \"~~&DISK-BUILD writing the disk~~%\")
 (let ((disk (djos-disk-image:make-disk-image (list (cons \"EFI/BOOT/BOOTX64.EFI\" *kernel*)
@@ -127,7 +127,7 @@ the length and CRC-32 of each MiB with the host disk as it was before boot."
                    (merge-pathnames "djos-disk-fixed-point/" (uiop:temporary-directory))
                    :name "djos-disk-fixed-point" :image-mib *disk-fixed-point-mib* :selfhost *disk-build-script*
                    :extra-files (list* (cons "/src/genesis.obj" (split-runtime))
-                                       (cons "/src/disk-image.lisp" (source "disk-image.lisp"))
+                                       (cons "/src/disk/disk-image.lisp" (source "disk/disk-image.lisp"))
                                        (mapcar (lambda (file) (cons (concatenate 'string "/src/" file) (source file)))
                                                *kernel-source-files*))))
            (disk (read-octets-file image))

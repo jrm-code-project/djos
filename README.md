@@ -29,7 +29,7 @@ sbcl --non-interactive --load build.lisp   # writes the disks in build/genesis/
 ```
 
 `build/genesis/djos-genesis.img` is a raw GPT disk with one FAT32 EFI System Partition
-(`disk-image.lisp`), and `djos-genesis.vhdx` the same disk for Hyper-V (`vhdx.lisp`). Its kernel
+(`disk/disk-image.lisp`), and `djos-genesis.vhdx` the same disk for Hyper-V (`disk/vhdx.lisp`). Its kernel
 links CLC's genesis unit; the runtime's warm modules and the compiler come from the initrd beside
 it, and the listener then reads, compiles (natively) and runs full Common Lisp: `compile-file`,
 `fasload`, the debugger, threads, the network, `save-lisp-and-die` (COLD.md 6.9, DECISIONS.md D43,
