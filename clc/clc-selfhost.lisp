@@ -802,8 +802,10 @@ byte, and its initrd writer reproduces the staged initrd."
                           (if p (subseq output p (or (position #\Newline output :start p) (length output)))
                               (text-tail output 2000)))))))
 
-(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel-sys.lisp" "kernel.lisp"
-                                       "kernel-tables.lisp" "kernel-cpu.lisp" "kernel-smp.lisp" "kernel-interrupts.lisp"
-                                       "kernel-exports.lisp" "kernel-image.lisp" "kernel-boot.lisp"
-                                       "kernel-collector.lisp" "kernel-allocation.lisp" "kernel-program.lisp")
+(defparameter *kernel-source-files* '("sysraw.lisp" "font.lisp" "kernel/kernel-sys.lisp" "kernel/kernel.lisp"
+                                       "kernel/kernel-tables.lisp" "kernel/kernel-cpu.lisp" "kernel/kernel-smp.lisp"
+                                       "kernel/kernel-interrupts.lisp" "kernel/kernel-exports.lisp"
+                                       "kernel/kernel-image.lisp" "kernel/kernel-boot.lisp"
+                                       "kernel/kernel-collector.lisp" "kernel/kernel-allocation.lisp"
+                                       "kernel/kernel-program.lisp")
   "The kernel's source after constants.lisp (which the compiler holds), in load order.")

@@ -2,7 +2,7 @@
 
 (Moved from the root `CLAUDE.md`, which keeps the rules that always apply.)
 
-- **Files.** `kernel-program` (kernel-program.lisp) only puts the pieces together; each is a function that returns LAP.
+- **Files.** The sources are in `kernel/`. `kernel-program` (kernel-program.lisp) only puts the pieces together; each is a function that returns LAP.
   `kernel-boot.lisp` has the steps from the EFI entry to the first call of Lisp, in order, `kernel-collector.lisp` the
   collector, `kernel-allocation.lisp` allocation and heap exhaustion, `kernel-interrupts.lisp` interrupts, system-call entry
   and thread switches, `kernel-smp.lisp` the locks, IPIs, the start of the other CPUs and the local APIC. Moving code between

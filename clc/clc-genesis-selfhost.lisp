@@ -74,7 +74,7 @@ host's FASL (D48), loads it and compiles it again to the same bytes."
 (dolist (file '~S)
   (format t \"~~&DISK-BUILD compiling ~~A~~%\" file)
   (let ((out (format nil \"/tmp/~~A.fasl\" (pathname-name file))))
-    (compile-file (format nil \"/src/kernel/~~A\" file) :output-file out)
+    (compile-file (concatenate 'string \"/src/\" file) :output-file out)
     (fasload out)
     (delete-file out)))
 (format t \"~~&DISK-BUILD assembling the kernel~~%\")
@@ -128,7 +128,7 @@ the length and CRC-32 of each MiB with the host disk as it was before boot."
                    :name "djos-disk-fixed-point" :image-mib *disk-fixed-point-mib* :selfhost *disk-build-script*
                    :extra-files (list* (cons "/src/genesis.obj" (split-runtime))
                                        (cons "/src/disk-image.lisp" (source "disk-image.lisp"))
-                                       (mapcar (lambda (file) (cons (format nil "/src/kernel/~A" file) (source file)))
+                                       (mapcar (lambda (file) (cons (concatenate 'string "/src/" file) (source file)))
                                                *kernel-source-files*))))
            (disk (read-octets-file image))
            (output (boot-disk-unattended image :timeout 5400 :expect "DISK-BUILD DONE")))

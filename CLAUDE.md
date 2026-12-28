@@ -68,11 +68,11 @@ Probes of the kernel itself are CLC-QEMU tests (`kernel-probes`, `kernel-stops`,
 
 ## Architecture
 
-The `clc*.lisp` sources and `lap-target.lisp` are in `clc/`, including the host test harness. `djos-clc.asd`, `clc-runtime/` and `clc-tests/` remain at the repository root.
+The `clc*.lisp` sources and `lap-target.lisp` are in `clc/`, including the host test harness, and the `kernel*.lisp` sources in `kernel/`. `djos-clc.asd`, `clc-runtime/` and `clc-tests/` remain at the repository root.
 
 - **`constants.lisp`** (`DJOS-CONSTANTS`): lowtags, widetags, NIL/T addresses, static base. Shared by CLC, the kernel, simulators and tests. It also holds the layouts the kernel, CLC and the runtime share (plists with a lookup each). `kernel.lisp` imports them, CLC's codegen derives its thread-block constants from them, and the runtime writes them as `#.(djos-constants:...)`, so its code holds the same immediates; a change to a layout is checked by comparing the kernel images and runtime units before and after (constants test `layouts`). The target has `DJOS-CONSTANTS` because `constants.lisp` is the compiler's first source file.
 - **`sysraw.lisp`**: machine-code templates for SYS-RAW intrinsics (e.g. `:card-mark`), golden-bytes tested.
-- **Kernel** (`kernel.lisp` and the `kernel-*.lisp` files: boot, paging, interrupts, threads and SMP, ring 3, system calls, GC): before changing any of it, or runtime code that maps memory, takes the kernel lock or handles interrupts, read `docs/notes/kernel.md`. Always:
+- **Kernel** (`kernel/`: `kernel.lisp` and the `kernel-*.lisp` files: boot, paging, interrupts, threads and SMP, ring 3, system calls, GC): before changing any of it, or runtime code that maps memory, takes the kernel lock or handles interrupts, read `docs/notes/kernel.md`. Always:
   - The heap must never hold code (static space and the arena are no-execute); code memory comes from `%code-allocate`.
   - A kernel service that touches shared state must take `:klock`; Lisp takes it only through `%with-kernel-lock`, whose body may allocate but must not yield, wait, block or touch a memory region, and hash tables through `with-table-section`, whose body must not allocate or signal either (D189). A trap inside a section stops the system (D190).
   - Never hold an interior heap pointer across `:klock`: the waiting thread can be parked and the object moved.

@@ -87,7 +87,7 @@ than SMALLEST conses."
 (test runtime-definitions-are-used
   "Something uses each function, macro and variable of the runtime: its name stands somewhere besides its definition.
 Constants may be there for completeness, and COMMON-LISP's own names for the user."
-  (let ((counts (count-names (source-files "*.lisp" "*.ps1" "clc/*.lisp" "clc-runtime/*.lisp" "clc-tests/*.lisp" "programs/**/*.lisp"
+  (let ((counts (count-names (source-files "*.lisp" "*.ps1" "kernel/*.lisp" "clc/*.lisp" "clc-runtime/*.lisp" "clc-tests/*.lisp" "programs/**/*.lisp"
                                            "ql-overrides/**/*.lisp")))
         (unused '()))
     (dolist (entry (runtime-toplevel-forms))
