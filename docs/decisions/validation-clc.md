@@ -4,6 +4,12 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- `bounds` compares two numbers at a time (2026-12-28).
+  - It checks :START and :END for every string and sequence function, with comparisons of three and four numbers, which are calls
+    with a list (D182). In a profile of loading a large system they were 14.4% of the samples, and are 3.2% now.
+  - The gain is smaller than that share: compiling SERIES's `s-code` takes 12.8 s against 13.2 s (twelve runs each, over four
+    boots), about 3%.
+  - The default run, CLC-SELFHOST (5,718 checks together) and CLC-ANSI pass.
 - `clc/` says things once (2026-12-27), about 560 lines fewer.
   - The compiler: `call-global`, `finish-call` and `finish-counted-call` replace the calls that primitives and nodes wrote out;
     BLOCK and TAGBODY share the structure `exit-scope`; `process-toplevel` has one loop over forms; three functions that

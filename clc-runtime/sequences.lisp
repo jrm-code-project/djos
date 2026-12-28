@@ -40,14 +40,13 @@
 
 (defun bounds (s start end)
   "Check that START and END delimit a valid range in S and return both, replacing NIL END by the length."
-  (let ((n (length s)))
-    (let ((end (or end n)))
-      (unless (and (integerp end) (<= 0 end n))
-        (error 'type-error :datum end :expected-type `(or null (integer 0 ,n))))
-      (unless (and (integerp start) (<= 0 start end n))
-        (error 'type-error :datum start :expected-type `(integer 0 ,end)))
-      (unless (<= end n) (error 'type-error :datum end :expected-type `(integer 0 ,n)))
-      (values start end))))
+  ;; comparisons of two arguments are open-coded, of three calls with a list (D182), and every string function comes here
+  (let* ((n (length s)) (end (or end n)))
+    (unless (and (integerp end) (<= 0 end) (<= end n))
+      (error 'type-error :datum end :expected-type `(or null (integer 0 ,n))))
+    (unless (and (integerp start) (<= 0 start) (<= start end))
+      (error 'type-error :datum start :expected-type `(integer 0 ,end)))
+    (values start end)))
 
 (defun seq-list (s &optional (start 0) end)
   "A fresh list of the elements of S from START below END."
