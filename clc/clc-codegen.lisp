@@ -122,8 +122,14 @@ single and double operands.")
   "A fresh LAP label: an uninterned symbol, so pass it on, whose name combines the unit's, PREFIX and the unit's next
 serial number.  It goes with its unit, where an interned one would stay: SBCL's space for keywords, 63 MB that cannot
 grow, was once filled by a build's labels.  GENSYM would count with *GENSYM-COUNTER*, but the names are in the object
-file and must not depend on what was compiled before."
-  (make-symbol (format nil "~A-~A~D" *unit-name* prefix (incf *label-counter*))))
+file and must not depend on what was compiled before.  A large unit makes more than 100,000 of them, so the name is
+joined without FORMAT."
+  (let next ((number (incf *label-counter*)) (digits nil))
+    (multiple-value-bind (quotient digit) (floor number 10)
+      (let ((digits (cons (char "0123456789" digit) digits)))
+        (if (zerop quotient)
+            (make-symbol (concatenate 'string *unit-name* "-" prefix digits))
+            (next quotient digits))))))
 
 (defun new-slot ()
   "Reserve one word in the fixed frame and return its zero-based slot number for use with SLOT."
