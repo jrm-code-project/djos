@@ -149,17 +149,19 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
               (partition/index partition) (partition/first partition) condition)
       nil)))
 
+(defparameter *named-mount-points* '(("DJOS-DATA" . "/data/") ("DJOS-MEMORY" . "/memory/"))
+  "Where MOUNT-DISKS mounts the volumes of partitions with these names (DATA-DISK.md 2.3, 2.5).")
+
 (defun mount-disks ()
-  "Mounts the first FAT32, LFS or NTFS volume of each block device that has one, the data volume (the
-partition named DJOS-DATA, DATA-DISK.md 2.3) at /data/; the mount points."
+  "Mounts the first FAT32, LFS or NTFS volume of each block device that has one, at its place in
+*NAMED-MOUNT-POINTS* unless something is mounted there; the mount points."
   (mapcan
    (lambda (d)
      (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
        (when (and p (not (volume-mounted? d (partition/first p))))
-         (list (mount d :partition p
-                        :at (and (equal (partition/name p) "DJOS-DATA")
-                                 (not (assoc "/data/" *mounts* :test #'string-equal))
-                                 "/data/"))))))
+         (let ((point (cdr (assoc (partition/name p) *named-mount-points* :test #'equal))))
+           (list (mount d :partition p
+                          :at (and (not (assoc point *mounts* :test #'equalp)) point)))))))
    (block-devices)))
 
 (defun delete-directory (pathspec)

@@ -94,6 +94,27 @@ An existing data disk is never overwritten. It is your data: DJOS reads and writ
 it, and Windows can mount it too (section 5.3). [DATA-DISK.md](DATA-DISK.md) has the
 details.
 
+### The memory disk
+
+A third, optional disk gives the chatbot in DJOS its memory: the vector store, the minions' states and the personas.
+
+```powershell
+sbcl --non-interactive --load make-memory-disk.lisp    # writes data/djos-memory.vhdx
+```
+
+The script copies `~/.chatbot/data/vectors/`, `~/.chatbot/data/minions/` and `~/.Personas/` (without git checkouts inside a
+persona). When the disk exists, the run scripts attach it and the listener mounts it at `/memory/`. Loading `chatbot` then
+sets `chatbot:*vector-store-directory*` to `/memory/vectors/` and `chatbot::*minions-data-directory*` to `/memory/minions/`, and
+finds personas in `/memory/personas/` first and in `/data/.Personas/` second.
+
+- **It is a copy.** What the chatbot learns in DJOS stays on this disk, and what it learns on the host does not reach it. An
+  existing disk is never overwritten; to take a new copy, delete it first, which discards what DJOS wrote there.
+- `DIRECTORY` lists files, not directories, so `(directory "/memory/*.*")` is `NIL`. Use
+  `(uiop:subdirectories "/memory/vectors/")` for the collections, or `(directory "/memory/**/*.*")` for every file.
+- The chatbot on the data disk must have the Lisp vector store (`src/utils/lisp-vector-store.lisp`).
+- With `-ReadOnlyMemory` (QEMU) DJOS cannot write to the disk. Searching works, but the chatbot saves its state after each
+  turn, which then fails.
+
 ## 4. Booting under QEMU
 
 ### 4.1 Running DJOS
@@ -227,6 +248,8 @@ Options of `run-qemu.ps1`:
 | `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
+| `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
+| `-ReadOnlyMemory` | Attach the memory disk read-only |
 | `-StoreDisk PATH` | Attach an existing single-level store VHDX (default: `djos-store.vhdx` beside the script, else `E:\djos-store.vhdx`, else none) |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
 | `-MemoryMB N` | Guest memory in MiB (default 16384) |
@@ -241,8 +264,8 @@ Options of `run-qemu.ps1`:
 
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
-`run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH` and
-`--no-data-disk`. Set `CPUS=N` for more than six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
+`run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH`,
+`--no-data-disk` and `--memory-disk PATH`. Set `CPUS=N` for more than six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
 can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
@@ -856,6 +879,7 @@ Options of `run-hyperv.ps1`:
 | `-CaptureCard` | Give DJOS this PC's Elgato 4K X capture card; implies `-Network` (section 4.8) |
 | `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them with `-Network` (section 4.8) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
+| `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
 | `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 (the same default as `run-qemu.ps1`) |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |

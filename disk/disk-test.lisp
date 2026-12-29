@@ -263,3 +263,42 @@ sound index, the kernel's glyphs for ASCII, known glyphs, and nothing where ther
     ;; "A long name.text" takes two LFN entries, the last one (ordinal 2) first
     (is (= #x42 (aref disk (+ root 128))))
     (is (= 1 (aref disk (+ root 160))))))
+
+(test data-disk-directories
+  ;; directories of more than a cluster, below each other, on a volume with its own names
+  (let* ((files (append (loop for i below 100
+                              collect (cons (format nil "VECTORS/some-collection/record-~D.sexp" i)
+                                            (octets (format nil "~D" i))))
+                        (list (cons "VECTORS/some-collection/EMPTY" (octets ""))
+                              (cons "PERSONAS/V/Diary/1.txt" (make-array 1500 :element-type '(unsigned-byte 8)
+                                                                              :initial-element 7)))))
+         (disk (djos-disk-image:sparse-octets
+                (djos-disk-image:make-data-disk :size-mib 64 :cluster-bytes 512 :files files :label "MEMORY"
+                                                :partition-name "DJOS-MEMORY"))))
+    (is-true (djos-disk-image:gpt-valid? disk))
+    (is (string= "DJOS-MEMORY" (map 'string (lambda (i) (code-char (djos-disk-image::get-integer disk (+ 1024 56 (* 2 i)) 2)))
+                                    (integer-range 0 11))))
+    (is (every (lambda (file) (equalp (cdr file) (djos-disk-image:read-disk-file disk (car file)))) files))
+    (signals error (djos-disk-image:make-data-disk
+                    :size-mib 64 :cluster-bytes 512 :files (list (cons "BIG" (djos-disk-image::make-octets (* 64 1024 1024)))))
+      "more than the volume holds")))
+
+(test memory-disk
+  ;; the chatbot's directories are copied without locks, checkouts and caches; one that is missing is left out
+  (let ((home (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "djos-memory-~36R" (random (expt 36 8) (make-random-state t)))
+                                (uiop:temporary-directory)))))
+    (unwind-protect
+         (let ((disk (merge-pathnames "memory.vhdx" home)))
+           (dolist (name '("vectors/id/collection.sexp" "vectors/id/records.log" "vectors/id/vectors.f32" "vectors/store.lock"
+                           "personas/V/.git/HEAD" "personas/V/config.lisp" "personas/V/Diary/1.txt"
+                           "personas/V/project/.git/HEAD" "personas/V/project/a.lisp"))
+             (djos-disk-image::write-octets (merge-pathnames name home) (octets name)))
+           (is (= 5 (nth-value 1 (djos-disk-image:write-memory-disk disk :vectors (merge-pathnames "vectors/" home)
+                                                                         :minions (merge-pathnames "minions/" home)
+                                                                         :personas (merge-pathnames "personas/" home)))))
+           (let ((raw (djos-disk-image:read-vhdx (djos-disk-image::file-octets disk))))
+             (dolist (name '("vectors/id/collection.sexp" "vectors/id/records.log" "vectors/id/vectors.f32"
+                             "personas/V/config.lisp" "personas/V/Diary/1.txt"))
+               (is (equalp (octets name) (djos-disk-image:read-disk-file raw name)) "~A" name))))
+      (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore))))

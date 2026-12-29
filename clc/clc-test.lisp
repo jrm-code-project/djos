@@ -570,14 +570,21 @@ DJOS makes a tail call (a primary method after :BEFORE methods, D46), so a loop 
 needs more than SBCL's default 2 MiB.")
 
 (defun call-with-host-stack (thunk)
-  "THUNK's value, computed in a thread whose control stack is *HOST-STACK-BYTES*."
+  "THUNK's value, computed in a thread whose control stack is *HOST-STACK-BYTES*.
+SBCL makes a new thread in the memory of a finished one, laid out for the stack size of the moment, without
+comparing sizes: a 2 MiB thread's memory taken for a 1 GiB one ends SBCL with `GC invariant lost'.  So finished
+threads' memory is freed before each change of the size."
   (let ((size (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned))
         (result nil))
-    (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned) *host-stack-bytes*)
-    (unwind-protect
-         (sb-thread:join-thread (sb-thread:make-thread (lambda () (setf result (funcall thunk)))
-                                                       :name "corpus host evaluation"))
-      (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned) size))
+    (flet ((change-size (bytes)
+             "Make BYTES the stack size of new threads, once no finished thread's memory is left for them."
+             (sb-sys:without-interrupts (sb-thread::%dispose-thread-structs))
+             (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned) bytes)))
+      (change-size *host-stack-bytes*)
+      (unwind-protect
+           (sb-thread:join-thread (sb-thread:make-thread (lambda () (setf result (funcall thunk)))
+                                                         :name "corpus host evaluation"))
+        (change-size size)))
     result))
 
 (defun host-result (form)
@@ -757,6 +764,14 @@ CHECK-TEST-FILE runs one corpus alone."
 ;;; ---- the harness itself, on the host
 
 (in-suite clc)
+
+(test host-stack-after-finished-threads
+  "A thread with a large stack can follow finished ones with small stacks, and the other way round."
+  (is (equal '(1 2 1 2 1 2)
+             (loop repeat 3
+                   collect (progn (dotimes (i 2) (sb-thread:join-thread (sb-thread:make-thread (constantly 0))))
+                                  (sb-thread:join-thread (sb-thread:make-thread (constantly 1))))
+                   collect (call-with-host-stack (constantly 2))))))
 
 (test every-test-has-a-suite
   "Every test of this package is in a suite RUN-TESTS.LISP knows.  A file without an IN-SUITE puts its tests in none,

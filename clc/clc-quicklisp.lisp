@@ -114,6 +114,17 @@ DJOS's form."
         '("#+(or abcl clasp clozure cmucl ecl genera lispworks mcl mkcl sbcl scl xcl) (machine-instance)"
           "#+(or abcl clasp clozure cmucl djos ecl genera lispworks mcl mkcl sbcl scl xcl) (machine-instance)"
           "HOSTNAME: MACHINE-INSTANCE.")
+        '("           #-(or abcl cormanlisp genera xcl)
+           (wild "
+          "           #-(or abcl cormanlisp djos genera xcl)
+           (wild "
+          "SUBDIRECTORIES: DJOS needs no pattern, see the next patch.")
+        '("             #-(or abcl cormanlisp genera xcl)
+             (ignore-errors"
+          "             #+djos (remove-if-not 'directory-pathname-p (symbol-call :ql-impl-util :directory-entries directory))
+             #-(or abcl cormanlisp djos genera xcl)
+             (ignore-errors"
+          "SUBDIRECTORIES: DIRECTORY lists only files on DJOS; ql-djos.lisp lists directories too.")
         (djos-fallback "(not-implemented-error 'getenv)" "nil" "DJOS has no environment variables.")
         (djos-fallback "(not-implemented-error 'getcwd)" "*default-pathname-defaults*"
                        "The current directory is *DEFAULT-PATHNAME-DEFAULTS*, as on ABCL.")
@@ -506,6 +517,53 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                (is (equal (funcall fasls first) (funcall fasls second))
                    "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
           (delete-file-patiently disk)))))
+
+(test chatbot-memory-disk
+  "D229: the listener mounts the partition DJOS-MEMORY at /memory/ beside /data/, and loading a system named chatbot points
+its vector store, minions and personas there.  A persona that only the home directory has is still found there, UIOP lists
+the directories of a volume, SB-SYS has what the store reads vectors with (D230), and what DJOS writes to the disk is there for the host."
+  (let* ((directory (merge-pathnames "djos-genesis-memory-disk/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory :name "djos-genesis-memory" :quicklisp t))
+         (data (temporary-path "djos-data" "img" directory))
+         (memory (temporary-path "djos-memory" "img" directory)))
+    (flet ((files (&rest names-and-texts)
+             (loop for (name text) on names-and-texts by #'cddr collect (cons name (text-octets text)))))
+      (djos-disk-image:write-data-disk
+       data :size-mib 64 :cluster-bytes 512
+            :files (files ".Personas/Home/config.lisp" "()"
+                          "chatbot/chatbot.asd" "(defsystem \"chatbot\" :serial t :components ((:file \"package\") (:file \"lisp-vector-store\") (:file \"personas\") (:file \"conversation-persistence\")))"
+                          "chatbot/package.lisp" "(defpackage \"CHATBOT\" (:use \"CL\"))"
+                          "chatbot/lisp-vector-store.lisp" "(in-package \"CHATBOT\") (defparameter *vector-store-directory* nil)"
+                          "chatbot/conversation-persistence.lisp" "(in-package \"CHATBOT\") (defparameter *minions-data-directory* nil)"
+                          "chatbot/personas.lisp" "(in-package \"CHATBOT\") (defun default-persona-directory-path (name) (pathname (format nil \"/data/.Personas/~A/\" name)))"))
+      (djos-disk-image:write-data-disk
+       memory :size-mib 64 :cluster-bytes 512 :label "OTHER" :partition-name "DJOS-MEMORY"
+              :files (files "VECTORS/one-collection/collection.sexp" "(:name \"One\")" "VECTORS/one-collection/records.log" "log"
+                            "VECTORS/two-collection/collection.sexp" "(:name \"Two\")"
+                            "MINIONS/V.json" "{}" "PERSONAS/V/config.lisp" "()"))
+      (unwind-protect
+           (let ((output (listener-session
+                          image '("(push #p\"/data/chatbot/\" asdf:*central-registry*)"
+                                  "(list :loaded (asdf:load-system \"chatbot\"))"
+                                  "(list :memory chatbot::*vector-store-directory* chatbot::*minions-data-directory*)"
+                                  "(list :personas (chatbot::default-persona-directory-path \"V\") (chatbot::default-persona-directory-path \"Home\"))"
+                                  "(list :collections (mapcar #'namestring (uiop:subdirectories \"/memory/vectors/\")))"
+                                  "(list :one (with-open-file (s \"/memory/vectors/one-collection/collection.sexp\") (read s)))"
+                                  "(let ((v (make-array 12 :element-type '(unsigned-byte 8)))) (sb-sys:with-pinned-objects (v) (setf (sb-sys:sap-ref-single (sb-sys:vector-sap v) 5) -0.15625) (list :sap (coerce v 'list) (sb-sys:sap-ref-single (sb-sys:vector-sap v) 5) (handler-case (sb-sys:sap-ref-single (sb-sys:vector-sap v) 9) (error () :outside)))))"
+                                  "(list :files (length (directory \"/memory/**/*.*\")))"
+                                  "(with-open-file (s \"/memory/minions/new.json\" :direction :output) (write-string \"[1]\" s))"
+                                  "(quit)")
+                          :timeout 600
+                          :qemu-arguments (append (virtio-disk-arguments data) (virtio-disk-arguments memory :id "memory")))))
+             (has output "(\"OTHER\", 61 MiB) at /memory/" "(:LOADED T)"
+                         "(:MEMORY #P\"/memory/vectors/\" #P\"/memory/minions/\")"
+                         "(:PERSONAS #P\"/memory/personas/V/\" #P\"/data/.Personas/Home/\")"
+                         "(:COLLECTIONS (\"/memory/vectors/one-collection/\" \"/memory/vectors/two-collection/\"))"
+                         "(:ONE (:NAME \"One\"))" "(:SAP (0 0 0 0 0 0 0 32 190 0 0 0) -0.15625 :OUTSIDE)" "(:FILES 5)"
+                         "DJOS: unmounted /memory/")
+             (is (equalp (text-octets "[1]") (djos-disk-image:read-disk-file (read-octets-file memory) "MINIONS/new.json"))))
+        (delete-file-patiently data)
+        (delete-file-patiently memory)))))
 
 (test quicklisp-genesis-disk
   "The listener disk as build.lisp writes it: the genesis listener disk with

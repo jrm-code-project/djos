@@ -5,7 +5,7 @@
 #   .\repair-data-disk.ps1 [[-Disk] .\data\djos-data.vhdx, ...]
 #
 # run-qemu.ps1 and run-hyperv.ps1 call it with every disk they are about to attach that can have such a
-# volume: the boot disk, the data disk and the Linux disk (the single-level store has no file system).
+# volume: the boot disk, the data disk, the memory disk and the Linux disk (the single-level store has no file system).
 # A clean volume is only read.  A disk is a .vhdx or a raw image with a GPT.  Windows cannot mount a raw
 # image, so chkdsk runs on a copy of it in the VHD format, which replaces it only when it is clean.
 # Needs an elevated PowerShell and the Hyper-V module (for a raw image only if it is dirty); without them,

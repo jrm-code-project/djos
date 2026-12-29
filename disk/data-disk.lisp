@@ -33,12 +33,6 @@ octets."
       (replace (sparse-block disk b) octets :start1 o :start2 start)
       (incf start (- +block-bytes+ o)))))
 
-(defun sparse-put-integer (disk offset value bytes)
-  "Write VALUE little-endian in BYTES octets at OFFSET of DISK."
-  (let ((v (make-array bytes :element-type '(unsigned-byte 8))))
-    (put-integer v 0 value bytes)
-    (sparse-put-octets disk offset v)))
-
 (defun sparse-octets (disk)
   "The whole disk as one octet vector (for small disks and the tests)."
   (let ((v (make-octets (sparse-disk/size disk))))
@@ -80,62 +74,26 @@ so the data region starts on a 1 MiB boundary of the disk (DATA-DISK.md 2.1)."
     (list :first-lba first-lba :sectors sectors :sectors-per-cluster spc :reserved reserved
           :fat-sectors fat-sectors :clusters clusters :last-usable last-usable)))
 
-(defun make-data-disk (&key (size-mib 1024) (cluster-bytes 4096) (label "DJOSDATA") files)
-  "A SPARSE-DISK holding an empty DJOS data volume (see the file header) of SIZE-MIB MiB, or one
-with FILES, a list of (\"name\" . octets), in its root directory (for the tests).  A name that is
-not an upper-case 8.3 name is stored as a long name with an 8.3 alias.  The volume is clean (DATA-DISK.md 6.6)."
+(defun make-data-disk (&key (size-mib 1024) (cluster-bytes 4096) (label "DJOSDATA") files
+                            (partition-name "DJOS-DATA") (serial *data-volume-serial*)
+                            (disk-guid *data-disk-guid*) (partition-guid *data-partition-guid*))
+  "A SPARSE-DISK of SIZE-MIB MiB holding a DJOS data volume (see the file header) with FILES, a list of
+(\"DIR/NAME.EXT\" . octets), by default none.  A name that is not an upper-case 8.3 name is stored as a long name with
+an 8.3 alias.  The volume is clean (DATA-DISK.md 6.6).  Windows cannot mount two disks with the same GUIDs."
   (let* ((total (* size-mib 2048))
-         (g (data-geometry total cluster-bytes))
-         (disk (make-sparse-disk (* total +sector-bytes+)))
-         (base (* (getf g :first-lba) +sector-bytes+))
-         (reserved (getf g :reserved))
-         (fat-sectors (getf g :fat-sectors))
-         (clusters (getf g :clusters))
-         (fat (list #x0FFFFFF8 +fat32-eoc+ +fat32-eoc+))   ; media, clean and no-error bits, root
-         (next 3)
-         (root (make-octets cluster-bytes)))
-    (flet ((cluster-offset (c) (+ base (* (+ reserved (* +fat-count+ fat-sectors)) +sector-bytes+)
-                                  (* (- c 2) cluster-bytes)))
-           (put (offset octets) (sparse-put-octets disk offset octets)))
-      (put-dirent root 0 (format nil "~11A" label) #x08 0 0)
-      (let ((offset +fat-dirent-bytes+) (aliases 0))
-        (dolist (file files)
-          (let* ((name (car file))
-                 (octets (cdr file))
-                 (count (ceiling (length octets) cluster-bytes))
-                 (name11 (if (short-name? name) (short-name name) (alias-short-name name (incf aliases))))
-                 (long (unless (short-name? name) (lfn-entries name name11))))
-            (when (> (+ offset (* +fat-dirent-bytes+ (1+ (length long)))) cluster-bytes)
-              (error "Too many files for one root cluster."))
-            (dolist (e long) (put-octets root offset e) (incf offset +fat-dirent-bytes+))
-            (put-dirent root offset name11 #x20 (if (plusp count) next 0) (length octets))
-            (incf offset +fat-dirent-bytes+)
-            (when (plusp count)
-              (sparse-put-octets disk (cluster-offset next) octets)
-              ;; the file's cluster chain: each cluster links to the next, the last ends it
-              (let ((links '()))
-                (do ((c next (1+ c))) ((>= c (+ next count)))
-                  (push (if (= c (+ next count -1)) +fat32-eoc+ (1+ c)) links))
-                (setf fat (append fat (nreverse links))))
-              (incf next count)))))
-      (sparse-put-octets disk (cluster-offset 2) root)
-      (dotimes (copy +fat-count+)
-        (do ((tail fat (cdr tail))
-             (i 0 (1+ i)))
-            ((endp tail))
-          (sparse-put-integer disk (+ base (* (+ reserved (* copy fat-sectors)) +sector-bytes+) (* 4 i))
-                              (car tail) 4)))
-      (put-volume-sectors #'put g :oem "MSWIN4.1" :serial *data-volume-serial* :label label
-                          :free (- (+ clusters 2) next) :next next)
+         (geometry (data-geometry total cluster-bytes))
+         (first-lba (getf geometry :first-lba))
+         (disk (make-sparse-disk (* total +sector-bytes+))))
+    (flet ((put (offset octets) (sparse-put-octets disk offset octets)))
+      (put-volume #'put files geometry :oem "MSWIN4.1" :serial serial :label label)
       (put-gpt #'put total
-               (list (list *basic-data-type-guid* *data-partition-guid* (getf g :first-lba)
-                           (+ (getf g :first-lba) (getf g :sectors) -1) "DJOS-DATA"))
-               *data-disk-guid*))
+               (list (list *basic-data-type-guid* partition-guid first-lba
+                           (+ first-lba (getf geometry :sectors) -1) partition-name))
+               disk-guid))
     disk))
 
-(defun write-data-disk (pathname &rest options &key size-mib cluster-bytes label files)
-  "Writes MAKE-DATA-DISK as a dynamic VHDX (a .vhdx PATHNAME) or a raw image; returns PATHNAME."
-  (declare (ignore size-mib cluster-bytes label files))
+(defun write-data-disk (pathname &rest options)
+  "Writes MAKE-DATA-DISK with OPTIONS as a dynamic VHDX (a .vhdx PATHNAME) or a raw image; returns PATHNAME."
   (let ((disk (apply #'make-data-disk options)))
     (if (equalp (pathname-type pathname) "vhdx")
         (write-vhdx pathname disk)

@@ -27,7 +27,7 @@
     "win32-icons" "win32-images" "win32-ole-drag" "win32-clipboard" "win32-com" "win32-storage" "win32-compound-files" "win32-automation" "win32-property-sets" "win32-com-classes"
     "win32-dialogs" "win32-dialog-drawing" "win32-dialog-controls" "win32-dialog-input" "win32-dialog-items"
     "win32-control-windows" "win32-common" "win32-listview" "win32-treeview" "win32-tabs" "win32-tooltips" "win32-library"
-    "sb-thread" "sb-concurrency" "sb-ext")
+    "sb-thread" "sb-concurrency" "sb-ext" "sb-sys")
   "The runtime's files (clc-runtime/NAME.lisp) in load order.")
 
 (defparameter *macro-files* '("macros" "loop")

@@ -43,6 +43,8 @@
 # DJOS, read its results on Windows.  It is created when missing and attached in place as the VM's
 # second disk, never copied: it is your data.  One owner at a time: the VM and Windows never have
 # it at once.  -NoDataDisk starts the VM without it.
+# The memory disk (D229), data\djos-memory.vhdx unless -MemoryDisk names another, is attached with it when it
+# exists, and mounted at /memory/; make-memory-disk.lisp writes it.
 #
 # Type into this terminal or into the VM window.  The terminal is COM1, which Hyper-V connects to the
 # named pipe \\.\pipe\<Name>-com1.  The VM window (-Window) shows the framebuffer console and takes
@@ -77,6 +79,7 @@ param(
     [switch]$NoConsole,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
+    [string]$MemoryDisk = (Join-Path $PSScriptRoot 'data\djos-memory.vhdx'),
     # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
     [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
@@ -107,6 +110,9 @@ $disk = Join-Path $vmDirectory "$Name.vhdx"
 $pipeName = "$Name-com1"
 $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
 $useData = -not ($NoDataDisk -or $Remove -or $Attach)
+$MemoryDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MemoryDisk)
+$useMemory = $useData -and (Test-Path -LiteralPath $MemoryDisk)
+if ($useData -and -not $useMemory -and $PSBoundParameters.ContainsKey('MemoryDisk')) { throw "not found: $MemoryDisk" }
 $dataOnly = $MountData -or $DismountData -or $ResetDataDisk
 $savedState = $Suspend -or $Resume
 if ($savedState) {
@@ -114,7 +120,7 @@ if ($savedState) {
     foreach ($key in $PSBoundParameters.Keys) {
         if ($key -notin $allowed) { throw "Saved-state operations cannot be combined with -$key" }
     }
-    $useData = $false
+    $useData = $useMemory = $false
 }
 
 function New-DataDisk {
@@ -398,9 +404,13 @@ if ($vm) { Get-VMHardDiskDrive -VMName $Name | Remove-VMHardDiskDrive }
 New-Item -ItemType Directory -Force $vmDirectory | Out-Null
 # the data disk is attached in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
 if ($useData) { $null = Dismount-DataDisk }
+if ($useMemory -and (Get-VHD -Path $MemoryDisk).Attached) {
+    Dismount-VHD -Path $MemoryDisk
+    Write-Host "Dismounted the memory disk $MemoryDisk from Windows."
+}
 # after a VM turned off without (quit) a volume is dirty, and DJOS would mount the data disk read-only (D197)
 $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
-if (Test-Path $repair) { & $repair -Disk @($image; if ($useData) { $DataDisk }; if ($LinuxDisk) { $LinuxDisk }) }
+if (Test-Path $repair) { & $repair -Disk @($image; if ($useData) { $DataDisk }; if ($useMemory) { $MemoryDisk }; if ($LinuxDisk) { $LinuxDisk }) }
 Copy-Item $image $disk -Force
 
 if (-not $vm) {
@@ -418,6 +428,9 @@ Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
 if ($useData) {
     $dataLocation = if ($StoreDisk) { 2 } else { 1 }
     Add-VMHardDiskDrive -VMName $Name -Path $DataDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation $dataLocation
+}
+if ($useMemory) {
+    Add-VMHardDiskDrive -VMName $Name -Path $MemoryDisk -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 4
 }
 
 if ($StoreDisk) {
@@ -445,7 +458,7 @@ foreach ($id in $LendUsb) {
 }
 $bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name
-Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
+Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($useMemory) { ", memory disk $MemoryDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
 if ($usb -and $NoConsole) { Write-Host "For the USB devices, type at the listener: $attachUsb" }
 Connect-Listener -BootTimer $bootTimer -FirstLine $attachUsb
 if ($usb -or $LendUsb) {

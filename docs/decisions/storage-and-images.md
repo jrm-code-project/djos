@@ -1109,3 +1109,36 @@ hands both counts to a volume that has the operation `:store-changed`. The part 
 - A crash on FAT32 between the second flush and the last leaves clusters that belong to no file, as replacing one does, but here
   their chain leads into the file's. A crash just after the switch may leave the old date.
 - NTFS has no log of DJOS's changes (D71): a crash leaves the volume marked dirty, for Windows to check.
+
+## D229. The chatbot's memory on a disk of its own (DATA-DISK.md 2.5; D50, D57, D197)
+
+**Problem.** The chatbot keeps its vector store, its minions' states and its personas in the host user's home directory, which
+DJOS cannot see.
+
+**Decision.** `make-memory-disk.lisp` copies them to a second FAT32 disk, whose partition `DJOS-MEMORY` is mounted at `/memory/`.
+
+- **One tree writer.** The data disk's writer had only a root directory of one cluster. It and the boot disk's writer now share
+  `put-volume`, which writes directories of any size and depth. An empty file has no cluster on either disk.
+- **The chatbot is told where to look when its files are loaded**, by the ASDF method in `ql-djos.lisp` that already adapts
+  SERIES. DJOS has no environment variables, which the chatbot would read, and an init file would need the settings on every
+  data disk. Nothing is set if the disk lacks the directory.
+- **Personas** have no variable for their directory. The home directory function is not replaced, since API keys are found
+  through it too. `default-persona-directory-path` is wrapped instead: `/memory/personas/NAME/` if it exists, else the home's.
+- **The disk is writable**, unlike the Linux disk: the chatbot saves its state after each turn and adds to its diary. It is a copy
+  with one owner at a time, so there is nothing to conflict with. `run-qemu.ps1 -ReadOnlyMemory` protects it.
+- **Checkouts are left out.** One persona's held 455 MB in one, more than everything else together.
+- **`uiop:subdirectories` lists directories.** It returned the files of the subdirectories, as DJOS's `directory` lists files
+  only, so the vector store would have found each collection once for each of its files.
+
+**Limits.** The copy and the host's originals drift apart; there is no way back but Windows' own tools.
+
+## D230. SB-SYS for programs that read floats in octets (D229)
+
+**Problem.** The chatbot's vector store reads single floats out of an octet vector with SBCL's `with-pinned-objects`,
+`vector-sap` and `sap-ref-single`. DJOS had no `SB-SYS`, and its collector pins nothing, so an address would go stale.
+
+**Decision.** `clc-runtime/sb-sys.lisp` defines those names and exports `without-interrupts`. A SAP is the vector's own octets, which the
+collector may move; `with-pinned-objects` only evaluates its arguments. Each access is checked, where SBCL's are not.
+
+**Limits.** A SAP is no address: there is no `int-sap`, `sap+` or foreign memory behind it, and only single floats are read.
+A float takes four checked octet reads, so a query of 13,142 vectors (162 MB) takes 14 s.

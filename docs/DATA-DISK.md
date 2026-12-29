@@ -102,6 +102,19 @@ virtio-blk in QEMU and at any SCSI location in Hyper-V.
   `lib/` (COLD.md 6.7), stored like any name that is not an upper-case 8.3
   name: VFAT long-name entries before an alias `BASE~N.EXT` (6.3).
 
+### 2.5 The memory disk
+`make-memory-disk.lisp` writes a second disk of this format, `data/djos-memory.vhdx`, for the chatbot (DECISIONS.md D229).
+Its partition is named `DJOS-MEMORY`, by which `mount-disks` mounts it at `/memory/`; its volume label is `MEMORY`, and its GUIDs
+and serial number are its own, so Windows can mount both disks at once.
+
+| Directory | Copied from |
+|-----------|-------------|
+| `VECTORS/` | `~/.chatbot/data/vectors/`, without `store.lock` |
+| `MINIONS/` | `~/.chatbot/data/minions/` |
+| `PERSONAS/` | `~/.Personas/`, without `.git`, `__pycache__` and git checkouts below a persona |
+
+The volume has 1 GiB, or twice the size of the files if that is more. An existing disk is never overwritten.
+
 ---
 
 ## 3. Sharing with Windows

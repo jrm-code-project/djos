@@ -13,7 +13,9 @@
 #                                   (when missing, or with --build) from the djos.core that
 #                                   (save-lisp-and-die "/data/djos.core") left on the data disk
 #   ./run-qemu.sh --data-disk PATH  use PATH as the data disk (default data/djos-data.vhdx)
-#   ./run-qemu.sh --no-data-disk    without the data disk
+#   ./run-qemu.sh --no-data-disk    without the data disk and the memory disk
+#   ./run-qemu.sh --memory-disk PATH  use PATH as the memory disk, mounted at /memory/ (default
+#                                   data/djos-memory.vhdx when it exists; make-memory-disk.lisp writes it)
 #   ./run-qemu.sh --http-port 8080  forward the host's 127.0.0.1:8080 to the guest's port 80: after
 #                                   (http-serve), browse http://localhost:8080/
 #
@@ -34,6 +36,7 @@ build=no
 image_only=no
 display=""
 data="$here/data/djos-data.vhdx"
+memory="$here/data/djos-memory.vhdx"
 netdev="user,id=net0"
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -44,8 +47,10 @@ while [ $# -gt 0 ]; do
         --genesis) ;;
         --data-disk) shift; data="$1" ;;
         --no-data-disk) data="" ;;
+        --memory-disk) shift; memory="$1"
+                       if [ ! -f "$memory" ]; then echo "not found: $memory" >&2; exit 1; fi ;;
         --http-port) shift; netdev="user,id=net0,hostfwd=tcp:127.0.0.1:$1-:80" ;;
-        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--http-port PORT]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--memory-disk PATH] [--http-port PORT]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -98,6 +103,10 @@ if [ -n "$data" ]; then
     case "$data" in *.vhdx) format=vhdx ;; *) format=raw ;; esac
     set -- "$@" -drive "file=$data,format=$format,if=none,id=data" \
         -device virtio-blk-pci,drive=data,disable-legacy=on
+    if [ -f "$memory" ]; then
+        set -- "$@" -drive "file=$memory,format=vhdx,if=none,id=memory" \
+            -device virtio-blk-pci,drive=memory,disable-legacy=on
+    fi
 fi
 
 # shellcheck disable=SC2086

@@ -10,6 +10,9 @@
 #                               (ql:use-volume "/data/"), then
 #                               (ql:quickload "alexandria") (DECISIONS.md D59, D61)
 #   .\run-qemu.ps1 -NoDataDisk  without the data disk
+#   .\run-qemu.ps1 -ReadOnlyMemory  attach the memory disk (data\djos-memory.vhdx or -MemoryDisk PATH, when
+#                               it exists; make-memory-disk.lisp writes it) so that DJOS cannot write to
+#                               it; the chatbot can then search its memory, but add nothing (D229)
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
 #   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store (the default is
 #                               djos-store.vhdx beside this script, else this one, else none)
@@ -53,6 +56,8 @@ param(
     [switch]$Image,
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
+    [string]$MemoryDisk = (Join-Path $PSScriptRoot 'data\djos-memory.vhdx'),
+    [switch]$ReadOnlyMemory,
     # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
     [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
@@ -101,6 +106,14 @@ $console = if ($SerialPort -gt 0) { "socket,id=console,host=127.0.0.1,port=$Seri
 $arguments += @('-chardev', $console, '-serial', 'chardev:console')
 if ($SerialPort -gt 0) { Write-Host "COM1 is on 127.0.0.1:$SerialPort (TCP)" }
 if ($Name) { $arguments += @('-name', $Name) }
+function Assert-Detached([string]$Path) {
+    # One owner at a time (DATA-DISK.md 3.1): never while Windows has the disk mounted
+    if ((Get-Command Get-VHD -ErrorAction SilentlyContinue) -and $Path -like '*.vhdx') {
+        $attached = $false
+        try { $attached = (Get-VHD -Path $Path).Attached } catch { }
+        if ($attached) { throw "$Path is mounted on Windows or attached to a VM; dismount it first (Dismount-VHD; for the data disk .\run-hyperv.ps1 -DismountData)" }
+    }
+}
 if (-not $NoDataDisk) {
     $DataDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDisk)
     if (-not (Test-Path $DataDisk)) {
@@ -109,12 +122,7 @@ if (-not $NoDataDisk) {
              --load (Join-Path $PSScriptRoot 'make-data-disk.lisp')
         if ($LASTEXITCODE -ne 0) { throw "creating the data disk failed ($LASTEXITCODE)" }
     }
-    # One owner at a time (DATA-DISK.md 3.1): never while Windows has the disk mounted
-    if ((Get-Command Get-VHD -ErrorAction SilentlyContinue) -and $DataDisk -like '*.vhdx') {
-        $attached = $false
-        try { $attached = (Get-VHD -Path $DataDisk).Attached } catch { }
-        if ($attached) { throw "$DataDisk is mounted on Windows or attached to a VM; run .\run-hyperv.ps1 -DismountData first" }
-    }
+    Assert-Detached $DataDisk
     # Without a variable store OVMF would keep its variables in a file NvVars on the data volume
     $vars = [IO.Path]::ChangeExtension($DataDisk, $null).TrimEnd('.') + '-ovmf-vars.fd'
     if (-not (Test-Path $vars)) { Copy-Item $FirmwareVars $vars }
@@ -125,6 +133,14 @@ if (-not $NoDataDisk) {
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
 }
+$useMemory = -not $NoDataDisk -and (Test-Path -LiteralPath $MemoryDisk)
+if ($useMemory) {
+    $MemoryDisk = (Get-Item -LiteralPath $MemoryDisk).FullName
+    Assert-Detached $MemoryDisk
+    $access = if ($ReadOnlyMemory) { ',readonly=on' }
+    $arguments += @('-drive', "file=$($MemoryDisk.Replace(',', ',,')),format=vhdx,if=none,id=memory$access",
+                    '-device', 'virtio-blk-pci,drive=memory,disable-legacy=on')
+} elseif ($PSBoundParameters.ContainsKey('MemoryDisk') -and -not $NoDataDisk) { throw "not found: $MemoryDisk" }
 if ($LinuxDisk) {
     $LinuxDisk = (Get-Item -LiteralPath $LinuxDisk).FullName
     $arguments += @('-drive', "file=$($LinuxDisk.Replace(',', ',,')),format=vhdx,if=none,id=linux,readonly=on",
@@ -132,7 +148,7 @@ if ($LinuxDisk) {
 }
 # after a closed window or a crash a volume is dirty, and DJOS would mount the data disk read-only (D197)
 $repair = Join-Path $PSScriptRoot 'repair-data-disk.ps1'
-if (Test-Path $repair) { & $repair -Disk @($disk; if (-not $NoDataDisk) { $DataDisk }; if ($LinuxDisk) { $LinuxDisk }) }
+if (Test-Path $repair) { & $repair -Disk @($disk; if (-not $NoDataDisk) { $DataDisk }; if ($useMemory) { $MemoryDisk }; if ($LinuxDisk) { $LinuxDisk }) }
 if ($StoreDisk) {
     $StoreDisk = (Get-Item -LiteralPath $StoreDisk).FullName
     $arguments += @('-drive', "file=$($StoreDisk.Replace(',', ',,')),format=vhdx,if=none,id=store",

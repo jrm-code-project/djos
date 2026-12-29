@@ -105,12 +105,32 @@ of individual insertions. Keep the downloaded source intact and cache the port."
     (declare (special djos-clc::*use-compiler-macros*))
     (call-next-method)))
 
+(defun use-chatbot-memory (file)
+  "Point what the chatbot's FILE, just loaded, defines at the memory disk (D229), where that has it: the vector store,
+the minions' states, or the personas.  A persona that is not on the disk is looked for in the home directory as before."
+  (flet ((use-directory (variable directory)
+           (let ((symbol (find-symbol variable "CHATBOT")))
+             (when (and symbol (probe-file directory)) (setf (symbol-value symbol) (pathname directory))))))
+    (cond ((string= file "lisp-vector-store") (use-directory "*VECTOR-STORE-DIRECTORY*" "/memory/vectors/"))
+          ((string= file "conversation-persistence") (use-directory "*MINIONS-DATA-DIRECTORY*" "/memory/minions/"))
+          ((string= file "personas")
+           (let* ((symbol (find-symbol "DEFAULT-PERSONA-DIRECTORY-PATH" "CHATBOT"))
+                  (home-path (and symbol (fboundp symbol) (fdefinition symbol))))
+             ;; loading the file has just defined the function anew, so this never wraps itself
+             (when home-path
+               (setf (fdefinition symbol)
+                     (lambda (persona)
+                       (or (uiop:directory-exists-p (format nil "/memory/personas/~A/" persona))
+                           (funcall home-path persona))))))))))
+
 (defmethod asdf:perform :after ((operation asdf:load-op) (file asdf:cl-source-file))
   ;; SERIES 2.2.11 imports COMPILER-LET by implementation. Supply DJOS's
   ;; symbol after S-PACKAGE loads and before the reader interns it in S-CODE.
   (when (and (string= "s-package" (asdf:component-name file))
              (string= "series" (asdf:component-name (asdf:component-system file))))
-    (import 'djos-let:compiler-let "SERIES")))
+    (import 'djos-let:compiler-let "SERIES"))
+  (when (string= "chatbot" (asdf:component-name (asdf:component-system file)))
+    (use-chatbot-memory (asdf:component-name file))))
 
 (defun read-octets (file)
   "FILE's octets."

@@ -5,6 +5,20 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- The chatbot's memory disk (D229) and `SB-SYS` (D230) (2026-12-29).
+  - `make-memory-disk.lisp` packs 5,359 files in 15 s. Windows' chkdsk finds no problems, and 5,320 files read back equal.
+  - DISK's `memory-disk` and CLC-QEMU's `chatbot-memory-disk` check the builder, the mount, the directories and `SB-SYS`.
+  - The real chatbot, loaded in DJOS under QEMU, finds its stores and personas on `/memory/`. A query by a stored embedding gives the
+    host's four ids and distances for `V_Memory` (13,142 vectors, 13.6 s) and `V_Diary` (152, 0.2 s), without the network.
+  - Under Hyper-V the disk was attached, mounted, listed and written to; no query was run there.
+  - The store adds a collection in DJOS but cannot delete one: `store-delete-collection` needs UIOP's `run-program`.
+  - `uiop:subdirectories` also returned files on DJOS; two more UIOP patches mend it.
+  - `m8-exit` failed because the SBCL computing its host results died with `GC invariant lost, file "win32-os.c", line 752`.
+    `call-with-host-stack` changes SBCL's thread stack size, and SBCL reuses a finished thread's memory without comparing
+    sizes, so a page 1 GiB past a 2 MiB thread was protected. An init file that had run threads set it off. Finished threads'
+    memory is now freed first (test `host-stack-after-finished-threads`).
+  - The host suites, 18 affected CLC-QEMU tests and CLC-SELFHOST's `disk-fixed-point` and `runtime-build-fixed-point` pass; the
+    whole CLC-QEMU suite was not run.
 - TCP timeouts have a condition, and the USOCKET port its `timeout-error` (2026-12-28).
   - Dexador 0.9.16 did not compile, for want of `usocket:timeout-error`. After most errors on a kept connection it sends the
     request again, but not after a timeout, so the name alone would not do: `tcp-read`, `tcp-write` and `tcp-connect`
