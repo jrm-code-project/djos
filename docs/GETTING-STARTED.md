@@ -111,7 +111,8 @@ finds personas in `/memory/personas/` first and in `/data/.Personas/` second.
   existing disk is never overwritten; to take a new copy, delete it first, which discards what DJOS wrote there.
 - `DIRECTORY` lists files, not directories, so `(directory "/memory/*.*")` is `NIL`. Use
   `(uiop:subdirectories "/memory/vectors/")` for the collections, or `(directory "/memory/**/*.*")` for every file.
-- The chatbot on the data disk must have the Lisp vector store (`src/utils/lisp-vector-store.lisp`).
+- The chatbot on the data disk must have the Lisp vector store (`src/utils/lisp-vector-store.lisp`), and the system `vector-db`
+  (the repository `../vector-db`) must be on the data disk where ASDF finds it, as the chatbot is.
 - With `-ReadOnlyMemory` (QEMU) DJOS cannot write to the disk. Searching works, but the chatbot saves its state after each
   turn, which then fails.
 
