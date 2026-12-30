@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- Faster scans of float files, and clock reads by several CPUs (D231) (2026-12-29).
+  - The real chatbot under QEMU, 23,764 vectors: the searches of one turn take 0.7 s instead of 12.5 s, loading the store's logs
+    on the first turn 2 to 5 s (once 9 s) instead of 6.8 s, and adding a record 0.05 s instead of 7.8 s.
+  - Two threads that read the CMOS clock at once got each other's fields (month 18), which broke a chat turn. Each register is now
+    read under the kernel lock; `threads-smp` has four CPUs read it 1,200 times, and fails without the lock.
+  - `chatbot-memory-disk` checks the sums, reads across windows, string literals and UTF-8. CLC, smoke, 18 CLC-QEMU tests on files,
+    threads and Quicklisp, and `runtime-build-fixed-point` pass. The full CLC-QEMU suite was not run.
+  - Of `vector-db`'s own 151 checks 145 passed in DJOS, run before the clock fix. Deleting a collection, base strings, and two
+    tests that also fail with the old code did not.
 - The chatbot's memory disk (D229) and `SB-SYS` (D230) (2026-12-29).
   - `make-memory-disk.lisp` packs 5,359 files in 15 s. Windows' chkdsk finds no problems, and 5,320 files read back equal.
   - DISK's `memory-disk` and CLC-QEMU's `chatbot-memory-disk` check the builder, the mount, the directories and `SB-SYS`.

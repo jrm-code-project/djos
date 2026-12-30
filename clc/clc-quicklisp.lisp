@@ -521,7 +521,7 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
 (test chatbot-memory-disk
   "D229: the listener mounts the partition DJOS-MEMORY at /memory/ beside /data/, and loading a system named chatbot points
 its vector store, minions and personas there.  A persona that only the home directory has is still found there, UIOP lists
-the directories of a volume, SB-SYS has what the store reads vectors with (D230), and what DJOS writes to the disk is there for the host."
+the directories of a volume, SB-SYS has what the store reads vectors with (D230), sums over them and large reads are right (D231), and what DJOS writes to the disk is there for the host."
   (let* ((directory (merge-pathnames "djos-genesis-memory-disk/" (uiop:temporary-directory)))
          (image (build-genesis-disk! directory :name "djos-genesis-memory" :quicklisp t))
          (data (temporary-path "djos-data" "img" directory))
@@ -550,12 +550,21 @@ the directories of a volume, SB-SYS has what the store reads vectors with (D230)
                                   "(list :collections (mapcar #'namestring (uiop:subdirectories \"/memory/vectors/\")))"
                                   "(list :one (with-open-file (s \"/memory/vectors/one-collection/collection.sexp\") (read s)))"
                                   "(let ((v (make-array 12 :element-type '(unsigned-byte 8)))) (sb-sys:with-pinned-objects (v) (setf (sb-sys:sap-ref-single (sb-sys:vector-sap v) 5) -0.15625) (list :sap (coerce v 'list) (sb-sys:sap-ref-single (sb-sys:vector-sap v) 5) (handler-case (sb-sys:sap-ref-single (sb-sys:vector-sap v) 9) (error () :outside)))))"
+                                  "(defun floats (count start f) (let ((v (make-array (+ start (* 4 count)) :element-type '(unsigned-byte 8) :initial-element 255))) (dotimes (i count v) (setf (sb-sys:sap-ref-single (sb-sys:vector-sap v) (+ start (* 4 i))) (float (funcall f i) 1.0)))))"
+                                  "(list :float-sums (every (lambda (n) (let* ((f (lambda (i) (- (mod (* 7 i) 11) 5))) (g (lambda (i) (- (mod (* 5 i) 13) 6))) (a (floats n 3 f)) (b (floats n 8 g)) (dot 0) (square 0)) (dotimes (i n) (incf dot (* (funcall f i) (funcall g i))) (incf square (expt (- (funcall f i) (funcall g i)) 2))) (and (= dot (djos-system::float-octets-dot-product a 3 b 8 n)) (= square (djos-system::float-octets-squared-distance a 3 b 8 n))))) '(0 1 3 4 15 16 17 33 63 3072 4096 4097 9001)))"
+                                  "(list :float-bounds (mapcar (lambda (start count) (handler-case (djos-system::float-octets-dot-product (floats 4 0 #'identity) start (floats 9 0 #'identity) 0 count) (error () :outside))) '(0 4 -4 0) '(4 4 1 5)))"
+                                  "(let ((s (make-string-input-stream (format nil \"~S ~S \\\"\\\" x\" (format nil \"a\\\"b\\\\~%~C\" (code-char 955)) (format nil \"p~%q\"))))) (list :strings (map 'list #'char-code (read s)) (map 'list #'char-code (read s)) (read s) (read s) (djos-system::stream/line-number s) (handler-case (read-from-string \"\\\"open\") (end-of-file () :end))))"
+                                  "(list :utf-8 (map 'list #'char-code (sb-ext:octets-to-string (coerce '(97 206 187 98) '(vector (unsigned-byte 8))))) (handler-case (sb-ext:octets-to-string (coerce '(97 98 206) '(vector (unsigned-byte 8)))) (error () :bad)))"
                                   "(list :files (length (directory \"/memory/**/*.*\")))"
+                                  "(let ((v (make-array 1200000 :element-type '(unsigned-byte 8)))) (funcall (compile nil '(lambda (v) (dotimes (i (length v)) (setf (aref v i) (mod (* i 31) 251))))) v) (with-open-file (s \"/memory/big\" :direction :output :element-type '(unsigned-byte 8)) (write-sequence v s)) (with-open-file (s \"/memory/big\" :element-type '(unsigned-byte 8)) (let ((w (make-array 1200000 :element-type '(unsigned-byte 8) :initial-element 255))) (list :big-read (read-byte s) (read-sequence w s :start 1 :end 40000) (file-position s) (read-sequence w s :start 40000) (read-sequence w s) (progn (setf (aref w 0) (aref v 0)) (equalp v w)) (progn (file-position s 1190000) (read-sequence w s)) (= (aref w 0) (aref v 1190000))))))"
                                   "(with-open-file (s \"/memory/minions/new.json\" :direction :output) (write-string \"[1]\" s))"
                                   "(quit)")
                           :timeout 600
                           :qemu-arguments (append (virtio-disk-arguments data) (virtio-disk-arguments memory :id "memory")))))
              (has output "(\"OTHER\", 61 MiB) at /memory/" "(:LOADED T)"
+                         "(:FLOAT-SUMS T)" "(:FLOAT-BOUNDS (14.0d0 :OUTSIDE :OUTSIDE :OUTSIDE))"
+                         "(:BIG-READ 0 40000 40000 1200000 0 T 10000 T)"
+                         "(:STRINGS (97 34 98 92 10 955) (112 10 113) \"\" X 2 :END)" "(:UTF-8 (97 955 98) :BAD)"
                          "(:MEMORY #P\"/memory/vectors/\" #P\"/memory/minions/\")"
                          "(:PERSONAS #P\"/memory/personas/V/\" #P\"/data/.Personas/Home/\")"
                          "(:COLLECTIONS (\"/memory/vectors/one-collection/\" \"/memory/vectors/two-collection/\"))"

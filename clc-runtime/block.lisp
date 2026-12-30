@@ -220,28 +220,38 @@ otherwise."
         ((and (integerp d) (< -1 d (length (block-devices)))) (nth d (block-devices)))
         (t (error "~S is not a block device" d))))
 
+(defun block-read-into (device first offset out start count)
+  "Store in OUT, an octet vector that is not displaced, from index START the COUNT bytes of DEVICE that begin OFFSET
+bytes after the start of sector FIRST, and return OUT.  They go there from the device's buffer, with no vector between."
+  (let* ((d (resolve-block-device device)) (end (+ offset count)) (sectors (ceiling end +block-sector-bytes+))
+         (buffer (block-device/buffer d)))
+    (check-sectors d first sectors)
+    (unless (and (%octet-data out) (>= offset 0) (>= count 0) (<= 0 start (+ start count) (length out)))
+      (error "~D bytes from index ~S do not fit the octet vector to read into" count start))
+    (call-with-io-mutex (block-device/mutex d)
+      (lambda ()
+        (do ((done 0)) ((>= done sectors))
+          (let* ((n (min (- sectors done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
+                 (base (* done +block-sector-bytes+)) (bytes (* n +block-sector-bytes+))
+                 (from (max offset base)) (to (min end (+ base bytes))))
+            (block-request d 0 (+ first done) bytes)
+            (when (< from to)
+              (%lap ((:rsi (+ buffer (- from base)) :raw) (:rdi (%octet-data out)) (:rdx (+ start (- from offset)) :raw)
+                     (:rcx (- to from) :raw))
+                  nil
+                (add :rdi #.(- 16 djos-constants:+other-lowtag+))
+                (add :rdi :rdx)
+                (rep (movs :byte))))
+            (incf done n)))
+        (setf (block-device/reads d) (+ (block-device/reads d) sectors))))
+    out))
+
 (defun block-read (device first count)
   "The COUNT sectors of DEVICE (a BLOCK-DEVICE, or its index in BLOCK-DEVICES) from sector FIRST, as
 an octet vector."
-  (let* ((d (resolve-block-device device))
-         (out (make-array (* count +block-sector-bytes+) :element-type '(unsigned-byte 8)))
-         (buffer (block-device/buffer d)))
-    (check-sectors d first count)
-    (call-with-io-mutex (block-device/mutex d)
-      (lambda ()
-        (do ((done 0)) ((>= done count))
-          (let* ((n (min (- count done) (floor (block-device/max-bytes d) +block-sector-bytes+)))
-                 (bytes (* n +block-sector-bytes+))
-                 (base (* done +block-sector-bytes+)))
-            (block-request d 0 (+ first done) bytes)
-            (%lap ((:rsi buffer :raw) (:rdi (%octet-data out)) (:rdx base :raw) (:rcx bytes :raw))
-                nil
-              (add :rdi #.(- 16 djos-constants:+other-lowtag+))
-              (add :rdi :rdx)
-              (rep (movs :byte)))
-            (incf done n)))
-        (setf (block-device/reads d) (+ (block-device/reads d) count))))
-    out))
+  (check-sectors (resolve-block-device device) first count)
+  (let ((bytes (* count +block-sector-bytes+)))
+    (block-read-into device first 0 (make-array bytes :element-type '(unsigned-byte 8)) 0 bytes)))
 
 (defun call-with-block-output (device producer consume)
   "Lease DEVICE's pinned request buffer to PRODUCER. CONSUME must submit each

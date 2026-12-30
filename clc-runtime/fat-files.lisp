@@ -237,6 +237,14 @@ of the file, and the file byte at that first sector."
           (funcall function (+ (cluster-sector v (aref clusters k)) s0) a b (+ run-start (* +block-sector-bytes+ s0))))
         (incf k n)))))
 
+(defun read-file-clusters (v e start end out index)
+  "Read the bytes [START, END) of the file with directory entry E on V into the octet vector OUT from INDEX."
+  (when (< start end)
+    (clusters-span v (file-clusters v (dirent/cluster e)) start end
+                   (lambda (sector a b at)
+                     (block-read-into (fat-volume/device v) (+ (fat-volume/first v) sector) (- a at)
+                                      out (+ index (- a start)) (- b a))))))
+
 (defun vol-read-range (v rest offset count)
   "The COUNT bytes of the file REST from OFFSET (fewer at its end), read from the clusters that hold
 them; NIL when there is no such file."
@@ -245,12 +253,17 @@ them; NIL when there is no such file."
       (let* ((size (dirent/size e))
              (start (min offset size)) (end (min size (+ offset (max count 0))))
              (out (zero-octets (max 0 (- end start)))))
-        (when (< start end)
-          (clusters-span v (file-clusters v (dirent/cluster e)) start end
-                          (lambda (sector a b at)
-                            (let ((bytes (vread v sector (ceiling (- b at) +block-sector-bytes+))))
-                              (replace out bytes :start1 (- a start) :start2 (- a at) :end2 (- b at))))))
+        (read-file-clusters v e start end out 0)
         out))))
+
+(defun vol-read-into (v rest offset out index count)
+  "Read the COUNT bytes of the file REST from OFFSET (fewer at its end) into the octet vector OUT from INDEX.
+Return how many there were, or NIL when there is no such file."
+  (let ((e (vol-file v rest)))
+    (when e
+      (let ((end (min (dirent/size e) (+ offset count))))
+        (read-file-clusters v e offset end out index)
+        (max 0 (- end offset))))))
 
 (defun vol-patch-dirent (v bytes chain e cluster size)
   "Writes E's first CLUSTER, SIZE and the time now into its directory (BYTES on CHAIN), then flushes."
@@ -412,11 +425,12 @@ mutex."
           (:make-directory (vol-make-directory v rest))
           (:files (vol-files v rest (first arguments)))
           (:directory-entries (vol-files v rest nil t))
-          (:operations '(:size :read-range :write-range :truncate :flush :store-changed :store-chunks :directory-entries
+          (:operations '(:size :read-range :read-into :write-range :truncate :flush :store-changed :store-chunks :directory-entries
                          :set-date))
           (:set-date (vol-set-date v rest (first arguments)))
           (:flush (vflush v))
           (:size (vol-size v rest))
           (:read-range (vol-read-range v rest (first arguments) (second arguments)))
+          (:read-into (vol-read-into v rest (first arguments) (second arguments) (third arguments) (fourth arguments)))
           (:write-range (vol-write-range v rest (first arguments) (second arguments)))
           (:truncate (vol-truncate v rest (first arguments))))))))

@@ -834,18 +834,26 @@ if bytes only (a mounted volume takes it as it is), else a simple vector."
         (t (coerce data 'simple-vector))))
 
 (defun range-input-stream (mount key pathname size element-type external-format)
-  "Keep one 16 KiB window on the original mount. SIZE bounds seeks and reads;
-an unexpected short read (e.g. concurrent truncation) is a file error."
-  (let ((s (make-file-stream)) (base 0) (window #()))
-    (flet ((window-index ()
-             (let ((i (file-stream/position s)))
-               (when (< i size)
-                 (unless (and (<= base i) (< i (+ base (length window))))
-                   (let* ((count (min 16384 (- size i)))
-                          (bytes (mount-call mount :read-range key i count)))
-                     (unless (= (length bytes) count) (error 'file-error :pathname pathname))
-                     (setf base i window bytes)))
-                 (- i base)))))
+  "Keep one 16 KiB window on the original mount; a sequence that wants more than a window gets it in reads
+of up to 1 MiB, straight into it where the volume and the sequence allow (D231). SIZE bounds seeks and reads; an unexpected short read (e.g. concurrent
+truncation) is a file error."
+  (let ((s (make-file-stream)) (base 0) (window #()) (into? (native-operation? mount :read-into)))
+    (labels ((check-count (read count)
+               (unless (eql read count) (error 'file-error :pathname pathname)))
+             (read-range (i count)
+               (let ((bytes (mount-call mount :read-range key i count)))
+                 (check-count (length bytes) count)
+                 bytes))
+             (read-into (sequence at i count)
+               (if (and into? (%octet-data sequence))
+                   (check-count (mount-call mount :read-into key i sequence at count) count)
+                   (replace sequence (read-range i count) :start1 at)))
+             (in-window? (i) (and (<= base i) (< i (+ base (length window)))))
+             (window-index ()
+               (let ((i (file-stream/position s)))
+                 (when (< i size)
+                   (unless (in-window? i) (setf window (read-range i (min 16384 (- size i))) base i))
+                   (- i base)))))
       (setf (file-stream/pathname s) pathname
             (file-stream/length s) size
             (file-stream/external-format s) external-format
@@ -859,13 +867,18 @@ an unexpected short read (e.g. concurrent truncation) is a file error."
             (stream/sequence-in s)
             (lambda (sequence start end)
               (let next ((at start))
-                (let ((index (and (< at end) (window-index))))
-                  (if index
-                      (let ((n (min (- end at) (- (length window) index))))
-                        (replace sequence window :start1 at :start2 index :end2 (+ index n))
-                        (incf (file-stream/position s) n)
-                        (next (+ at n)))
-                      at))))))
+                (let* ((i (file-stream/position s)) (wanted (min (- end at) (- size i))))
+                  (cond ((<= wanted 0) at)
+                        ((and (> wanted 16384) (not (in-window? i)))
+                         (let ((n (min wanted 1048576)))
+                           (read-into sequence at i n)
+                           (incf (file-stream/position s) n)
+                           (next (+ at n))))
+                        (t
+                         (let* ((index (window-index)) (n (min wanted (- (length window) index))))
+                           (replace sequence window :start1 at :start2 index :end2 (+ index n))
+                           (incf (file-stream/position s) n)
+                           (next (+ at n))))))))))
     s))
 
 (defun common-prefix-length (left right)

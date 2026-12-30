@@ -541,17 +541,37 @@ no value: :ZERO-DENOMINATOR or :FLOAT-OVERFLOW."
       ((or (null c) (char= c #\Newline))))
   (values))
 
+(defun read-string-run (stream char)
+  "The characters of STREAM before the next CHAR, escape or end, taken at once when STREAM reads a simple
+character string (D231); otherwise an empty string, with nothing read."
+  (if (and (string-input-buffer? stream) (not (stream/pending stream))
+           (simple-character-string? (string-input-buffer/string stream)))
+      (let* ((string (string-input-buffer/string stream)) (rt *readtable*)
+             (start (string-input-buffer/index stream)) (end (string-input-buffer/end stream))
+             (lines (stream/line-number stream)) (i start))
+        (do () ((or (>= i end) (char= (schar string i) char) (eq (syntax (schar string i) rt) :single-escape)))
+          (when (char= (schar string i) #\Newline) (setq lines (+ lines 1)))
+          (setq i (+ i 1)))
+        (setf (string-input-buffer/index stream) i (stream/line-number stream) lines)
+        (subseq string start i))
+      (make-string 0)))
+
 (defun read-string (stream char)
   "Read a string literal, taking singly escaped characters literally."
-  (let ((buffer (make-array 16 :element-type 'character :fill-pointer 0 :adjustable t)))
-    (do ((c (stream-read-char stream) (stream-read-char stream)))
-        ((and c (char= c char)) (coerce buffer 'simple-string))
-      (cond ((null c) (error 'end-of-file :stream stream))
-            ((eq (syntax c *readtable*) :single-escape)
-             (let ((next (stream-read-char stream)))
-               (unless next (error 'end-of-file :stream stream))
-               (vector-push-extend next buffer)))
-            (t (vector-push-extend c buffer))))))
+  (let ((run (read-string-run stream char)) (c (stream-read-char stream)))
+    (if (and c (char= c char))
+        run
+        (let ((buffer (make-array (+ 16 (* 2 (length run))) :element-type 'character :fill-pointer (length run)
+                                                            :adjustable t)))
+          (replace buffer run)
+          (do ((c c (stream-read-char stream)))
+              ((and c (char= c char)) (coerce buffer 'simple-string))
+            (cond ((null c) (error 'end-of-file :stream stream))
+                  ((eq (syntax c *readtable*) :single-escape)
+                   (let ((next (stream-read-char stream)))
+                     (unless next (error 'end-of-file :stream stream))
+                     (vector-push-extend next buffer)))
+                  (t (vector-push-extend c buffer))))))))
 
 ;;; backquote
 

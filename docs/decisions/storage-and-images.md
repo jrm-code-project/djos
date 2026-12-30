@@ -1141,4 +1141,29 @@ DJOS cannot see.
 collector may move; `with-pinned-objects` only evaluates its arguments. Each access is checked, where SBCL's are not.
 
 **Limits.** A SAP is no address: there is no `int-sap`, `sap+` or foreign memory behind it, and only single floats are read.
-A float takes four checked octet reads, so a query of 13,142 vectors (162 MB) takes 14 s.
+A float takes four checked octet reads, so a program that scans many vectors uses D231 instead.
+
+## D231. Scanning files of floats, and reading long texts (D90, D94, D230)
+
+**Problem.** Each `chatbot:chat` in DJOS spent 12.5 s in the vector store, which compares the question with 23,764 vectors of
+3,072 single floats (292 MB). Summing took about 128 ns a float, four checked octet reads and boxed arithmetic; reading the file
+took 16 KiB at a time. The first turn spent another 6.8 s reading the store's logs (11 MB of s-expressions), a call or more
+for each character.
+
+**Decision.**
+- `float-octets-dot-product` and `float-octets-squared-distance` (`clc-runtime/sb-sys.lisp`) sum over the floats of two octet
+  vectors with SSE in `%lap` (D94). The bounds are checked once a call; a pseudo-atomic section takes at most 4,096 floats.
+- `read-sequence` from a file opened by range (D90) reads up to 1 MiB at a time. A volume with the operation `:read-into`
+  (FAT32) copies from the device's buffer into the caller's octet vector (`block-read-into`), so that a turn no
+  longer allocates 600 MB to read 292. Smaller reads keep the 16 KiB window.
+- `read-string` takes the characters up to a quote or an escape at once from a stream on a simple character string, and
+  `octets-to-string` decodes ASCII in an octet vector without a call.
+
+**Alternatives.**
+- *AVX*: twice as wide, but needs a test for the processor and `vzeroupper`; reading the file already takes most of the time.
+- *`sb-simd` for DJOS*: a whole package of names for two loops.
+- *Keeping the vectors in memory*: 292 MB more for the collector to copy.
+
+**Limits.** `open` for output still reads the whole file and stores it at `close`: adding one vector to the 130 MB file of
+10,622 took 7.8 s, with the store locked against queries. The store therefore writes with `file-write-range` in DJOS, 0.05 s.
+The sum of a section is single precision. Streams on files and on base strings still read strings by character.
