@@ -418,10 +418,24 @@ safe point) and the results stay exact."
                                         (format t "~&CPUS-USED ~D~%CPUS-ONLINE ~D~%"
                                                 (length (remove-duplicates
                                                          (apply #'append (mapcar #'djos-system::join-thread threads))))
-                                                (djos-system::interrupt-field 176)))))
+                                                (djos-system::interrupt-field 176)))
+                                      ;; four CPUs at the clock's two ports at once
+                                      (let* ((start (get-universal-time))
+                                             (threads
+                                               (map-into (make-list 4)
+                                                         (lambda ()
+                                                           (djos-system::make-thread
+                                                            (lambda ()
+                                                              (let ((wrong 0))
+                                                                (dotimes (i 300 wrong)
+                                                                  (unless (<= start (get-universal-time) (+ start 300))
+                                                                    (incf wrong))))))))))
+                                        (format t "~&WRONG-CLOCKS ~D~%"
+                                                (reduce #'+ (mapcar #'djos-system::join-thread threads))))))
                             :timeout 600 :qemu-arguments '("-smp" "4"))))
     (is (search "DJOS: 4 CPUs online" output) "the APs did not come up:~%~A" output)
     (is (eql 4 (output-number "CPUS-ONLINE" output)))
+    (is (eql 0 (output-number "WRONG-CLOCKS" output)))
     (is (<= 3 (or (output-number "CPUS-USED" output) 0)) "threads ran on too few CPUs:~%~A" output)
     (check-threads-output output)))
 

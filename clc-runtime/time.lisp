@@ -61,17 +61,22 @@ saving and the zone in hours west of UTC (default zero)."
   "Decode a packed decimal RTC byte, or return BYTE unchanged in binary mode."
   (if binary byte (+ (* 10 (ash byte -4)) (logand byte 15))))
 
+(defun read-cmos (register)
+  "The byte in REGISTER of the CMOS clock.  It is selected through one port and read through another, so under the
+kernel lock: another CPU selecting a register in between would give this one the wrong field."
+  (%with-kernel-lock (%cmos-read register)))
+
 (defun read-rtc ()
   "Wait for two matching CMOS readings and return second, minute, hour, date, month and year,
 assuming the century starts in 2000."
   (flet ((read-once ()
-           (do () ((zerop (logand (%cmos-read #x0A) #x80))))
-           (let* ((status (%cmos-read #x0B)) (binary (logbitp 2 status)) (hour (%cmos-read 4)))
-             (list (bcd (%cmos-read 0) binary) (bcd (%cmos-read 2) binary)
+           (do () ((zerop (logand (read-cmos #x0A) #x80))))
+           (let* ((status (read-cmos #x0B)) (binary (logbitp 2 status)) (hour (read-cmos 4)))
+             (list (bcd (read-cmos 0) binary) (bcd (read-cmos 2) binary)
                    (let ((h (bcd (logand hour #x7F) binary)))
                      (if (or (logbitp 1 status) (not (logbitp 7 hour))) h (+ 12 (mod h 12))))
-                   (bcd (%cmos-read 7) binary) (bcd (%cmos-read 8) binary)
-                   (+ 2000 (bcd (%cmos-read 9) binary))))))
+                   (bcd (read-cmos 7) binary) (bcd (read-cmos 8) binary)
+                   (+ 2000 (bcd (read-cmos 9) binary))))))
     (do () (nil)
       (let ((a (read-once)) (b (read-once)))
         (when (equal a b) (return (values-list a)))))))
