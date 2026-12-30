@@ -283,6 +283,36 @@ attaches it to the console and reads a line from it.  The packets: left Shift do
 up (H), a completion packet (skipped), i, a Unicode ! and its key-up (nothing), right Ctrl down and
 up (E0 1D), keypad Enter (E0 1C): 11 packets of 40 bytes from 65520, modulo 65536.")
 
+(test listener-records-evaluations
+  "D232: the listener evaluates through CHATBOT:CALL-WITH-REPL-RECORDING once a chatbot exports it.  Its
+debugger hook sees an error before the debugger does, whose backtrace still ends at the form typed, and an
+evaluation that aborts leaves the listener as it was."
+  (let* ((image (build-genesis-disk! (merge-pathnames "djos-genesis-disk/" (uiop:temporary-directory))))
+         (output (listener-session
+                  image
+                  '("(defpackage \"CHATBOT\" (:use \"CL\") (:export \"CHAT\" \"CALL-WITH-REPL-RECORDING\"))"
+                    "(list :unrecorded 1)"
+                    "(defun chatbot:chat (text) (list :message text))"
+                    "(defun chatbot:call-with-repl-recording (form thunk) (let* ((*debugger-hook* (lambda (c h) (declare (ignore h)) (format t \"~&<~S failed: ~A>~%\" form (type-of c)))) (values (multiple-value-list (funcall thunk)))) (format t \"~&<~S gave ~S>~%\" form values) (values-list values)))"
+                    "(floor 10 3)"
+                    "Hello there"
+                    (:raw "(car 5)")
+                    ":b"
+                    ":a"
+                    "(list :after *)"
+                    "(quit)")
+                  :timeout 300)))
+    (has output "(:UNRECORDED 1)")
+    (is (not (search "<(LIST :UNRECORDED 1)" output)))
+    (has output (format nil "~%<(FLOOR 10 3) gave (3 1)>~%3~%1~%"))
+    (has output (format nil "~%<(CHATBOT:CHAT \"Hello there\") gave ((:MESSAGE \"Hello there\"))>~%"))
+    (let ((failed (search (format nil "~%<(CAR 5) failed: TYPE-ERROR>~%") output)))
+      (is (and failed (search "---- Debugger level 1 ---- TYPE-ERROR ---" output :start2 failed))
+          "the hook ran before the debugger:~%~A" (text-tail output 1800)))
+    (has output "[the form you typed]" ";; back in the listener"
+         (format nil "(:AFTER (:MESSAGE \"Hello there\"))~%CL-USER> "))
+    (is (not (search "<(CAR 5) gave" output)))))
+
 (test genesis-disk-console
   "The console kernel of the listener disk.
 Keys typed on the PS/2 keyboard are echoed and answered on the framebuffer console, read back off a

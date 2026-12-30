@@ -782,6 +782,15 @@ debugger, whose ABORT skips the rest."
         (error "CHATBOT:CHAT is unavailable. Load the chatbot system first."))
       (list chat message))))
 
+(defun listener-evaluate (form)
+  "Evaluate FORM, read by the listener.  A loaded chatbot that exports CALL-WITH-REPL-RECORDING records the form
+with its values, or with the error that enters the debugger, as a turn of its conversation (D232)."
+  (multiple-value-bind (record status)
+      (when (find-package "CHATBOT") (find-symbol "CALL-WITH-REPL-RECORDING" "CHATBOT"))
+    (if (and (eq status :external) (fboundp record))
+        (funcall record form (lambda () (evaluate-typed-form form)))
+        (evaluate-typed-form form))))
+
 (defun boot-step (label function &rest arguments)
   "Call FUNCTION, a step of starting or ending the session, with ARGUMENTS; an error is printed after LABEL and the next
 step goes on."
@@ -848,7 +857,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
                 (let ((form (listener-read-form eof)))
                   (when (eq form eof) (return))
                   (setq - form)
-                  (let ((values (multiple-value-list (evaluate-typed-form form))))
+                  (let ((values (multiple-value-list (listener-evaluate form))))
                     (setq +++ ++ ++ + + form *** ** ** * * (car values))
                     (set-listener-color :output) ; the program may have changed it
                     (if values

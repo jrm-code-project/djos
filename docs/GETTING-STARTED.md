@@ -182,6 +182,12 @@ service. A single word like `Hello` is a message unless it names a bound
 variable. Numbers, keywords, package-qualified symbols, quoted input and
 parenthesized forms still go to Lisp.
 
+What you evaluate becomes part of the conversation too. Once the chatbot is loaded and has a default
+conversation, each form is recorded as your message and its printed values as the reply. If the form
+enters the debugger, the error message is the reply. So you can evaluate something and then ask about
+it. The next message sends these turns to the chatbot's configured service, so avoid printing secrets.
+Text that cannot be read, and forms typed in the debugger, are not recorded.
+
 **Init file.** Before its first prompt the listener loads `/data/.djosrc`, when the data
 disk has one, in `CL-USER` with the network and Quicklisp ready. An error in it is printed
 and ends the file, not the listener. Ctrl-C enters the debugger; its ABORT restart skips the

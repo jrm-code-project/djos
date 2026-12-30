@@ -512,3 +512,18 @@ mounts it read-write as `/djos/`, if that ends without `(quit)`. QEMU's boot dis
 Windows cannot mount: `chkdsk` runs on a copy with a VHD footer, and the copy replaces the image once it is
 clean. An image that another program has open is left alone, because a running DJOS's disk is dirty too.
 `run-qemu.sh` repairs nothing.
+
+## D232. The chatbot hears what the listener evaluates (D81, D197)
+
+Prose typed at the listener went to `chatbot:chat`, but the chatbot knew nothing of the forms evaluated
+between two messages. When the `CHATBOT` package exports `CALL-WITH-REPL-RECORDING`, the listener now evaluates
+each form through it, with the form and a function of no arguments. The chatbot records the form as the
+user's message and the values as the reply. It binds `*debugger-hook*`, so an error that enters the debugger
+is the reply instead, and is recorded before the debugger's prompt. The function's values are the form's.
+
+The listener finds the function by name at each evaluation, as it finds `chatbot:chat`. An older chatbot, or
+none, leaves the evaluation as it was. The policy (what is recorded, how long, in which conversation) is the
+chatbot's, which SLY's listener on the host uses too.
+
+**Limits.** An error while reading, and what is typed in the debugger, are not recorded. `break` binds the hook
+to NIL and is not recorded as an error.
