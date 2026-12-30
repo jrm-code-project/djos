@@ -14,6 +14,9 @@
 #                               it exists; make-memory-disk.lisp writes it) so that DJOS cannot write to
 #                               it; the chatbot can then search its memory, but add nothing (D229)
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
+#   .\run-qemu.ps1 -ConfigDirectory PATH  the host directory whose files DJOS sees, read-only, at /config/ (the
+#                               default is %LOCALAPPDATA%\config, if it exists; '' for none).  They are copied
+#                               at each start, so DJOS sees a later change on the host only after the next one
 #   .\run-qemu.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store (the default is
 #                               djos-store.vhdx beside this script, else this one, else none)
 #   .\run-qemu.ps1 -Cpus 8      give the machine 8 CPUs (default and minimum 6)
@@ -70,6 +73,7 @@ param(
     [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
     [string]$LinuxDisk,
+    [string]$ConfigDirectory = (Join-Path $env:LOCALAPPDATA 'config'),
     [switch]$Facecam,
     [switch]$CaptureCard,
     [string[]]$LendUsb = @(),
@@ -167,6 +171,19 @@ foreach ($id in $LendUsb) {
     try { $null = & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $id }
     catch { Write-Warning "Not for DJOS: $($_.Exception.Message)" }
 }
+# QEMU's own disk of a host directory (vvfat) has no FAT32 that DJOS can read, so /config/ is a disk image made for this
+# boot.  It may hold API keys: it is in the user's own temporary directory, and only while QEMU runs.
+$configImage = $null
+$configScript = Join-Path $PSScriptRoot 'make-config-disk.lisp'    # a release has none, nor SBCL
+if ($ConfigDirectory -and ($PSBoundParameters.ContainsKey('ConfigDirectory') -or
+                           ((Test-Path -LiteralPath $ConfigDirectory) -and (Test-Path -LiteralPath $configScript)))) {
+    $ConfigDirectory = (Get-Item -LiteralPath $ConfigDirectory).FullName
+    # what a closed terminal left behind; the number is the process that made it
+    Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'djos-config-*.img' |
+        Where-Object { -not (Get-Process -Id ($_.BaseName -replace '\D') -ErrorAction Ignore) } |
+        Remove-Item -ErrorAction SilentlyContinue
+    $configImage = Join-Path ([IO.Path]::GetTempPath()) "djos-config-$PID.img"
+}
 if ($Headless) { $arguments += @('-display', 'none') }
 # COM1 can carry ANSI escape sequences, the debugger's colors (D216).  QEMU does not ask the console to interpret them, and
 # PowerShell turns that off for each program it starts, so it is turned on once QEMU runs.
@@ -190,5 +207,18 @@ public static void InterpretEscapesSoon() {
     }
     [Djos.Console]::InterpretEscapesSoon()
 }
-try { & $Qemu @arguments }
-finally { $usb + $LendUsb | Select-Object -Unique | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done } }
+try {
+    if ($configImage) {
+        # without the user's init file, which can load anything
+        sbcl --noinform --no-userinit --non-interactive --load $configScript --end-toplevel-options $ConfigDirectory $configImage
+        if ($LASTEXITCODE -ne 0) { throw "making the disk for /config/ failed ($LASTEXITCODE)" }
+        # the last device, so that the others keep their PCI addresses
+        $arguments += @('-drive', "file=$($configImage.Replace(',', ',,')),format=raw,if=none,id=config,readonly=on",
+                        '-device', 'virtio-blk-pci,drive=config,disable-legacy=on')
+    }
+    & $Qemu @arguments
+}
+finally {
+    if ($configImage) { Remove-Item -LiteralPath $configImage -ErrorAction SilentlyContinue }
+    $usb + $LendUsb | Select-Object -Unique | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done }
+}
