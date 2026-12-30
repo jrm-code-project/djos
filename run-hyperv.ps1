@@ -10,6 +10,10 @@
 #   .\run-hyperv.ps1 -StoreDisk E:\djos-store.vhdx  attach an existing single-level store (the default is
 #                                 djos-store.vhdx beside this script, else this one, else none)
 #   .\run-hyperv.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach Linux libraries alongside /data/
+#   .\run-hyperv.ps1 -ConfigDirectory PATH  the host directory whose files DJOS sees, read-only, at /config/
+#                                 (the default is %LOCALAPPDATA%\config, if it exists; '' for none).  They
+#                                 are copied at each start, so DJOS sees a later change on the host only
+#                                 after the next one
 #   .\run-hyperv.ps1 -Suspend     save the running VM, including CPU, RAM and virtual devices
 #   .\run-hyperv.ps1 -Resume      continue a saved VM without replacing or reattaching any disks
 #   .\run-hyperv.ps1 -Quicklisp   accepted, a no-op: the listener disk has ASDF, UIOP and the
@@ -87,6 +91,8 @@ param(
     [switch]$DismountData,
     [switch]$ResetDataDisk,
     [string]$LinuxDisk,
+    [string]$ConfigDirectory = (Join-Path $env:LOCALAPPDATA 'config'),
+    [string]$ConfigImage,   # for the elevated relaunch: the disk made for /config/ before it, or none
     [switch]$Facecam,
     [switch]$CaptureCard,
     [string[]]$LendUsb = @()
@@ -121,6 +127,24 @@ if ($savedState) {
         if ($key -notin $allowed) { throw "Saved-state operations cannot be combined with -$key" }
     }
     $useData = $useMemory = $false
+}
+
+function Remove-ConfigDisk([string]$Except) {
+    # Takes the disks made for /config/ from the VM, which must be off, and deletes them: they may hold API keys.  A
+    # start that failed may have left one that no VM has.
+    $pattern = "^djos-config-$([regex]::Escape($Name))-\d+\.vhdx$"
+    $drives = @(Get-VMHardDiskDrive -VMName $Name -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and (Split-Path -Leaf $_.Path) -match $pattern })
+    $drives | Remove-VMHardDiskDrive
+    $left = Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'djos-config-*.vhdx' | Where-Object { $_.Name -match $pattern }
+    @($drives.Path) + @($left.FullName) | Where-Object { $_ -and $_ -ne $Except } | Select-Object -Unique |
+        Remove-Item -ErrorAction SilentlyContinue
+}
+
+function Wait-VMSettled {
+    # The VM's state once it is off or running: its COM1 closes a little before it is off
+    for ($i = 0; $i -lt 50 -and (Get-VM -Name $Name).State -notin 'Off', 'Running'; $i++) { Start-Sleep -Milliseconds 200 }
+    (Get-VM -Name $Name).State
 }
 
 function New-DataDisk {
@@ -320,6 +344,21 @@ if (-not $savedState -and -not $Remove -and -not $dataOnly -and ($Build -or -not
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
 if (($useData -or $MountData) -and -not $ResetDataDisk -and -not (Test-Path $DataDisk)) { New-DataDisk }
+# The disk for /config/ is made anew for each start, in the user's own temporary directory: it may hold API keys.  It is
+# deleted when this script sees the VM off, else by the VM's next start or -Remove.
+$configScript = Join-Path $PSScriptRoot 'make-config-disk.lisp'    # a release has none, nor SBCL
+if ($ConfigImage) {
+    if ($ConfigImage -eq 'none') { $ConfigImage = '' }
+} elseif ($ConfigDirectory -and -not ($savedState -or $Remove -or $dataOnly -or $SelfHost) -and
+          ($PSBoundParameters.ContainsKey('ConfigDirectory') -or
+           ((Test-Path -LiteralPath $ConfigDirectory) -and (Test-Path -LiteralPath $configScript)))) {
+    $ConfigDirectory = (Get-Item -LiteralPath $ConfigDirectory).FullName
+    # a new name each time: the VM may still be running with the last one
+    $ConfigImage = Join-Path ([IO.Path]::GetTempPath()) "djos-config-$Name-$(Get-Random).vhdx"
+    # without the user's init file, which can load anything
+    sbcl --noinform --no-userinit --non-interactive --load $configScript --end-toplevel-options $ConfigDirectory $ConfigImage
+    if ($LASTEXITCODE -ne 0) { throw "making the disk for /config/ failed ($LASTEXITCODE)" }
+}
 
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
     throw 'The Hyper-V PowerShell module is missing: enable Hyper-V (Hyper-V Management Tools) in Windows Features.'
@@ -331,10 +370,13 @@ catch {
     Write-Host 'Hyper-V needs administrator rights here; relaunching elevated.' -ForegroundColor Yellow
     $arguments = @('-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
     foreach ($entry in $PSBoundParameters.GetEnumerator()) {
-        if ($entry.Key -eq 'Build') { continue }            # already built
+        if ($entry.Key -in 'Build', 'ConfigDirectory') { continue }     # already built
         if ($entry.Value -is [System.Management.Automation.SwitchParameter]) {
             if ($entry.Value.IsPresent) { $arguments += "-$($entry.Key)" }
         } else { $arguments += @("-$($entry.Key)", "$($entry.Value)") }
+    }
+    if (-not ($savedState -or $Remove -or $dataOnly)) {
+        $arguments += @('-ConfigImage', $(if ($ConfigImage) { "`"$ConfigImage`"" } else { 'none' }))
     }
     Start-Process -FilePath (Get-Process -Id $PID).Path -Verb RunAs -ArgumentList $arguments
     return
@@ -356,6 +398,7 @@ if ($savedState) {
     Start-VM -VM $vm
     Write-Host "Resumed VM $Name."
     Connect-Listener
+    if ((Wait-VMSettled) -eq 'Off') { Remove-ConfigDisk }
     return
 }
 if ($vm -and $vm.State -eq 'Saved' -and -not $Remove) {
@@ -392,6 +435,7 @@ if ($ResetDataDisk) {
 if ($vm -and $vm.State -ne 'Off') { Stop-VM -Name $Name -TurnOff -Force }
 
 if ($Remove) {
+    Remove-ConfigDisk
     if ($vm) { Remove-VM -Name $Name -Force }
     Remove-Item $disk -ErrorAction SilentlyContinue
     Write-Host "Removed VM $Name."
@@ -400,6 +444,7 @@ if ($Remove) {
 
 # A fresh copy of the image each time: Hyper-V writes to the disk it boots (VHDX headers, at least),
 # and the build output stays as built.  Detaching and attaching again re-grants the VM access to it.
+Remove-ConfigDisk -Except $ConfigImage
 if ($vm) { Get-VMHardDiskDrive -VMName $Name | Remove-VMHardDiskDrive }
 New-Item -ItemType Directory -Force $vmDirectory | Out-Null
 # the data disk is attached in place, never copied (DATA-DISK.md 3.2), and never while Windows has it mounted
@@ -443,6 +488,9 @@ if ($LinuxDisk) {
     if ($linux.Attached) { throw "$LinuxDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $linux.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3
 }
+if ($ConfigImage) {
+    Add-VMHardDiskDrive -VMName $Name -Path $ConfigImage -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 5
+}
 $attachUsb = ''
 if ($usb) {
     # the VM reaches this PC at the switch's address; Hyper-V has no setting to tell the guest of the devices (D211)
@@ -461,11 +509,10 @@ Start-VM -Name $Name
 Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($useMemory) { ", memory disk $MemoryDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
 if ($usb -and $NoConsole) { Write-Host "For the USB devices, type at the listener: $attachUsb" }
 Connect-Listener -BootTimer $bootTimer -FirstLine $attachUsb
-if ($usb -or $LendUsb) {
-    # a VM that is turned off does not hang up, so usbipd would keep its devices for it; its COM1 closes a
-    # little before its state is Off
-    for ($i = 0; $i -lt 50 -and (Get-VM -Name $Name).State -notin 'Off', 'Running'; $i++) { Start-Sleep -Milliseconds 200 }
-    if ((Get-VM -Name $Name).State -eq 'Off') {
+if ($ConfigImage -or $usb -or $LendUsb) {
+    if ((Wait-VMSettled) -eq 'Off') {
+        Remove-ConfigDisk
+        # a VM that is turned off does not hang up, so usbipd would keep its devices for it
         $usb | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Release }
         $LendUsb | Where-Object { $_ -notin $usb } | ForEach-Object { & (Join-Path $PSScriptRoot 'share-usb.ps1') -HardwareId $_ -Done }
     }

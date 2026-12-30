@@ -893,6 +893,7 @@ Options of `run-hyperv.ps1`:
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
+| `-ConfigDirectory PATH` | Show DJOS the files of this host directory, read-only, at `/config/`, as `run-qemu.ps1` does (section 4.1; the same default) |
 | `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 (the same default as `run-qemu.ps1`) |
 | `-MountData`, `-DismountData`, `-ResetDataDisk` | Manage the data disk (section 5.3) |
 
