@@ -321,7 +321,8 @@ fills it again.  The frame pool's use comes back after each run but for the cach
     (cons (linux-library-helper "/lib/ld-musl-x86_64.so.1" (cdar files)) files)))
 
 (defun linux-library-files ()
-  "The musl worker and stock distribution files, including the pinned v3.21 SQLite package."
+  "The musl worker, stock distribution files, including the pinned v3.21 SQLite package, and the pinned
+static busybox, which needs none of them."
   (let* ((files (rootfs-files *alpine-rootfs* '("usr/lib/libcrypto.so.3" "usr/lib/libssl.so.3"
                                                 "etc/ssl/certs/ca-certificates.crt")))
          (dir (djos-build-file "build/alpine/3.21.3/"))
@@ -338,6 +339,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                             "usr/lib/libsqlite3.so.0.8.6") :error-output t)
     (list* (cons "zlib.lisp" (read-octets-file (djos-build-file "clc-runtime/zlib.lisp")))
            (cons "data/seed" #(0))
+           (cons "bin/busybox" (busybox-octets))
            (cons "usr/lib/libsqlite3.so.0" (read-octets-file sql)) (append (zlib-worker-files) files))))
 
 (defun library-script-output (files script)
@@ -359,7 +361,7 @@ fills it again.  The frame pool's use comes back after each run but for the cach
                 "DSO ZLIB ROUNDTRIP T T" "DSO ZLIB ERRORS -5 -3" "DSO SQL 42"
                 "DSO DENIED T" "DSO DISK 73" "DSO BUSY 5"
                 "DSO OVERLAP 11 10" "DSO TLS T" "DSO SHA T" "DSO RANDOM T"
-                "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO END 0 0")))
+                "DSO SSL T" "DSO CALLBACK 81 201 13.0d0" "DSO FAULT 6" "DSO BUSYBOX \"43" "DSO END 0 0")))
 
 (test glibc-library-cage
   "Use the same RPC source with Ubuntu's versioned glibc and unmodified libssl."

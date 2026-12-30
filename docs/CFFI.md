@@ -54,6 +54,8 @@ sbcl --dynamic-space-size 4096 --non-interactive --load make-linux-library-disk.
 The second command builds a separate 128 MiB FAT32 volume labelled `LINUX`
 from the pinned Alpine minirootfs and SQLite package. It verifies the
 downloads and builds `programs/cffi-linux.S` against Alpine's own libc.
+It also holds a static busybox, `/linux/bin/busybox`
+([GETTING-STARTED.md](GETTING-STARTED.md#46-linux-programs) section 4.6).
 It leaves an existing VHDX alone. For concurrent calls, preserve an older
 VHDX under another name and rebuild the disk with the command above. The
 older `/bin/djos-cffi` supports only one active caller per library.

@@ -660,6 +660,10 @@ djos$ exit
 
 Job control works as in a Linux shell: Ctrl-Z, `jobs`, `fg`, `bg`, `kill %1`.
 
+The Linux disk (`-LinuxDisk`, [CFFI.md](CFFI.md#try-stock-linux-libraries)) has a static busybox already, as
+`/linux/bin/busybox`. FAT32 has no links, so its commands have no names of their own: with
+`PATH=/linux/bin` in the environment, type `busybox ls` in its shell, not `ls`.
+
 `:root "/data"` runs the program with the volume as its `/`, which a dynamically linked
 program needs for its loader and libraries. Without `:terminal` a program's output goes to
 `*standard-output*`, and its input comes from the stream `:input`, or is at end of file without one.

@@ -126,4 +126,9 @@
 (handler-case (cffi:foreign-funcall "illegal" :void)
   (cffi:cffi-illegal-instruction (e) (format t "DSO FAULT ~D~%" (cffi:fault-vector e))))
 (cffi:close-foreign-library "fixture.so")
+;; the static busybox beside the libraries
+(format t "DSO BUSYBOX ~S~%"
+        (with-output-to-string (s)
+          (djos-system::run-program "/bin/busybox" :arguments '("sh" "-c" "echo $((6*7)) | /bin/busybox tr 2 3")
+                                                   :root "/djos" :output s :error-output s)))
 (format t "DSO END ~D ~D~%" (djos-system::gc-verify) (- (library-frames) *library-frames*))

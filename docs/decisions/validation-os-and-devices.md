@@ -5,6 +5,10 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A static busybox on the Linux disk (2026-12-30).
+  - `linux-library-files` adds the pinned busybox 1.35.0 as `/bin/busybox`; `linux-library-cages` runs a pipeline with it.
+  - The new disk, attached read-only to the listener under QEMU: busybox lists the disk and runs `sh`, both by its path and with
+    `/linux` as its root, and `libssl.so.3` still loads. It was not run under Hyper-V.
 - Faster scans of float files, and clock reads by several CPUs (D231) (2026-12-29).
   - The real chatbot under QEMU, 23,764 vectors: the searches of one turn take 0.7 s instead of 12.5 s, loading the store's logs
     on the first turn 2 to 5 s (once 9 s) instead of 6.8 s, and adding a record 0.05 s instead of 7.8 s.
