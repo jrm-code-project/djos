@@ -822,6 +822,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
   (%mem-set64 #.(djos-constants:boot-stamp-address :console) (read-tsc))
   ;; the disks' FAT32 volumes (mounts.lisp, D50), unmounted again when the listener ends
   (boot-step "mounting the disks" 'mount-disks)
+  (when (fboundp 'start-environment) (boot-step "environment" 'start-environment))
   (%mem-set64 #.(djos-constants:boot-stamp-address :mount-disks) (read-tsc))
   (boot-step "mounting the store" 'mount-store)
   (boot-step "mounting SLS" 'discover-sls)
@@ -910,7 +911,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*) (*listener-colored*)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
     (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*intx-vectors*)
-    (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*)
+    (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*) (*environment*)
     (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*store-base*) (*store*) (*sls*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
     (*console-tty*) (*page-cache*) (*page-cache-count* . 0) (*page-cache-hits* . 0) (*fill-space*)
     (*nt-exports*) (*nt-images*) (*nt-stub-addresses*) (*nt-lisp-exports*) (*nt-stub-regions*)

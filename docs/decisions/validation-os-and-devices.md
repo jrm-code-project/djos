@@ -5,6 +5,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- `XDG_CONFIG_HOME` is `/config` when the host's configuration directory is mounted (D233) (2026-12-30).
+  - `host-configuration-directory` boots with such a disk: `getenv` and its SETF, a file found in `/config/` and one only in
+    `/data/.config/`, and ASDF starting although the disk has a registry of the host's directories.
+  - `asdf-load-system`, `genesis-disk-listener`, `chatbot-memory-disk`, the smoke test, four source rules and
+    `image-state-is-declared` pass. The full suite was not run.
 - A static busybox on the Linux disk (2026-12-30).
   - `linux-library-files` adds the pinned busybox 1.35.0 as `/bin/busybox`; `linux-library-cages` runs a pipeline with it.
   - The new disk, attached read-only to the listener under QEMU: busybox lists the disk and runs `sh`, both by its path and with

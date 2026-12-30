@@ -259,7 +259,7 @@ Options of `run-qemu.ps1`:
 | `-ReadOnlyMemory` | Attach the memory disk read-only |
 | `-StoreDisk PATH` | Attach an existing single-level store VHDX (default: `djos-store.vhdx` beside the script, else `E:\djos-store.vhdx`, else none) |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
-| `-ConfigDirectory PATH` | Show DJOS the files of this host directory, read-only, at `/config/` (default: `%LOCALAPPDATA%\config`, if it exists; `''` for none). They are copied at each start: a later change on the host shows after the next one. Any program in DJOS can read them, API keys included |
+| `-ConfigDirectory PATH` | Show DJOS the files of this host directory, read-only, at `/config/` (default: `%LOCALAPPDATA%\config`, if it exists; `''` for none). They are copied at each start: a later change on the host shows after the next one. The listener sets `XDG_CONFIG_HOME` to `/config`, so `uiop:xdg-config-pathname` looks there first and in `/data/.config/` second. Any program in DJOS can read them, API keys included |
 | `-MemoryMB N` | Guest memory in MiB (default 16384) |
 | `-Cpus N` | Virtual processors (default and minimum 6). The listener's threads use them all (section 4.3) |
 | `-SerialPort N` | COM1 on the host's 127.0.0.1:N (TCP) instead of this terminal, for scripts. On Windows QEMU's terminal input drops each carriage return it reads from a pipe and whatever the guest is not ready to take, for example during a long collection; over TCP it waits. Connect early: output printed before that is lost. A form is read as soon as its last `)` arrives |

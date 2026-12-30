@@ -37,11 +37,30 @@
   (let ((text (if (and (zerop start) (null end)) string (subseq string start end))))
     (utf-8-octets (if null-terminate (concatenate 'string text (string #\Null)) text))))
 
+;;; ---- the environment of Lisp: no process hands it down, so each boot starts one
+
+(defvar *environment* '() "The environment variables: (name . value), both strings.")
+
+(defun posix-getenv (name)
+  "The value of the environment variable NAME, a string, or NIL."
+  (cdr (assoc name *environment* :test #'string=)))
+
+(defun set-environment-variable (name value)
+  "Gives the environment variable NAME the string VALUE; VALUE."
+  (setf *environment* (acons name value (remove name *environment* :key #'car :test #'string=)))
+  value)
+
 (defun posix-environ ()
-  "The DJOS Lisp listener has no inherited POSIX environment."
-  nil)
+  "The environment variables as strings NAME=VALUE."
+  (mapcar (lambda (entry) (format nil "~A=~A" (car entry) (cdr entry))) *environment*))
+
+(defun start-environment ()
+  "Sets the variables a boot starts with, once its disks are mounted: XDG_CONFIG_HOME when the host's configuration
+directory is there (run-qemu.ps1 -ConfigDirectory).  Without it UIOP uses .config/ in the home directory."
+  (when (assoc "/config/" *mounts* :test #'string-equal)
+    (set-environment-variable "XDG_CONFIG_HOME" "/config")))
 
 (let ((package (or (find-package "SB-EXT") (make-package "SB-EXT" :use nil)))
-      (symbols '(octets-to-string string-to-octets posix-environ)))
+      (symbols '(octets-to-string string-to-octets posix-environ posix-getenv)))
   (import symbols package)
   (export symbols package))

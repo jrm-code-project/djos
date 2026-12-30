@@ -90,8 +90,17 @@ DJOS's form."
           "(defparameter *unspecific-pathname-type* #+djos nil"
           "DJOS uses NIL for extensionless files; without an initializer UIOP uses the docstring.")
         '("(mapcar 'parse-unix-namestring '(\"/etc/xdg/\"))"
-          "#+djos (list (xdg-config-home)) #-djos (mapcar 'parse-unix-namestring '(\"/etc/xdg/\"))"
+          "#+djos (list (subpathname (user-homedir-pathname) \".config/\"))
+                    #-djos (mapcar 'parse-unix-namestring '(\"/etc/xdg/\"))"
           "XDG-CONFIG-DIRS: use the data disk's configuration directory instead of /etc/xdg/.")
+        '("(xdg-config-pathname *source-registry-file* direction)"
+          "#+djos (find-preferred-file (xdg-config-dirs *source-registry-file*) :direction direction)
+    #-djos (xdg-config-pathname *source-registry-file* direction)"
+          "USER-SOURCE-REGISTRY: XDG_CONFIG_HOME can be the host's (/config/), whose registry names the host's directories.")
+        '("(xdg-config-pathname *source-registry-directory* direction)"
+          "#+djos (find-preferred-file (xdg-config-dirs *source-registry-directory*) :direction direction)
+    #-djos (xdg-config-pathname *source-registry-directory* direction)"
+          "USER-SOURCE-REGISTRY-DIRECTORY: likewise.")
         '("#-(or cmucl (and lispworks os-unix) sbcl scl) (file-write-date p)"
           "#+djos (probe-file p)
              #-(or cmucl djos (and lispworks os-unix) sbcl scl) (file-write-date p)"
@@ -125,7 +134,10 @@ DJOS's form."
              #-(or abcl cormanlisp djos genera xcl)
              (ignore-errors"
           "SUBDIRECTORIES: DIRECTORY lists only files on DJOS; ql-djos.lisp lists directories too.")
-        (djos-fallback "(not-implemented-error 'getenv)" "nil" "DJOS has no environment variables.")
+        (djos-fallback "(not-implemented-error 'getenv)" "(when (fboundp 'djos-system::posix-getenv) (funcall 'djos-system::posix-getenv x))"
+                       "The environment is Lisp's own (sb-ext.lisp); the host, which evaluates UIOP as it compiles it, has none.")
+        (djos-fallback "'(not-implemented-error '(setf getenv))" "`(djos-system::set-environment-variable ,x ,val)"
+                       "Likewise.")
         (djos-fallback "(not-implemented-error 'getcwd)" "*default-pathname-defaults*"
                        "The current directory is *DEFAULT-PATHNAME-DEFAULTS*, as on ABCL.")
         (djos-fallback "(not-implemented-error 'chdir)" "(setf *default-pathname-defaults* (truename x))"
@@ -517,6 +529,32 @@ quickloads it from the volume without compiling anything.  Needs the host to rea
                (is (equal (funcall fasls first) (funcall fasls second))
                    "the second boot compiled again: ~S then ~S" (funcall fasls first) (funcall fasls second)))
           (delete-file-patiently disk)))))
+
+(test host-configuration-directory
+  "D233: with the host's configuration directory mounted at /config/ a boot sets XDG_CONFIG_HOME, so UIOP finds files
+there first and those of the home directory second; ASDF ignores its source registry, whose directories are the host's."
+  (let* ((directory (merge-pathnames "djos-genesis-configuration/" (uiop:temporary-directory)))
+         (image (build-genesis-disk! directory :name "djos-genesis-configuration" :quicklisp t))
+         (config (temporary-path "djos-config" "img" directory)))
+    (flet ((files (&rest names-and-texts)
+             (loop for (name text) on names-and-texts by #'cddr collect (cons name (text-octets text)))))
+      (djos-disk-image:write-disk-image
+       config (files "googleapis/default-project" "asphalt"
+                     "common-lisp/source-registry.conf.d/10.conf" "(:directory #p\"D:/lisp/\")")
+       :size-mib 64 :label "CONFIG")
+      (unwind-protect
+           (let ((output (listener-session
+                          image '("(ensure-directories-exist \"/data/.config/only-here/\")"
+                                  "(list :environment (uiop:getenv \"XDG_CONFIG_HOME\") (uiop:getenv \"NONE\") (sb-ext:posix-environ))"
+                                  "(list :found (uiop:xdg-config-pathname \"googleapis/default-project\") (uiop:xdg-config-pathname \"only-here/\"))"
+                                  "(progn (setf (uiop:getenv \"A\") \"1\") (setf (uiop:getenv \"A\") \"2\") (list :set (uiop:getenv \"A\") (length (sb-ext:posix-environ))))"
+                                  "(list :registry (asdf:initialize-source-registry) (asdf:component-name (asdf:find-system \"asdf\")))"
+                                  "(quit)")
+                          :qemu-arguments (virtio-disk-arguments config :id "config"))))
+             (has output "(:ENVIRONMENT \"/config\" NIL (\"XDG_CONFIG_HOME=/config\"))"
+                         "(:FOUND #P\"/config/googleapis/default-project\" #P\"/data/.config/only-here/\")"
+                         "(:SET \"2\" 2)" "(:REGISTRY NIL \"asdf\")"))
+        (delete-file-patiently config)))))
 
 (test chatbot-memory-disk
   "D229: the listener mounts the partition DJOS-MEMORY at /memory/ beside /data/, and loading a system named chatbot points

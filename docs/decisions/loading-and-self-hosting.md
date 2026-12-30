@@ -527,3 +527,18 @@ chatbot's, which SLY's listener on the host uses too.
 
 **Limits.** An error while reading, and what is typed in the debugger, are not recorded. `break` binds the hook
 to NIL and is not recorded as an error.
+
+## D233. An environment, and the host's configuration directory (D57, D61)
+
+The run scripts show DJOS the host's configuration directory at `/config/`, where the API keys are, but UIOP looked in
+`/data/.config/`: `getenv` was always NIL.
+
+Lisp now has an environment of its own (`clc-runtime/sb-ext.lisp`), which `uiop:getenv`, `(setf uiop:getenv)`,
+`sb-ext:posix-getenv` and `sb-ext:posix-environ` use. Each boot starts an empty one, also when an image or a checkpoint
+starts. Once the disks are mounted, the listener sets `XDG_CONFIG_HOME` to `/config` if something is mounted there.
+Without it UIOP uses `/data/.config/` as before, and with it `/data/.config/` comes second (`XDG-CONFIG-DIRS`).
+
+ASDF on DJOS reads its source registry only from `/data/.config/`: the host's names the host's directories, and
+`D:/...` is not an absolute pathname here, which ASDF makes an error of every `find-system`.
+
+**Limits.** Programs in ring 3 do not inherit this environment; `run-program` takes `:environment`.
