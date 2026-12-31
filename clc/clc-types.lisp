@@ -214,7 +214,19 @@ instructions that keeping them saves and spends."
   (let ((known (assoc var state)))
     (cond (known (cdr known))
           ((var/place var) (place/type (var/place var)))
+          ;; a version, before the walk gets to what gives it a value
+          ((var/home var) +no-type+)
           (t +any-type+))))
+
+(defun version-place (var)
+  "The place of VAR, a version or a home, made here if need be: no binding makes a version's."
+  (or (var/place var) (setf (var/place var) (make-place))))
+
+(defun share-place (version home)
+  "The place of HOME holds what that of VERSION does, if types were inferred."
+  (when (var/place version)
+    (let ((place (version-place home)))
+      (setf (place/type place) (join-types (place/type place) (place/type (var/place version)))))))
 
 (defun trackable? (var)
   "Can only code the walk follows assign VAR? A closure or lifted function may assign one kept in a value cell."
@@ -404,8 +416,16 @@ computed in place, and those the code generator checks are known."
     (:set
      (multiple-value-bind (type after) (infer (set-node/value node) state)
        (let* ((var (set-node/var node)) (type (checked-type type (var/check var))))
+         (when (var/home var) (version-place var))
          (when (and (var/place var) (not (eq after :dead))) (note-value (var/place var) type))
          (values type (know var type after)))))
+    (:pass
+     (multiple-value-bind (type after) (infer (pass-node/form node) state)
+       (mapc (lambda (parameter argument)
+               (let ((type (infer argument after)))
+                 (unless (eq after :dead) (note-value (version-place parameter) type))))
+             (pass-node/parameters node) (pass-node/arguments node))
+       (values type after)))
     (:checked
      (multiple-value-bind (type after) (infer (checked-node/value node) state)
        (values (checked-type type (checked-node/check node)) after)))
@@ -472,6 +492,7 @@ computed in place, and those the code generator checks are known."
     (:mvprog1
      (multiple-value-bind (types after) (infer-all (list (mvprog1-node/form node) (mvprog1-node/body node)) state)
        (values (first types) after)))
+    (:loop-head (infer (loop-head-node/body node) state))
     ((:call :mvcall :progv :gset :ltv-init)
      (map-children (lambda (child) (setf state (nth-value 1 (infer child state)))) node)
      (values +any-type+ state))
@@ -666,6 +687,7 @@ object is needed; :RAW, the bits are; :EFFECT, nothing; or the place it is store
               (if (return-node/id node) :value (or (cdr (assoc (return-node/blk node) *block-wants*)) :value))
               weight))
       (:go nil)
+      (:loop-head (weigh (loop-head-node/body node) want weight))
       (:tagbody
        (let ((weight (if (looping-tagbody? node) (min *maximum-weight* (* *loop-weight* weight)) weight)))
          (dolist (item (tagbody-node/items node)) (when (node? item) (weigh item :effect weight)))))
@@ -738,5 +760,7 @@ those that lose by it until none does."
 (defun infer-and-unbox (root)
   "The phase, on ROOT, a unit's toplevel function after lifting."
   (infer-types root)
+  ;; versions of one variable share its slot, so they are unboxed together or not at all
+  (resolve-versions root)
   (choose-unboxed root)
   root)

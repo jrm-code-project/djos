@@ -369,6 +369,10 @@ listener binds it.  Elsewhere the condition is reported and the thread unwinds t
   (let ((*runtime-error-depth* (+ *runtime-error-depth* 1)))
     (signal-runtime-error code datum extra)))
 
+(defun in-frame? (object)
+  "Does OBJECT, a function, lie in a frame of this thread's stack (D235), which what refers to it may outlive?"
+  (< (%frame-pointer) (%lap ((:rax object)) (:rax :raw)) (control-stack-high)))
+
 (defun evaluate-typed-form (form)
   "Evaluate FORM, which the user typed at a prompt.  Its errors are new ones, not errors while signalling
 the error that led to the prompt, so they do not count towards HANDLE-RUNTIME-ERROR's limit."
@@ -425,7 +429,7 @@ as a restart's interactive function must.  After an error in it, the ENTER-AGAIN
               :expected-type (if (fixnum? extra) (svref *trap-types* extra) extra)))
     (1 (or (setf-function-fallback datum) (undefined-function-value datum)))
     (2 (unbound-variable-value datum))
-    (3 (error 'program-error-arity :function datum :count extra))
+    (3 (error 'program-error-arity :function (unless (in-frame? datum) datum) :count extra))
     (4 (error 'type-error :datum datum :expected-type 'function))
     (5 (error '%simple-control-error :format-control "Attempt to THROW to a tag that does not exist: ~S"
               :format-arguments (list datum)))
@@ -443,7 +447,8 @@ as a restart's interactive function must.  After an error in it, the ENTER-AGAIN
     (t (error "Runtime error ~S: ~S ~S" code datum extra))))
 
 (define-condition program-error-arity (program-error)
-  ((function :initarg :function) (count :initarg :count))
+  ((function :initarg :function)        ; NIL for one that lay in a frame
+   (count :initarg :count))
   (:report (lambda (c s) (format s "Wrong number of arguments (~D)." (slot-value-of c 'count))))
   (:documentation "A function call supplied a number of arguments outside the permitted range."))
 (define-condition program-error-odd-keys (program-error) ((keys :initarg :keys))

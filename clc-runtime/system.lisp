@@ -797,11 +797,16 @@ step goes on."
   (handler-case (apply function arguments)
     (error (e) (format t "~&DJOS: ~A: ~A~%" label e))))
 
-(defun listener ()
+(defun listener (&optional again?)
   "The read-eval-print loop on the console (streams.lisp): reads a form, evaluates it in
 COMMON-LISP-USER and prints its values, until (QUIT) or end of file.  An unhandled error enters the
 interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets *, ** and *** and
 +, ++ and +++."
+  ;; A checkpoint's frames may be restored under another boot's listener. Objects in them stay aligned (D235) if every
+  ;; listener's frame is: a call with one argument more, or less, puts it 8 bytes lower
+  (when (logtest 8 (%frame-pointer))
+    (if again? (listener) (listener t))
+    (return-from listener nil))
   (%mem-set64 #.(djos-constants:boot-stamp-address :listener-start) (read-tsc))
   (when (fboundp 'hypervisor-start) (funcall 'hypervisor-start))
   (when (fboundp 'random-initialize) (funcall 'random-initialize))

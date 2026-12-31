@@ -593,6 +593,7 @@ is checked unless inference proved its type. TAIL is true in tail position of a 
       (:block (if (blk/nonlocal (block-node/blk node))
                   (object)
                   (cg-block node :double tail)))
+      (:loop-head (cg-loop-head node :double tail))
       (:kcall (cond ((result-raw? (kcall-node/fn node)) (cg-known-call (kcall-node/fn node) (kcall-node/args node) tail))
                     (t (object))))
       (:prim (let ((name (prim-node/name node)) (args (prim-node/args node)))

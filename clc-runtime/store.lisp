@@ -532,7 +532,8 @@ intervals retain the original slot-zero addresses and overlap checks."
   "Capture the caller's frames up to the listener, not the boot loader or checkpoint machinery.
 Keep descriptors in a scanned vector. Record code addresses by unit and offset, and explicitly
 identify stack links so ordinary fixnums equal to a stack address are not rebased. Unboxed double-floats (D217), which
-are no descriptors, are recorded by their halves."
+are no descriptors, are recorded by their halves. References to closures and value cells in frames (D235) are stack links
+too, and such a closure's entry is a code address."
   (let* ((high (car *listener-frame*)) (thread (%thread-block-address))
          (bindings (%word (+ thread #.(djos-constants:thread-offset :binding-sp))))
          (exits (%word (+ thread #.(djos-constants:thread-offset :catch-block))))
@@ -569,17 +570,23 @@ are no descriptors, are recorded by their halves."
           (link (+ at 16))
           (link (+ at 24))
           (code (+ at 32))
-          (next (link at)))))
-    ;; Never expose an untagged return PC as a Lisp object during snapshot GC.
-    (dotimes (i (ash (- high base) -3))
-      (let* ((index (+ #.djos-constants:+tls-slots+ i)) (address (+ base (* 8 i)))
-             (lower (%mem-ref32 address)) (upper (%mem-ref32 (+ address 4))))
-        (cond ((svref words index))
-              ;; no reference has these high bits, nor any other immediate object but a single-float
-              ((and (oddp lower) (>= upper #x10000) (/= lower #.(djos-constants:widetag :single-float)))
-               (push (list index upper lower) doubles)
-               (setf (svref words index) t))
-              (t (setf (svref words index) (%stack-object address))))))
+          (next (link at))))
+      ;; Never expose an untagged return PC as a Lisp object during snapshot GC.
+      (dotimes (i (ash (- high base) -3))
+        (let* ((index (+ #.djos-constants:+tls-slots+ i)) (address (+ base (* 8 i)))
+               (lower (%mem-ref32 address)) (upper (%mem-ref32 (+ address 4))))
+          (cond ((svref words index))
+                ;; no reference has these high bits, nor any other immediate object but a single-float
+                ((and (oddp lower) (>= upper #x10000) (/= lower #.(djos-constants:widetag :single-float)))
+                 (push (list index upper lower) doubles)
+                 (setf (svref words index) t))
+                ((and (member (logand lower 15) '(#.djos-constants:+list-lowtag+ #.djos-constants:+fun-lowtag+))
+                      (< base (%word address) high))
+                 (push (cons index (- high (%word address))) links)
+                 (setf (svref words index) t)
+                 (when (= (logand lower 15) #.djos-constants:+fun-lowtag+)
+                   (code (+ (%word address) #.(- 16 djos-constants:+fun-lowtag+)))))
+                (t (setf (svref words index) (%stack-object address)))))))
     (list words links returns doubles (when (plusp bindings) (- high bindings))
           (when (plusp exits) (- high exits)))))
 
@@ -592,7 +599,9 @@ are no descriptors, are recorded by their halves."
                    (> low (%word (+ (%thread-block-address) #.(djos-constants:thread-offset :stack-limit)))))
         (error "Cannot restore the saved listener stack"))
       (dolist (link links)
-        (setf (svref words (car link)) (ash (- high (cdr link)) -1)))
+        (%lap ((:rax words) (:rcx (car link) :raw) (:rdx (- high (cdr link)) :raw)) nil
+          (shl :rcx 3)
+          (mov (@ (+ :rax :rcx 1)) :rdx)))
       (dolist (place returns)
         (destructuring-bind (index unit offset) place
           (let ((entry (nth unit units)))

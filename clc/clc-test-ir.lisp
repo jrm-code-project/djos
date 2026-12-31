@@ -503,6 +503,268 @@ preemption, whatever their bits look like."
            :memory 2048 :timeout 200)))
     (has output "LOOPS (0 0 0 0)" "HELD (T T T)" "THREADS (T T T T)" "WRONG (4.0d0 (:TYPE 2))" "VERIFY 0")))
 
+(defun extents-of (form)
+  "What the extent phase finds in FORM (D235): (name . extent) of each variable and closure that is not made by the phases
+themselves, closures by their first parameter, and :LOOP-HEAD for each of those, in the order of the tree."
+  (let ((root (analyzed-ir form)) (djos-clc::*ltv-cells* '()) (found '()))
+    (djos-clc::optimize-function root)
+    (djos-clc::lift-and-drift root)
+    (djos-clc::find-extents root)
+    (labels ((walk (node)
+               (dolist (var (djos-clc::node-variables node)) (push (cons (djos-clc::var/name var) (djos-clc::var/extent var)) found))
+               (when (djos-clc::loop-head-node? node) (push :loop-head found))
+               (when (djos-clc::closure-node? node)
+                 (let ((fn (djos-clc::closure-node/fn node)))
+                   (push (list :fn (first (djos-clc::fn/lambda-list fn)) (djos-clc::fn/extent fn)) found)
+                   (walk (djos-clc::fn/body fn))))
+               (djos-clc::map-children #'walk node)))
+      (djos-clc::map-unit-functions (lambda (fn) (djos-clc::verify-ir fn :analyzed t) (walk (djos-clc::fn/body fn))) root))
+    (nreverse found)))
+
+(test extents
+  "Which closures and value cells may be made in frames (D235). A form's own LAMBDA stands for a DEFUN's."
+  (flet ((closure (form &optional (parameter 'x)) (third (find-if (lambda (entry) (and (consp entry) (eq (first entry) :fn) (eq (second entry) parameter)))
+                                                                  (extents-of form))))
+         (variable (form name) (cdr (assoc name (remove-if-not #'consp (extents-of form)))))
+         (loop? (form) (member :loop-head (extents-of form))))
+    ;; given to a function that does not keep it, but not in tail position
+    (let ((form '(lambda (l) (cl:let ((c 0)) (mapc (lambda (x) (setq c (+ c x))) l) c))))
+      (is (eq :dynamic (closure form))) (is (eq :dynamic (variable form 'c))) (is (eq :local (variable form 'l))))
+    (let ((form '(lambda (l) (cl:let ((c 0)) (mapcar (lambda (x) (setq c (+ c x))) l)))))
+      (is (eq :heap (closure form))) (is (eq :heap (variable form 'c))))
+    ;; only as a function to call; by keyword
+    (is (eq :dynamic (closure '(lambda (l n) (list (find n l :key (lambda (x) (+ x n))))))))
+    (is (eq :heap (closure '(lambda (l n) (list (find (lambda (x) (+ x n)) l))))))
+    (is (eq :heap (closure '(lambda (l n) (list (find n l :start (lambda (x) (+ x n))))))))
+    ;; an unknown function may keep it, wherever the call is
+    (is (eq :heap (closure '(lambda (n) (list (g (lambda (x) (+ x n))))))))
+    ;; returned, stored, assigned, a value of several
+    (dolist (form '((lambda (n) (lambda (x) (+ x n)))
+                    (lambda (n) (setq *g* (lambda (x) (+ x n))) n)
+                    (lambda (n l) (cl:let ((f nil)) (g f) (setq f (lambda (x) (+ x n))) (mapc f l) n))
+                    (lambda (n) (list (cons (lambda (x) (+ x n)) n)))
+                    (lambda (n) (multiple-value-bind (f g) (values (lambda (x) (+ x n)) 1) (mapc f g) n))
+                    (lambda (n l) (cl:let ((f (lambda (x) (+ x n)))) (mapc f l) (h) f))))
+      (is (eq :heap (closure form)) "~S" form))
+    ;; assigned, but nothing closes over it
+    (is (eq :local (variable '(lambda (l) (cl:let ((c 0)) (dolist (x l) (setq c (+ c x))) c)) 'c)))
+    ;; one that closes over another keeps it, and its cells
+    (let ((form '(lambda (n l) (cl:let ((c 0)) (cl:let ((f (lambda (x) (setq c (+ x n))))) (mapc f l) (g (lambda (y) (funcall f y))) c)))))
+      (is (eq :heap (closure form))) (is (eq :heap (closure form 'y))) (is (eq :heap (variable form 'c))))
+    ;; known functions: the parameter decides. A tail call in one does not end the frame of its caller
+    (flet ((passed (body) `(lambda (k) (flet ((w (f z) ,body)) (list (w (lambda (x) (+ x k)) 1) (w #'car 2))))))
+      (is (eq :dynamic (closure (passed '(if (g z) (list (funcall f z)) (funcall f 1))))))
+      (is (eq :dynamic (closure (passed '(if (g z) (mapcar f z) z)))))
+      (is (eq :heap (closure (passed '(if (g z) f z)))))
+      (is (eq :heap (closure (passed '(if (g z) (h f) z))))))
+    (is (eq :heap (closure '(lambda (k) (labels ((w (f z) (if (g z) (w f (h z)) (list (funcall f z))))) (w (lambda (x) (+ x k)) 1))))))
+    ;; the function called: read by the callee, so lost in a tail call too
+    (flet ((called (call) `(lambda (n) (list (block b (flet ((f (x) (if (g x) (return-from b n) x))) (h (f 1)) (h (f 2)))) ,@call))))
+      (is (eq :dynamic (closure (called '())))))
+    (is (eq :heap (closure '(lambda (n l) (cl:let ((f (lambda (&optional (x n)) x))) (h (funcall f 1)) (mapc f l) (funcall f 2))) '&optional)))
+    ;; called in place: no closure at all
+    (is (null (closure '(lambda (n) (funcall (lambda (x) (+ x n)) 1)))))
+    ;; what is left of an APPLY's refuses a wrong count, and is made once, when the unit is loaded
+    (is (ir-contains? (lifted-sexps '(lambda (n l) (apply (lambda (x y) (list x y n)) l))) :ltv-init))
+    (is (not (ir-contains? (lifted-sexps '(lambda (n l) (apply (lambda (x y) (list x y n)) l))) 'apply)))
+    ;; a loop by tail calls: what every turn passes on is closed over once, before it
+    (flet ((turning (closed &rest next)
+             `(lambda (n l) (labels ((next (i k) (if (= i n) k (progn (mapc (lambda (x) (g x ,closed)) l) (next (+ i 1) ,@next))))) (next 0 1)))))
+      (is (loop? (turning 'n 'k))) (is (eq :dynamic (closure (turning 'n 'k))))
+      (is (loop? (turning 'k 'k)))
+      (is (not (loop? (turning 'k '(+ k 1))))) (is (eq :dynamic (closure (turning 'k '(+ k 1)))))
+      (is (not (loop? (turning 'i 'k)))))
+    ;; passed to the next turn: safe if made before the loop, else overwritten by that turn's
+    (flet ((carried (closed)
+             `(lambda (n) (list (labels ((next (i f) (if (= i 0) (mapcar f n) (next (- i 1) (lambda (x) (g x ,closed)))))) (next 9 #'car))))))
+      (is (eq :heap (closure (carried 'i)))))
+    (is (eq :dynamic (closure '(lambda (n) (list (labels ((next (i f) (if (= i 0) (list (mapcar f n)) (next (- i 1) (lambda (x) (g x n)))))) (next 9 #'car)))))))))
+
+(test extents-on-target
+  "Closures and value cells in frames (D235) allocate nothing, and hold their values through collections, preemption and
+interrupts of the thread. One in the heap still does what it did."
+  (let ((output
+          (boot-split
+           '((defun ex-allocated (f &rest arguments)
+               ;; the collections of a run that would need several with one object a step
+               (let ((before (djos-system::gc-count))) (apply f arguments) (- (djos-system::gc-count) before)))
+             ;; a closure and a cell for each step's binding, a closure for each call, and one before a loop of tail calls
+             (defun ex-step (n l) (let ((r 0)) (dotimes (i n r) (let ((j i)) (every (lambda (x) (setq j (+ j x))) l) (setq r (logand j 1023))))))
+             (defun ex-one (i l) (if (some (lambda (x) (eql x i)) l) 1 0))
+             (defun ex-call (n l) (let ((r 0)) (dotimes (i n r) (setq r (+ r (ex-one i l))))))
+             (defun ex-turn (n l) (labels ((next (i r) (if (= i n) r (next (+ i 1) (if (some (lambda (x) (eql x n)) l) (+ r 1) r))))) (next 0 0)))
+             (defun ex-turns (n l) (let ((r 0)) (dotimes (i n r) (setq r (+ r (ex-turn 3 l))))))
+             (defun ex-tail (i l) (some (lambda (x) (eql x i)) l))
+             (defun ex-heap (n l) (let ((r 0)) (dotimes (i n r) (when (ex-tail i l) (setq r (+ r 1))))))
+             (format t "~&FRAMES ~S~%" (mapcar (lambda (f) (ex-allocated f 5000000 '(5 7))) (list #'ex-step #'ex-call #'ex-turns)))
+             (format t "~&HEAP ~S~%" (plusp (ex-allocated #'ex-heap 5000000 '(5 7))))
+             (defun ex-hold (n seed)
+               (let ((cell (list seed)) (count 0) (sum 0d0))
+                 (dotimes (i n)
+                   (mapc (lambda (x)
+                           (setq cell (cons x cell) count (+ count 1) sum (+ sum 0.5d0))
+                           (when (> (length cell) 9) (setq cell (last cell)))
+                           (make-array 200 :initial-element x))
+                         '(1 2 3)))
+                 (and (equal (last cell) (list seed)) (= count (* 3 n)) (= sum (* 1.5d0 n)))))
+             (let* ((threads (mapcar (lambda (k) (djos-system::make-thread (lambda () (let ((ok t)) (dotimes (i 60 ok) (unless (ex-hold 2000 (list k i)) (setq ok nil)))))))
+                                     '(1 2 3 4)))
+                    (ticks (list 0)))
+               (dotimes (i 300)
+                 (make-array 100000)
+                 (dolist (thread threads)
+                   (when (djos-system::thread-alive? thread)
+                     (ignore-errors (djos-system::interrupt-thread thread (lambda () (incf (car ticks)) (make-array 3000)))))))
+               (format t "~&HELD ~S ~S~%" (mapcar #'djos-system::join-thread threads) (plusp (car ticks))))
+             (defun ex-arity (l n) (handler-case (list (mapcar (lambda (x y) (list x y n)) l)) (program-error (c) c)))
+             (format t "~&ARITY ~S~%" (slot-value (ex-arity '(1) 2) 'djos-system::function))
+             (format t "~&VERIFY ~S~%" (progn (djos-system::%gc 0) (djos-system::gc-verify))))
+           :memory 2048 :timeout 200)))
+    (has output "FRAMES (0 0 0)" "HEAP T" "HELD (T T T T) T" "ARITY NIL" "VERIFY 0")))
+
+(defun versions-nodes (form kind)
+  "The nodes of KIND in FORM's tree and its functions' with versions (D236), verified."
+  (let ((root (analyzed-ir form)))
+    (djos-clc::optimize-function root)
+    (djos-clc::optimize-versions root)
+    (djos-clc::verify-ir root :analyzed t)
+    (ir-nodes root kind)))
+
+(test versions
+  "Assigned variables in single-assignment form (D236). A form's own LAMBDA stands for a DEFUN's."
+  (flet ((versions? (form kind) (versions-nodes form kind)))
+    ;; each SET is a definition of its own: a constant for good, or a copy
+    (is (not (versions? '(lambda () (cl:let ((x 1)) (g x) (setq x 2) (g x))) :set)))
+    (is (not (versions? '(lambda (a b) (cl:let ((x a)) (g x) (setq x b) (g x))) :set)))
+    ;; where two meet, they are passed; so are a loop's variables
+    (is (versions? '(lambda (a) (cl:let ((x 1)) (if a (setq x (f)) (setq x (h))) (g x))) :pass))
+    (is (versions? '(lambda (n) (cl:let ((c 0)) (tagbody again (setq c (+ c 1)) (if (< c n) (go again))) c)) :pass))
+    ;; nothing reads it: the assignment goes, the call stays
+    (let ((form '(lambda () (cl:let ((x 0)) (setq x (f)) (g)))))
+      (is (= 2 (length (versions? form :gcall)))))
+    ;; a version that is a constant is one wherever it is read
+    (is (equal '(1 2) (mapcar (lambda (call) (djos-clc::const-node/value (first (djos-clc::gcall-node/args call))))
+                              (versions? '(lambda () (cl:let ((x 1)) (g x) (setq x 2) (g x) nil)) :gcall))))
+    ;; one with a value cell, and one that a THROW may leave with either value, stay as they are
+    (dolist (form '((lambda (l) (cl:let ((c 0)) (h (lambda (x) (setq c x))) (g c)))
+                    (lambda () (cl:let ((x 1)) (catch 'k (setq x 2) (h) (setq x 3)) (g x)))))
+      (is (versions? form :set) "~S" form)
+      (is (not (versions? form :pass)) "~S" form))))
+
+(defun plain-jumps (code)
+  "CODE without the jumps to the label that comes next, and without :QWORD, which a register says itself."
+  (let ((plain '()))
+    (do ((rest code (cdr rest))) ((endp rest) (nreverse plain))
+      (let ((instruction (first rest)))
+        (unless (and (eq (first instruction) 'djos-clc::jmp)
+                     (loop for next in (rest rest) while (eq (first next) :label) thereis (eq (second next) (second instruction))))
+          (push (remove :qword instruction) plain))))))
+
+(defun without-copies (code registers)
+  "CODE, a function's body from ALLOCATE-REGISTERS, with every use of a copy in one of REGISTERS made a read of its slot, and without the copies,
+landing pads and code that control does not get to. An error if on some path a register does not have the slot's value, or has another slot's."
+  (let ((at-labels (make-hash-table :test #'eq)) (pads (make-hash-table :test #'eq)) (changed t) (result '()))
+    (labels ((jump? (instruction) (or (eq (first instruction) 'djos-clc::jmp) (member (first instruction) djos-clc::*conditional-jumps*)))
+             (label? (x) (and x (symbolp x) (nth-value 1 (gethash x at-labels))))
+             (pad? (label) (search "-PAD" (symbol-name label)))
+             (arrive (label holds)
+               (let* ((old (gethash label at-labels)) (new (if (eq old :any) holds (intersection old holds :test #'equal))))
+                 (unless (and (listp old) (= (length old) (length new))) (setf (gethash label at-labels) new changed t))))
+             (search-labels (tree) (cond ((consp tree) (search-labels (car tree)) (search-labels (cdr tree))) ((label? tree) (arrive tree '()))))
+             (original (tree holds instruction)
+               (cond ((consp tree) (cons (original (car tree) holds instruction) (original (cdr tree) holds instruction)))
+                     ((member tree registers) `(djos-clc::@ (+ :rbp ,(or (cdr (assoc tree holds)) (error "~S holds no slot's value in ~S" tree instruction)))))
+                     (t tree)))
+             (walk (collect?)
+               (let ((holds '()) (previous nil) (in-pad? nil))
+                 (dolist (instruction code)
+                   (destructuring-bind (operator &optional a b &rest more) instruction
+                     (declare (ignore more))
+                     (cond ((eq operator :label)
+                            (when (listp holds) (arrive a holds))
+                            (setf holds (gethash a at-labels) in-pad? (pad? a))
+                            (when (and collect? (not in-pad?)) (push instruction result)))
+                           ((eq holds :any))
+                           ((and (eq operator 'djos-clc::mov) (member a registers))
+                            ;; a load, or the value just stored
+                            (let ((offset (or (djos-clc::slot-offset b)
+                                              (and (equal b (third previous)) (djos-clc::slot-stored previous))
+                                              (error "~S is no copy" instruction))))
+                              (setf holds (acons a offset (remove a holds :key #'car)))))
+                           (t (when (and collect? (not in-pad?))
+                                (push (if (jump? instruction) (list operator (or (gethash a pads) a)) (original instruction holds instruction)) result))
+                              ;; a deferred switch to another thread is the only call that keeps registers
+                              (when (and (eq operator 'djos-clc::call) (not (eq a :generic-pa-yield))) (setf holds '()))
+                              (dolist (operand (rest instruction))
+                                (let ((offset (djos-clc::slot-offset operand)))
+                                  (when (and offset (not (djos-clc::moves-rsp? instruction)) (not (eql offset (djos-clc::slot-read instruction))))
+                                    (setf holds (remove (* 8 (floor offset 8)) holds :key #'cdr)))))
+                              (if (jump? instruction) (arrive a holds) (search-labels (rest instruction)))
+                              (when (member operator '(djos-clc::jmp djos-clc::ret)) (setf holds :any)))))
+                   (setf previous instruction)))))
+      (dolist (instruction code) (when (eq (first instruction) :label) (setf (gethash (second instruction) at-labels) :any)))
+      ;; where each pad goes
+      (let ((pad nil))
+        (dolist (instruction code)
+          (cond ((eq (first instruction) :label) (setf pad (and (pad? (second instruction)) (second instruction))))
+                ((and pad (eq (first instruction) 'djos-clc::jmp)) (setf (gethash pad pads) (second instruction) pad nil)))))
+      (loop while changed do (setf changed nil) (walk nil))
+      (walk t))
+    (nreverse result)))
+
+(defun copies-made (forms)
+  "Compile FORMS and check each function's code (D237). Return the number of functions, of those with copies, and those that differ."
+  (let ((functions 0) (copied 0) (wrong '()))
+    (sb-int:encapsulate 'djos-clc::allocate-registers 'check
+                        (lambda (function code)
+                          (let ((new (funcall function code)))
+                            (incf functions)
+                            (unless (eq new code)
+                              (incf copied)
+                              (unless (equal (plain-jumps (without-copies code '())) (plain-jumps (without-copies new (djos-clc::unnamed-registers code))))
+                                (push (djos-clc::fn/name djos-clc::*fn*) wrong)))
+                            new)))
+    (unwind-protect (djos-clc::unit-object-bytes forms :name "RT" :runtime t)
+      (sb-int:unencapsulate 'djos-clc::allocate-registers 'check))
+    (values functions copied wrong)))
+
+(test register-copies
+  "Copies of frame slots in registers (D237), on code made up for it: where they are made, and where they must not be used."
+  (let ((loop-code '((mov (@ (+ :rbp -40)) :rax) (:label turn) (mov :rax (@ (+ :rbp -40))) (cmp :rax (@ (+ :rbp -48))) (je done)
+                     (add :rax (@ (+ :rbp -40))) (cmp :rax (@ (+ :rbp -48))) (jmp turn) (:label done) (ret) (:label end))))
+    (flet ((allocated (code)
+             (let ((djos-clc::*label-counter* 0)) (djos-clc::allocate-registers (sublis '((mov . djos-clc::mov) (@ . djos-clc::@) (cmp . djos-clc::cmp) (je . djos-clc::je) (add . djos-clc::add)
+                                                       (jmp . djos-clc::jmp) (ret . djos-clc::ret) (call . djos-clc::call) (lea . djos-clc::lea) (cpuid . djos-clc::cpuid)) code))))
+           (loads (code) (count-if (lambda (i) (and (eq (first i) 'djos-clc::mov) (member (second i) djos-clc::*copy-registers*) (djos-clc::slot-offset (third i)))) code))
+           (after (label &rest instructions)
+             (loop for i in loop-code collect i when (equal i `(:label ,label)) append instructions)))
+      ;; loaded before the loop, and in it only registers
+      (let* ((new (allocated loop-code)) (turn (member '(:label turn) new :test #'equal)))
+        (is (= 1 (loads new))) (is (= 0 (loads turn)))
+        (is (not (search ":RBP" (prin1-to-string (ldiff turn (member '(:label done) turn :test #'equal))))))
+        (is (equal (plain-jumps (without-copies new djos-clc::*copy-registers*)) (plain-jumps (sublis '((mov . djos-clc::mov) (@ . djos-clc::@) (cmp . djos-clc::cmp) (je . djos-clc::je) (add . djos-clc::add) (jmp . djos-clc::jmp) (ret . djos-clc::ret)) loop-code))))
+        ;; the checker sees a wrong one: the load before the loop left out
+        (signals error (without-copies (remove-if (lambda (i) (and (member (second i) djos-clc::*copy-registers*) (djos-clc::slot-offset (third i)))) new) djos-clc::*copy-registers*)))
+      ;; a call in each turn: whatever is used after it is loaded after it
+      (finishes (without-copies (allocated (after 'turn '(call :clc-tls-index))) djos-clc::*copy-registers*))
+      ;; code not in a loop, an instruction that may use any register, all registers named, and a slot whose address is taken
+      (dolist (code (list (remove '(jmp turn) loop-code :test #'equal)
+                          (after 'turn '(cpuid))
+                          (append '((mov :rbx :rax) (mov :esi :eax) (mov :rdi :rax) (mov :r10b :al) (mov :r9 :rax) (mov :r11 :rax)) loop-code)
+                          (append '((lea :rcx (@ (+ :rbp -40))) (lea :rcx (@ (+ :rbp -48)))) loop-code)))
+        (is (= 0 (loads (allocated code))) "~S" code))
+      ;; the unwinder may go to a label whose address is taken, with nothing in registers
+      (let* ((read '(cmp :rax (@ (+ :rbp -40)))) (new (allocated (cons '(lea :rcx turn) (after 'turn '(mov :rax (@ (+ :rbp -40))) read read read read read)))))
+        (is (plusp (loads (member '(:label turn) new :test #'equal))))
+        (finishes (without-copies new djos-clc::*copy-registers*))))))
+
+(test register-copies-in-runtime
+  "In every function of the runtime, a register read for a slot has the slot's value on every path, and without the copies the
+code is what it was (D237)."
+  (multiple-value-bind (functions copied wrong) (copies-made (runtime-forms))
+    (is (< 1000 copied functions))
+    (is (null wrong) "~S" wrong)))
+
 (test optimizer-inline-policy
   "Check call boundaries and declaration shadowing directly in optimized IR."
   (is (ir-contains? (optimized-sexp '(flet ((h (x) (f x))) (declare (notinline h)) (h 1))) :call))

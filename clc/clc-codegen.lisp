@@ -353,7 +353,10 @@ Like PA-BEGIN, emit nothing in restricted code."
              (emit `(mov :r8 ,(slot (var/slot var))))
              (emit `(mov :r8 ,(slot 0))
                    `(mov :r8 (@ (+ :r8 ,(fun-element-offset (+ 2 (free-index var))))))))
-         (barriered-store '(@ (+ :r8 -7)) :rax))
+         ;; a cell in a frame has no card
+         (if (eq (var/extent var) :dynamic)
+             (emit '(mov (@ (+ :r8 -7)) :rax))
+             (barriered-store '(@ (+ :r8 -7)) :rax)))
         (t (error "Assignment to the closed-over variable ~S, which is not boxed" (var/name var)))))
 
 ;;; ------------------------------------------------------------------------------------------
@@ -381,6 +384,35 @@ If the thread's region is full, save both roots on the stack across the allocati
           '(mov (@ (+ :r8 -16)) :rax)
           '(mov (@ (+ :r8 -8)) :rcx)
           `(lea :rax (@ (+ :r8 ,(- djos-constants:+list-lowtag+ 16))))))))
+
+;;; Frame storage (D235).  A :DYNAMIC closure or value cell is laid out like one in the heap, in words of the frame that no
+;;; other slot uses.  It must be aligned like one, and RBP is only a multiple of 8: it has a word to spare.
+
+(defun reserve-frame-storage (fn)
+  "Give each closure and value cell that FN makes in its frame its words there."
+  (labels ((reserve (words)
+             ;; the slot of the second lowest word: its address, rounded down, is where the object starts
+             (dotimes (k words) (new-slot))
+             (1- (new-slot)))
+           (walk (node)
+             (dolist (var (node-variables node))
+               (when (and (eq (var/extent var) :dynamic) (not (eq (var/shared var) :given)))
+                 (setf (var/storage var) (reserve 2))))
+             (when (and (closure-node? node) (eq (fn/extent (closure-node/fn node)) :dynamic))
+               (setf (fn/storage (closure-node/fn node)) (reserve (+ 4 (length (fn/free (closure-node/fn node)))))))
+             (map-children #'walk node)))
+    (walk (fn/body fn))))
+
+(defun load-storage-address (storage register)
+  "REGISTER = the address of the object in the frame STORAGE."
+  (emit `(lea ,register ,(slot storage)) `(and ,register -16)))
+
+(defun emit-frame-cell (storage)
+  "EMIT-CONS in the frame STORAGE."
+  (load-storage-address storage :r8)
+  (emit '(mov (@ :r8) :rax)
+        '(mov (@ (+ :r8 8)) :rcx)
+        `(lea :rax (@ (+ :r8 ,djos-constants:+list-lowtag+)))))
 
 (defun emit-conses (n)
   "Pop N > 0 descriptors, the last element first, into N adjacent fresh conses and return their list

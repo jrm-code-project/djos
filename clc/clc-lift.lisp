@@ -30,6 +30,9 @@
 ;;;     closure shares the same cells.
 ;;; Two evaluations of a FUNCTION form may thus return one object, which CLHS 3.1.2.1.3 permits.
 ;;;
+;;; A lifted function that calls itself in tail position is a loop too, in one frame.  What closes over nothing but
+;;; parameters that every call of itself passes on is made before a :LOOP-HEAD node, to which those calls go back (D235).
+;;;
 ;;; A closure in a conditional part of a loop is then made even if that part never runs, once for each
 ;;; time the loop is entered.
 ;;;
@@ -275,6 +278,21 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
       (walk node))
     table))
 
+(defun extract-closures (node owner lasting?)
+  "NODE, in the function OWNER, with each closure that closes only over LASTING? variables read from a new variable. Also
+those variables, and the closures' nodes."
+  (let ((vars '()) (closures '()))
+    (labels ((walk (node)
+               (cond ((and (closure-node? node) (not (fn/raw (closure-node/fn node)))
+                           (every lasting? (fn/free (closure-node/fn node))))
+                      (let ((var (make-var (make-symbol "HOISTED") nil owner)))
+                        (push var vars)
+                        (push node closures)
+                        (make-ref-node var)))
+                     (t (map-node #'walk node)))))
+      (let ((rest (walk node)))
+        (values rest (nreverse vars) (nreverse closures))))))
+
 (defun hoist-from-loops (node owner)
   "NODE, in the function OWNER, with the closures that do not depend on a loop made before it."
   (labels ((walk (node)
@@ -286,20 +304,68 @@ SUBSTITUTES maps variables to the parameters that stand for them in the function
                ((:tagbody) (if (looping-tagbody? node) (walk-loop node) (map-node #'walk node)))
                (t (map-node #'walk node))))
            (walk-loop (loop)
-             (let ((inside (variables-bound-in loop)) (vars '()) (closures '()))
-               (labels ((replace-closures (node)
-                          (if (and (closure-node? node) (not (fn/raw (closure-node/fn node)))
-                                   (notany (lambda (var) (gethash var inside)) (fn/free (closure-node/fn node))))
-                              (let ((var (make-var (make-symbol "HOISTED") nil owner)))
-                                (push var vars)
-                                (push (walk node) closures)
-                                (make-ref-node var))
-                              (map-node #'replace-closures node))))
-                 (let ((rest (map-node #'walk (replace-closures loop))))
+             (let ((inside (variables-bound-in loop)))
+               (multiple-value-bind (rest vars closures) (extract-closures loop owner (lambda (var) (not (gethash var inside))))
+                 (let ((rest (map-node #'walk rest)))
                    (if vars
-                       (make-bind-node (nreverse vars) (nreverse closures) rest)
+                       (make-bind-node vars (mapcar #'walk closures) rest)
                        rest))))))
     (walk node)))
+
+(defun tail-calls-itself? (fn)
+  "Does FN, a lifted function, call itself in tail position, other than by a RETURN?"
+  (labels ((tail? (node)
+             (case (node/kind node)
+               (:kcall (eq (kcall-node/fn node) fn))
+               (:if (or (tail? (if-node/then node)) (tail? (if-node/else node))))
+               (:seq (tail? (car (last (seq-node/nodes node)))))
+               (:bind (and (notany #'var/special (bind-node/vars node)) (tail? (bind-node/body node))))
+               (:mvbind (and (notany #'var/special (mvbind-node/vars node)) (tail? (mvbind-node/body node))))
+               (:block (and (not (blk/nonlocal (block-node/blk node))) (tail? (block-node/body node)))))))
+    (and (fixed-arity? fn) (tail? (fn/body fn)))))
+
+(defun argument-index (node)
+  "The index of the argument that NODE reads, or NIL if it is no %ARG with a constant index."
+  (and (prim-node? node) (eq (prim-node/name node) 'djos-system::%arg)
+       (const-node? (first (prim-node/args node)))
+       (const-node/value (first (prim-node/args node)))))
+
+(defun passed-on? (var index calls)
+  "Does each of CALLS, all those FN's own body makes of FN, pass VAR, bound to its argument INDEX, in the same place, so that
+it is the same in every turn?"
+  (let ((cell? (eq (var/shared var) :given)))
+    (and (or cell? (not (var/assigned var)))
+         (every (lambda (call)
+                  (let ((arg (nth index (kcall-node/args call))))
+                    (if cell?
+                        (and (value-cell-node? arg) (eq (value-cell-node/var arg) var))
+                        (and (ref-node? arg) (eq (ref-node/var arg) var)))))
+                calls))))
+
+(defun hoist-from-tail-loop (fn)
+  "If the lifted function FN is a loop, make the closures that are the same in every turn before a :LOOP-HEAD."
+  (when (tail-calls-itself? fn)
+    (let ((calls '()) (lasting '()) (varying '()) (body (fn/body fn)))
+      (labels ((note-calls (node)
+                 (when (and (kcall-node? node) (eq (kcall-node/fn node) fn)) (push node calls))
+                 (map-children #'note-calls node))
+               (wrap (bindings body)
+                 (if bindings (make-bind-node (mapcar #'car bindings) (mapcar #'cdr bindings) body) body)))
+        (note-calls body)
+        ;; the parameters are bound first, by one or more BINDs
+        (do () ((not (and (bind-node? body) (notany #'var/special (bind-node/vars body))
+                          (every #'argument-index (bind-node/inits body)))))
+          (mapc (lambda (var init)
+                  (if (passed-on? var (argument-index init) calls)
+                      (push (cons var init) lasting)
+                      (push (cons var init) varying)))
+                (bind-node/vars body) (bind-node/inits body))
+          (setf body (bind-node/body body)))
+        (multiple-value-bind (rest vars closures) (extract-closures body fn (lambda (var) (assoc var lasting)))
+          (when vars
+            (setf (fn/body fn)
+                  (wrap (reverse lasting)
+                        (make-bind-node vars closures (make-loop-head-node (wrap (reverse varying) rest)))))))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Drifting
@@ -320,6 +386,7 @@ encloses their uses. Return the new node, or NIL if every path would still make 
                  (and users (null (rest users))
                       (not (immutable-leaf? (first users)))
                       (not (and (tagbody-node? node) (looping-tagbody? node)))
+                      (not (loop-head-node? node))
                       (first users))))
              (skipped? (node child)
                ;; can control leave NODE without reaching CHILD?
@@ -403,6 +470,7 @@ FN/LIFTED holds the lifted ones, themselves analyzed. Return ROOT."
     (map-unit-functions (lambda (fn) (setf (fn/body fn) (hoist-constants (fn/body fn) fn))) root)
     (make-constant-closures root)
     (map-unit-functions (lambda (fn) (setf (fn/body fn) (hoist-from-loops (fn/body fn) fn))) root)
+    (mapc #'hoist-from-tail-loop (fn/lifted root))
     (map-unit-functions (lambda (fn) (setf (fn/body fn) (drift-closures (fn/body fn)))) root)
     (reanalyze root)
     root))

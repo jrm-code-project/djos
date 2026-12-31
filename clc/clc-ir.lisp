@@ -18,14 +18,20 @@
 ;;;   optimization                   IR -> IR (D75): rewrites the trees with what the analysis found
 ;;;     (clc-optimize.lisp)          (new nodes; a closure's FN gets a new body), using the
 ;;;                                  optimization fields, and analyzes the result again.
+;;;   versions                       IR -> IR (D236): each assignment of a variable without a value cell defines
+;;;     (clc-versions.lisp)          a variable of its own, until inference is done.
 ;;;   lifting and drifting           IR -> IR (D178-D180): gives local functions their free variables as
 ;;;     (clc-lift.lisp)              parameters, makes closures once or only where needed, and analyzes the
 ;;;                                  result again.
+;;;   extents                        decides which closures and value cells cannot outlive the frame that makes them
+;;;     (clc-extent.lisp)            (D235), changing no tree: it fills EXTENT fields.
 ;;;   inference                      finds the types of values and which double-floats are kept unboxed
 ;;;     (clc-types.lisp)             (D217), changing no tree: it fills PLACE fields and nodes' TYPE.
 ;;;   code generation                IR -> LAP: reads the analyzed tree, and keeps its own
 ;;;     (clc-codegen.lisp)           annotations in the code-generation fields (frame slots, labels,
 ;;;                                  exit points).
+;;;   registers                      LAP -> LAP (D237): gives the frame slots loops read most copies in
+;;;     (clc-registers.lisp)         registers.
 ;;;
 ;;; The unit (clc-unit.lisp) runs them in that order over all the unit's functions, then assigns
 ;;; load-time-value cells their constant slots, then generates code.  VERIFY-IR checks a tree's
@@ -56,16 +62,21 @@ decides capture and boxing before code generation assigns storage."
   ;; another variable), when it is never assigned; the FN of the closure it is bound to, when its
   ;; one use is a call that may inline it (:INLINED once inlined)
   (uses 0) (substitute nil) (inline nil)
+  ;; versions: the variable this is a version of, whose slot it has, or NIL (clc-versions.lisp)
+  (home nil)
   (notinline nil)                       ; a local function referenced under NOTINLINE
   ;; lifting: the index of the argument it holds, when it is a parameter given to a lifted function
   (parameter nil)
   ;; lifting: true if its value cell is passed to lifted functions; :GIVEN if it is a parameter that
   ;; receives such a cell. Assignments may then be in another root function: it always counts as assigned
   (shared nil)
+  ;; extents: where its value is kept: :LOCAL, in a frame slot, which closures copy; in a value cell that is
+  ;; :DYNAMIC, inside the frame, or :HEAP; NIL if special or not analyzed.  How far the values it holds get, a reach
+  (extent nil) (reach 0)
   ;; inference: the PLACE that holds its values' type and whether it is unboxed (clc-types.lisp)
   (place nil)
-  ;; code generation: the frame slot in its owner's frame
-  (slot nil))
+  ;; code generation: the frame slot in its owner's frame; the FRAME-STORAGE of a :DYNAMIC value cell
+  (slot nil) (storage nil))
 
 (defun var-boxed? (var)
   "True if VAR's value lives in a cons (a value cell): assigned, and closed over or shared with a
@@ -85,15 +96,22 @@ its IR body, free-variable ordering and generated entry."
   (free '())
   ;; lifting, in a unit's toplevel function: the local functions made root functions, newest first
   (lifted '())
+  ;; extents: of its closure, :DYNAMIC if none is used after the frame that makes it has gone, else :HEAP; NIL if not
+  ;; analyzed.  Bit masks by index of the arguments that get further than its own calls: anywhere, and only into a tail call
+  (extent nil) (escaping 0) (leaving 0)
   ;; inference, in a lifted function: the PLACE of its result, and those of its arguments if every call passes as many
   (result nil) (parameters '())
-  ;; code generation: the entry label; whether its code has been generated
-  (label nil) (compiled nil))
+  ;; code generation: the entry label; whether its code has been generated; the FRAME-STORAGE of a :DYNAMIC closure
+  (label nil) (compiled nil) (storage nil))
 
 (defun accepts-count? (fn count)
   "Does FN's lambda list accept COUNT arguments?"
   (and (>= count (fn/nreq fn))
        (or (fn/rest? fn) (<= count (+ (fn/nreq fn) (fn/nopt fn))))))
+
+(defun fixed-arity? (fn)
+  "Does FN take exactly its required arguments, so that each lies at a constant distance from RBP?"
+  (and (zerop (fn/nopt fn)) (not (fn/rest? fn))))
 
 (defstruct (exit-scope (:conc-name exit-scope/) (:constructor nil) (:copier nil) (:predicate nil))
   "What a BLOCK and a TAGBODY, the two things code can leave, have in common."
@@ -201,6 +219,8 @@ the predicate KIND-NODE?."
   (var :var))
 (define-node :set "Assigns VALUE to the lexical variable VAR."
   (var :var) (value :node))
+(define-node :pass "The values of FORM; then the versions PARAMETERS have the values of ARGUMENTS, where control goes (clc-versions.lisp)."
+  (form :node) (parameters :vars) (arguments :nodes))
 (define-node :gref "The dynamic value of the symbol NAME."
   (name :symbol))
 (define-node :gset "Assigns VALUE to the dynamic value of the symbol NAME."
@@ -219,6 +239,8 @@ the predicate KIND-NODE?."
   (callee :node) (args :nodes))
 (define-node :kcall "Calls the known function FN, which closes over nothing, with ARGS (clc-lift.lisp)."
   (fn :callee) (args :nodes))
+(define-node :loop-head "The function's tail calls of itself go on at BODY, in the same frame: bindings around it last (clc-lift.lisp)."
+  (body :node))
 (define-node :gcall "Calls the global function NAME with ARGS."
   (name :symbol) (args :nodes))
 (define-node :gfun "Look up the current function binding of NAME as a value, without calling it."
@@ -386,7 +408,7 @@ identity.  Returns FN."
                    ((null f) nil)
                  (when (eq f owner) (return t))))
              (check-reference (var current scope node)
-               (unless (member var scope)
+               (unless (member (or (var/home var) var) scope)
                  (ir-error "~S refers to ~S outside its scope" (node/kind node) (var/name var)))
                (unless (visible? (var/owner var) current)
                  (ir-error "~S is used in ~S, which its owner ~S does not enclose"
@@ -431,9 +453,17 @@ identity.  Returns FN."
                   (let ((var (set-node/var node)))
                     (check-reference var current scope node)
                     (when (var/special var) (ir-error "SET of the special variable ~S" (var/name var)))
-                    (when (and analyzed (not (var/assigned var)))
+                    (when (and analyzed (not (var/assigned (or (var/home var) var))))
                       (ir-error "~S is assigned but not marked so" (var/name var))))
                   (walk (set-node/value node) current scope exits))
+                 ((:pass)
+                  (unless (= (length (pass-node/parameters node)) (length (pass-node/arguments node)))
+                    (ir-error "a PASS node with ~D parameters and ~D arguments"
+                              (length (pass-node/parameters node)) (length (pass-node/arguments node))))
+                  (dolist (var (pass-node/parameters node))
+                    (unless (var/home var) (ir-error "~S is passed a value but is no version" (var/name var)))
+                    (check-reference var current scope node))
+                  (map-children (lambda (child) (walk child current scope exits)) node))
                  ((:bind)
                   (dolist (init (bind-node/inits node)) (walk init current scope exits))
                   (unless (= (length (bind-node/vars node)) (length (bind-node/inits node)))
@@ -450,6 +480,10 @@ identity.  Returns FN."
                     (unless (eq (fn/parent fn) current)
                       (ir-error "the closure of ~S is made in ~S, not in its parent" (fn/name fn) (fn/name current)))
                     (when (fn/raw fn) (ir-error "a closure of the raw function ~S" (fn/name fn)))
+                    (when (eq (fn/extent fn) :heap)
+                      (dolist (var (fn/free fn))
+                        (when (eq (var/extent var) :dynamic)
+                          (ir-error "~S outlives the cell of ~S, which it closes over" (fn/name fn) (var/name var)))))
                     (walk (fn/body fn) fn scope exits)))
                  ((:block)
                   (let* ((blk (block-node/blk node))

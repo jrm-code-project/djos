@@ -114,9 +114,17 @@ directly, so no extra transformation is needed for syscalls.
 
 ### 3.3 Environment analysis
 Closure conversion decides, per lambda, which variables are captured; captured
-and mutated variables become **value cells** (OBJECT-LAYOUT.md 11). Dynamic-extent
-declarations (`dynamic-extent`, and every k-lambda that does not escape) allocate
-closures and cells in the stack frame (REGISTERS.md 3).
+and mutated variables become **value cells** (OBJECT-LAYOUT.md 11). Closures and
+cells that provably are not used after their frame has gone are allocated in it
+(REGISTERS.md 3; CLC: `clc-extent.lisp`, DECISIONS.md D235). A tail call ends the
+frame, so what is passed to one, or called by one, is in the heap. `dynamic-extent`
+declarations and k-lambdas that do not escape are to do the same; CLC still
+ignores the declaration.
+
+Mutated variables without a value cell are in single-assignment form from the
+optimizer to type inference (CLC: `clc-versions.lisp`, DECISIONS.md D236), and
+in loops the frame slots read most have copies in registers (`clc-registers.lisp`,
+D237).
 
 ---
 

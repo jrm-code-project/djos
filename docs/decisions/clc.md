@@ -1190,3 +1190,103 @@ their slots.
 All 19 benchmarks take at most 1.9 times SBCL's time in the two last runs.
 
 **Limits.** Runs are for single-floats and simple vectors: not double-floats, specialised arrays or loops with calls. A declaration is still only a hint by default (D223).
+
+## D235. Closures and value cells in frames
+
+**Problem.** Every closure left after inlining, lifting and hoisting (D75, D178-D180) was made in the heap, and so was the value
+cell of every variable both assigned and closed over, even where `(mapc (lambda (x) (incf n x)) list)` was done with them at once.
+
+**Decision.** A phase after lifting, `clc-extent.lisp`, finds how far each closure and cell can get, and those that are not used after
+the frame of the function that makes them has gone are made in that frame. It changes no tree; it annotates it:
+
+| Annotation | Meaning | Code |
+|---|---|---|
+| `var/extent` `:local` | not closed over, or never assigned, so closures copy it | a frame slot, also if it is assigned |
+| `var/extent` `:dynamic` | its value cell stays within the frame | the cell is in the frame; a store marks no card |
+| `var/extent` `:heap` | its value cell may outlive the frame | a cons; a store marks its card |
+| `fn/extent` `:dynamic`, `:heap` | the same of a function's closure | words of the frame, or a vector |
+
+A closure that is not needed at all has no annotation: it was inlined, or its function is called by label (`:kcall`).
+
+- **A tail call ends the frame.** Proper tail calls come first: a frame is never kept for what is in it. What is passed to a tail
+  call is in the heap, as if it were returned.
+- **So is the function that is called.** The callee reads what it closes over from its closure, so `(funcall f x)` in tail position
+  needs `f` in the heap no less than `x`. A LAMBDA called in place is no closure: it is inlined (D75). So is now an `apply` of a
+  LAMBDA with only required parameters; a list of the wrong length goes to a function that refuses it.
+- **A call not in tail position proves nothing by itself.** The callee may keep what it is given. An argument stays in the frame only if
+  the callee is a function of the unit whose own body does not let the parameter escape, or is one of `*downward-functions*`:
+  standard functions such as `mapcar`, `sort`, and `find` with `:key`, which programs may not redefine. Everything else escapes.
+- **Whose frame.** In a known function, a tail call that passes on a parameter does not end the frame of the caller that made the
+  object. Such a parameter only "leaves"; it matters only if it can hold something of the function's own.
+- **What escapes takes along** what it closes over: cells, and the values in them. All cells passed as one parameter (D180) have the same
+  extent, since the code that assigns it must know whether there is a card.
+- **Least fixed point.** All is assumed to stay, and the functions of the unit are walked until nothing changes.
+
+**Loops.** A tail call of a lifted function to itself stays in its frame. What such a loop makes in each turn and closes only over
+parameters that every turn passes on is made before a `:loop-head` node, where those calls go back to. It may be passed from turn to
+turn and still be in the frame. What a turn makes for the next is in the heap, for the next would make its own in the same words.
+A function that keeps its closure (it leaves an enclosing BLOCK, say) calls itself through that closure, and has no such loop.
+
+**Layout.** An object in a frame has the words of one in the heap, aligned to 16 bytes with one word to spare. No slot shares them, so an
+object lasts until its expression is evaluated again. The collector needs no change: stack words are roots one by one, and a
+reference to the stack designates no object of a generation.
+
+**What else had to know.**
+
+- A listener checkpoint (D138) moves frames: it now records references into the stack and the code address in such a closure.
+  Every listener's frame is aligned to 16 bytes, so moving keeps objects aligned.
+- An arity error's condition held the function called. It holds NIL for one in a frame.
+
+**Consequences.** Three loops of 10 and 20 million steps, with the phase and without: a cell and a closure for each step, 15 ns against 21 to 38;
+a closure for each call, 17 against 21; a loop entered each step, 49 against 54. Without it they collect 9 to 18 times, with it never.
+
+**Limits.**
+
+- `(mapcar (lambda ...) list)` as the last form of a function still makes its closure in the heap. Bind the result to keep it out.
+- A continuation (`call/cc`) copies frames, so entering it again finds a `:dynamic` cell as it was then, as it does an assigned variable
+  nothing closes over. A cell in the heap keeps the last value.
+- A function a debugger command takes from a frame's variable is valid only as long as the frame.
+- `dynamic-extent` declarations are still ignored. Closures given to other global functions, such as `call-with-` ones, are in the heap.
+
+## D236. Assigned variables in single-assignment form
+
+**Problem.** After D235 the compiler knows which variables need heap cells. The others, `:local`, could still be assigned, so a reference
+said nothing of the value it saw: neither its type, nor whether it was a constant or a copy.
+
+**Decision.** `clc-versions.lisp`, after the optimizer, gives each SET of such a variable (its *home*) a variable of its own, a *version*
+(`var/home`). Each version has one definition, one value and one type.
+
+- Where paths with different versions meet, at a tag, the end of a BLOCK or the end of an IF, a version is a parameter, and a `:pass` node on
+  each path gives it its value. So a loop's variables are the parameters of its tag, and a GO passes the next values.
+- References to a version that is a constant or a copy are replaced, and an assignment nothing reads goes if its value has no effect.
+  The optimizer then runs again, at most four rounds.
+- Lifting, extents and inference see versions. `resolve-versions` then puts the homes back: only one version of a home is ever current,
+  so all have its slot, and a `:pass` moves nothing. Nodes keep the types found for the versions.
+
+**Left alone:** variables with value cells or bound to closures; special ones; those assigned inside a CATCH, UNWIND-PROTECT, or BLOCK or
+TAGBODY left by an unwinder, and bound outside it; and functions with source records (D196), whose debugger shows variables.
+
+**Consequences.** Almost no speed by itself: of 17,404 references to versions in the runtime, 41 were to constants or copies. What it gives
+is exact types and loop parameters for later phases.
+
+## D237. Copies of frame slots in registers
+
+**Problem.** Every variable was read from its frame slot each time.
+
+**Decision.** `clc-registers.lisp` works on a function's finished LAP. In loops it gives the slots read most a copy in a register
+that the function's code does not name (of RBX, RSI, RDI, R10, R9, R11).
+
+- **The slot stays the truth.** Every store still goes to it, so the collector, unwinder, debugger, `call/cc` and checkpoints need no change.
+  A copy only replaces reads.
+- **No copy outlives a call,** as no register does. The exception is `GENERIC-PA-YIELD`, which keeps all registers. After a slow path's call,
+  copies are loaded again in a landing pad after the function's code.
+- A copy is wanted where a read may follow, and there only if it is on every path; labels the unwinder goes to start without any.
+- A slot gets a register if it gains at least two loads a turn. What one turn stores and the next reads counts more.
+- A function with an instruction outside `*plain-instructions*`, such as inline LAP's, is left alone.
+
+**Consequences.** Medians over six placements of the code: 18 Gabriel benchmarks take 2.4% less time on average (FRPOLY bignum 10%, TRAVERSE 7%),
+none over 1% more. The nineteenth, FFT, is level. It takes twice as long until its arrays have survived two collections, with the phase or without,
+so a single timing of it can mislead. The phase adds about 1 s to compiling the runtime.
+
+**Limits.** Loops that call a function on their main path gain little. Keeping values in registers across calls would need callee-saved
+registers, which the collector and the unwinder would have to know.

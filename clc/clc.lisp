@@ -17,8 +17,11 @@
 ;;;   -> conversion (clc-convert.lisp: source -> IR, the IR being defined in clc-ir.lisp)
 ;;;   -> analysis (clc-analyze.lisp: closures, assignments, non-local exits)
 ;;;   -> optimization (clc-optimize.lisp: IR -> IR, then analysis again; D75)
+;;;   -> versions (clc-versions.lisp: assigned variables in single-assignment form, until types are inferred; D236)
 ;;;   -> lambda lifting and drifting (clc-lift.lisp: IR -> IR, then analysis again; D178-D180)
-;;;   -> code generation (clc-codegen.lisp: IR -> LAP) -> LAP:ASSEMBLE -> COFF (clc-asm.lisp),
+;;;   -> extents (clc-extent.lisp: which closures and value cells the frame can hold; D235)
+;;;   -> code generation (clc-codegen.lisp: IR -> LAP)
+;;;   -> registers (clc-registers.lisp: LAP -> LAP, copies of frame slots in registers; D237) -> LAP:ASSEMBLE -> COFF (clc-asm.lisp),
 ;;; driven per unit by clc-unit.lisp.
 ;;;
 ;;; Calling convention (an interim subset of REGISTERS.md 4-5, recorded in D38): the caller pushes

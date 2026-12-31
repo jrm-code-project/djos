@@ -29,6 +29,7 @@
 ;;;     BIND of new variables to the arguments around the function's body, in which the primitives
 ;;;     that read the frame (%ARG, %ARG-SUPPLIED?, %REST-LIST, %NARGS) read those variables or are
 ;;;     constants; the body's bindings, blocks, tagbodies and closures move to the calling function.
+;;;     So does an APPLY of a LAMBDA with only required parameters, if the list has the right length (D235).
 ;;;     A call whose argument count the lambda list refuses is left to signal.  The next round's
 ;;;     propagation dissolves the parameters' bindings and decides the optional parameters' tests.
 ;;; Pruning, from use counts made after the simplification:
@@ -164,6 +165,9 @@ inlining eligible calls while preserving evaluation order."
            (args (mapcar #'simplify (call-node/args node))))
        (same-source node (or (inline-call callee args)
                              (make-call-node callee args)))))
+    ((:gcall)
+     (let ((node (map-node #'simplify node)))
+       (same-source node (or (and (eq (gcall-node/name node) 'apply) (inline-apply (gcall-node/args node))) node))))
     (t (map-node #'simplify node))))
 
 (defun simplify-if (test then else)
@@ -284,6 +288,30 @@ bound to ARGS."
                  (t (map-node #'rewrite node)))))
       (let ((body (rewrite (fn/body fn))))
         (if temps (make-bind-node temps args body) body)))))
+
+(defun inline-apply (args)
+  "The inlined form of APPLY with the simplified ARGS, or NIL if the first is no LAMBDA with only required parameters."
+  (let* ((fn (and (closure-node? (first args)) (closure-node/fn (first args))))
+         (given (butlast (rest args)))
+         (count (and fn (- (fn/nreq fn) (length given)))))
+    (when (and fn (rest args) (fixed-arity? fn) (<= 0 count) (inlinable? fn (fn/nreq fn)) (not (fn/raw *simplify-fn*)))
+      (optimizer-changed)
+      (let* ((vars (mapcar (lambda (arg) (declare (ignore arg)) (make-var (make-symbol "ARG") nil *simplify-fn*)) (rest args)))
+             (list (car (last vars))) (tail (make-ref-node list)) (elements '()))
+        (dotimes (k count)
+          (push (make-prim-node 'car (list tail)) elements)
+          (setf tail (make-prim-node 'cdr (list tail))))
+        (make-bind-node
+         vars (rest args)
+         (make-if-node
+          (make-prim-node 'eql (list (make-gcall-node 'length (list (make-ref-node list))) (make-const-node count)))
+          (inline-body fn (append (mapcar #'make-ref-node (butlast vars)) (nreverse elements)))
+          ;; a function with the same parameters refuses the count
+          (make-prim-node 'djos-system::%apply
+                          (list (make-closure-node (make-fn :name (fn/name fn) :parent *simplify-fn* :body +nil-node+
+                                                            :lambda-list (fn/lambda-list fn) :nreq (fn/nreq fn)))
+                                (fold-right (lambda (var rest) (make-prim-node 'cons (list (make-ref-node var) rest)))
+                                            (butlast vars) (make-ref-node list))))))))))
 
 ;;; ------------------------------------------------------------------------------------------
 ;;; Use counts and pruning

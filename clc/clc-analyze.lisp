@@ -71,8 +71,12 @@ exits that require a dynamic identity."
     ((:set)
      (let ((var (set-node/var node)))
        (note-reference var)
-       (setf (var/assigned var) t))
+       ;; a version never is, but the slot it shares with its home is
+       (setf (var/assigned (or (var/home var) var)) t))
      (analyze (set-node/value node)))
+    ((:pass)
+     (dolist (var (pass-node/parameters node)) (setf (var/assigned (var/home var)) t))
+     (map-children #'analyze node))
     ((:bind)
      (dolist (init (bind-node/inits node)) (analyze init))
      (if (some #'var/special (bind-node/vars node))

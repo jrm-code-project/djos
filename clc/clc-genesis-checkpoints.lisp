@@ -105,10 +105,11 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                     (let ((marker (search "DJOS: checkpoint restored" log)))
                       (is (if restored (and marker (< marker (or (search expected log) 0))) (null marker))))
                     (is (search expected log) "~A" (text-tail log 1600)))))
-           ;; Model the pre-fix ~V,V,'0R output in the saved runtime only.
+           ;; Model the pre-fix ~V,V,'0R output in the saved runtime only. HOLD, compiled, has a closure and
+           ;; value cells in its frame (D235).
            (session 45961 '("(defun djos-system::format-radix (s d) (declare (ignore d)) (write-string (make-string 8211 :initial-element #\\0) s) (write-char #\\4 s))"
-                            "(defun hold (d) (declare (double-float d)) (let ((x 73) (*print-base* 16) (s (* d 0.5d0)) (r (* d 0.1d0))) (let ((state (if (checkpoint!) :resumed :saved))) (setq s (+ s s) r (- r)) (format t \"~A ~D ~D ~D\" state (+ x *print-base*) s r))))"
-                            "(hold 1d0)"
+                            "(defun hold (d) (declare (double-float d)) (let ((x 73) (*print-base* 16) (s (* d 0.5d0)) (r (* d 0.1d0))) (let ((state (let ((c (list 1)) (k nil)) (mapc (lambda (y) (push y c) (setq k (if (checkpoint!) :resumed :saved)) (push x c)) (list 2)) (if (equal c (list x 2 1)) k c)))) (setq s (+ s s) r (- r)) (format t \"~A ~D ~D ~D\" state (+ x *print-base*) s r))))"
+                            "(progn (compile 'hold) (hold 1d0))"
                             "(quit)") "SAVED 89 1.0d0 -0.1d0" :network t)
            ;; Repeat real COFF data: unlike a constant fill, it exercises long
            ;; backward references interleaved with literal runs.

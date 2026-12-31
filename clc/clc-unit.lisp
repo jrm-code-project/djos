@@ -635,8 +635,8 @@ across the entire unit. Interned symbols and other atomic constants need no tabl
 
 (defun prepare-function (fn)
   "Analyzes the root function FN and, when *OPTIMIZE*, optimizes it, lifts its local functions and
-hoists and drifts its closures (each of which analyzes it again), verifying its IR after each phase when *VERIFY-IR*, and
-infers its types.  Returns FN."
+hoists and drifts its closures (each of which analyzes it again), finds extents, verifying its IR after each phase when
+*VERIFY-IR*, and infers its types.  Returns FN."
   (when *verify-ir* (verify-ir fn))
   (analyze-function fn)
   (when *verify-ir* (verify-ir fn :analyzed t))
@@ -644,9 +644,14 @@ infers its types.  Returns FN."
     (optimize-function fn)
     (when *verify-ir* (verify-ir fn :analyzed t))
     (unless (or (fn/raw fn) (null *lambda-lifting*))
+      (when *variable-versions*
+        (optimize-versions fn)
+        (when *verify-ir* (verify-ir fn :analyzed t)))
       (lift-and-drift fn)
+      (when *frame-allocation* (find-extents fn))
       (when *verify-ir* (map-unit-functions (lambda (fn) (verify-ir fn :analyzed t)) fn))
-      (when *infer-types* (infer-and-unbox fn))))
+      (if *infer-types* (infer-and-unbox fn) (resolve-versions fn))
+      (when *verify-ir* (map-unit-functions (lambda (fn) (verify-ir fn :analyzed t)) fn))))
   fn)
 
 (defun packed-literal-tree (tree)

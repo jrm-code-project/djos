@@ -213,6 +213,7 @@ frame replacement where no cleanup is pending. Restricted global calls use raw e
                    (check-primary-result :double-float)
                    (single ctx))
                   (t (cg-gcall (gcall-node/name node) (gcall-node/args node) tail))))
+    (:loop-head (cg-loop-head node ctx tail))
     (:gfun (cg-gfun (gfun-node/name node)) (single ctx))
     (:prim (if (and tail (eq (prim-node/name node) 'djos-system::%apply))
                (cg-apply (prim-node/args node) t)
@@ -374,10 +375,6 @@ The last two dwords locate it without relying on a function's global name."
   (when (frame-variable? var)
     (frame-record start end (if (var-boxed? var) (1+ kind) kind) index (var/name var) (var-raw? var))))
 
-(defun fixed-arity? (fn)
-  "Does FN take exactly its required arguments, so that each lies at a constant distance from RBP?"
-  (and (zerop (fn/nopt fn)) (not (fn/rest? fn))))
-
 (defun argument-position (index)
   "The slot number, below zero, of argument INDEX of the current function, whose arity is fixed."
   (- index (fn/nreq *fn*) 2))
@@ -450,7 +447,7 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
                      (incf specials))
                     ((and (var-boxed? var) (not (eq (var/shared var) :given)))
                      (emit `(mov :rax ,(slot temp)) `(mov :ecx ,+nil+))
-                     (emit-cons)
+                     (if (var/storage var) (emit-frame-cell (var/storage var)) (emit-cons))
                      (emit `(mov ,(slot temp) :rax))
                      (setf (var/slot var) temp))
                     (t (setf (var/slot var) temp))))
@@ -469,16 +466,20 @@ unbinding afterward and therefore prevent BODY from inheriting TAIL."
     (setf *next-slot* first-slot)))
 
 (defun cg-closure (fn)
-  "Queue FN for compilation and emit construction of its closure in RAX. Store the entry address,
-unit constants and captures in free-list order, sharing cells for boxed variables."
+  "Queue FN for compilation and emit construction of its closure in RAX, in the frame if it is :DYNAMIC. Store the entry
+address, unit constants and captures in free-list order, sharing cells for boxed variables."
   (when (fn/raw fn) (error "A raw function cannot be a closure: ~S" (fn/name fn)))
   (push fn *pending-fns*)
-  (let ((free (fn/free fn)))
-    (pa-begin)
-    (emit `(mov :eax ,(fixnum-value (+ 2 (length free))))
-          '(call :generic-vector-alloc)
-          '(mov :r9 :rax)
-          `(mov :qword (@ (+ :r9 ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
+  (let* ((free (fn/free fn)) (length (fixnum-value (+ 2 (length free)))) (heap? (not (fn/storage fn))))
+    ;; the frame does not move, and its words are roots one by one: no section
+    (cond (heap? (pa-begin)
+                 (emit `(mov :eax ,length)
+                       '(call :generic-vector-alloc)
+                       '(mov :r9 :rax)))
+          (t (load-storage-address (fn/storage fn) :r9)
+             (emit `(add :r9 ,djos-constants:+other-lowtag+)
+                   `(mov :qword (@ (+ :r9 ,(- 8 djos-constants:+other-lowtag+))) ,length))))
+    (emit `(mov :qword (@ (+ :r9 ,(- djos-constants:+other-lowtag+))) ,+closure-widetag+)
           `(lea :rcx (@ ,(fn-entry-label fn)))
           `(mov (@ (+ :r9 ,(element-offset 0))) :rcx)
           `(mov :rcx ,(slot 2))
@@ -488,7 +489,7 @@ unit constants and captures in free-list order, sharing cells for boxed variable
       (load-var-cell (car rest))
       (emit `(mov (@ (+ :r9 ,(element-offset k))) :rax)))
     (emit `(lea :rax (@ (+ :r9 ,(- djos-constants:+fun-lowtag+ djos-constants:+other-lowtag+)))))
-    (pa-end)))
+    (when heap? (pa-end))))
 
 (defun check-function-in-rax ()
   "Emit a function lowtag test on RAX. Send other designators to the runtime for coercion before
@@ -598,12 +599,23 @@ a tail jump or an indirect call that moves the primary result to RAX and restore
     (finish-call n tail base depth)))
 
 (defvar *self-call-label* nil
-  "The label a tail call of the current function to itself jumps to, once there is one.")
+  "The label at the current function's entry that a tail call of itself jumps to, once there is one.")
+(defvar *loop-head-label* nil
+  "The label of the current function's :LOOP-HEAD, where a tail call of itself inside it jumps to, or NIL.")
+
+(defun cg-loop-head (node ctx tail)
+  "Emit the body of the :LOOP-HEAD NODE behind the label its turns come back to. Each tests the stack limit, as at a
+function's entry: a thread also learns by it that the heap is low."
+  (setf *loop-head-label* (new-label "LOOP"))
+  (emit `(:label ,*loop-head-label*)
+        `(cmp :rsp ,(thread-operand (djos-constants:thread-offset :stack-limit)))
+        '(jb :clc-stack-exhausted))
+  (let ((*tail* tail)) (cg (loop-head-node/body node) ctx)))
 
 (defun cg-self-tail-call (args)
   "Call the current function, which takes exactly ARGS, again in its own frame. A parameter lifting
-gave it that is passed on is in its place already. The jump goes to the stack check, by which a
-thread also learns that the heap is low; nothing is pending in tail position that needs a new frame."
+gave it that is passed on is in its place already. The jump goes to the :LOOP-HEAD or the entry, before the stack check;
+nothing is pending in tail position that needs a new frame."
   (let ((depth *depth*) (n (length args)) (stores '()) (index -1))
     (dolist (arg args)
       (incf index)
@@ -614,9 +626,11 @@ thread also learns that the heap is low; nothing is pending in tail position tha
           (push `(mov (@ (+ :rbp ,(+ 8 (* 8 (- n index))))) :rax) stores))))
     (dolist (store stores) (pop-reg :rax) (emit store))
     (set-rsp nil 0)
-    ;; the count, for the arity check after the stack check
-    (emit `(mov :ecx ,(fixnum-value n))
-          `(jmp ,(or *self-call-label* (setf *self-call-label* (new-label "SELF")))))
+    (if *loop-head-label*
+        (emit `(jmp ,*loop-head-label*))
+        ;; the count, for the arity check after the stack check
+        (emit `(mov :ecx ,(fixnum-value n))
+              `(jmp ,(or *self-call-label* (setf *self-call-label* (new-label "SELF"))))))
     (setf *depth* depth)))
 
 (defun cg-known-call (fn args &optional tail)
@@ -895,10 +909,11 @@ values. Compile the body relative to the resulting RSP, then restore the old cha
   "Return complete LAP for analyzed FN, resolving stack adjustments after the body has allocated
 its slots. Raw functions export their labels and need no constants vector. Restricted code also
 omits stack and arity checks and relies on the caller to exclude preemption and collection."
-  (let* ((*fn* fn) (*self-call-label* nil) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '())
+  (let* ((*fn* fn) (*self-call-label* nil) (*loop-head-label* nil) (*code* '()) (*depth* 0) (*base* nil) (*unwind-entries* '())
          (body-start (new-label "BODY"))
          (end (unless (or *restricted-code* (fn/raw fn)) (new-label "FEND")))
          (*nslots* (if end 4 3)) (*next-slot* *nslots*))
+    (reserve-frame-storage fn)
     (when end
       ;; A kind-0 record with index 4 covers the prologue, so the table tells where a function starts.
       (frame-record (fn-entry-label fn) body-start 0 4 nil)
@@ -916,6 +931,7 @@ omits stack and arity checks and relies on the caller to exclude preemption and 
     (when end (emit `(:label ,end)))
     (let* ((nslots *nslots*)
            (body (%resolve-pseudo *code* nslots))
+           (body (if (and end *optimize* *register-allocation*) (allocate-registers body) body))
            (label (fn-entry-label fn))
            (nreq (fn/nreq fn)) (nopt (fn/nopt fn)))
       `((:align 16)
