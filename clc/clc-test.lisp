@@ -694,7 +694,7 @@ which waits for its connection first: otherwise the next guest would count the s
   '("core" "library" "eval" "clos" "types" "files" "pprint" "combination" "environment" "conformance"
     "forms" "objects" "floats" "symbols" "clos2" "mop" "iteration" "tail-calls" "tail-calls-dispatch"
     "specials" "inlining" "lifting" "open-coded" "declared-floats" "unboxed-floats"
-    "malformed" "declarations")
+    "malformed" "declarations" "code-shapes")
   "File stems in clc-tests/ in evaluation order.  CHECK-CORPORA runs them in one boot and
 one shared host package, so definitions must be compatible across files.")
 

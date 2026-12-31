@@ -4,6 +4,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Compiled code within a factor of two of SBCL's on the Gabriel benchmarks, D234 (2026-12-31).
+  - The largest ratio in two runs of the final code is 1.9 (FRPOLY bignum); it was 18 (gabriel/REPORT.md).
+  - New: the corpus `code-shapes`, whose results are compared with SBCL's: loops in registers with every way out, wrong types,
+    overflow, aliased vectors and values that a handler sees. CLC-QEMU `run-stress` runs such loops beside threads that allocate,
+    collect, interrupt them and assign a special variable they read.
+  - The corpus found a variable whose register the compiler recorded wrongly. The debugger's tests found that `:env`, `:v`, the
+    stepper and `disassemble` had lost arguments and the values of tests; the DBG1 records have them again.
+  - Expectations changed: a restricted function's stack bound is 88 bytes, was 112 (host) and 104 (target); STEPPER has one stop
+    fewer, since no instruction tests the boolean of a comparison; `process-exit-lock` has a guest of 3 GiB, was 2. The smaller
+    initrd leaves the kernel a larger arena, whose tables took the last 2 MiB that test had for a thread's stack.
+  - The default run with 60 s stress tests and CLC-SELFHOST pass (5,772 checks), and CLC-SMOKE. All 19,776 ANSI
+    tests pass (ansi-test 941290a).
 - `bounds` compares two numbers at a time (2026-12-28).
   - It checks :START and :END for every string and sequence function, with comparisons of three and four numbers, which are calls
     with a list (D182). In a profile of loading a large system they were 14.4% of the samples, and are 3.2% now.

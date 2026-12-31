@@ -337,3 +337,58 @@ garbage: only one is ever inside, no section is lost or half done, RFLAGS.IF com
 its turns, and no CPU is counted as waiting at the end."
   (has (boot-stress *lock-stress-forms* "LS-VERIFY")
        "LS-ERRORS NIL" "LS-BROKEN 0 0" "LS-TOTALS T" "LS-BUSY T" "LS-WAITERS 0" "LS-FRAMES 0" "LS-VERIFY 0"))
+
+;;; ---- Loops in registers (D234)
+
+(defparameter *run-stress-forms*
+  '((defvar *vector* (vector 1.0 1.0))
+    (defvar *interruptions* (list 0))
+    (defun smooth (a b rounds n)
+      ;; a loop nest that is one run: what it leaves in A and the sum it returns depend on every iteration
+      (let ((sum 0.0) (x 0.0))
+        (declare (single-float sum x))
+        (dotimes (r rounds sum)
+          (setq sum 0.0)
+          (do ((i 1 (+ i 1))) ((>= i n))
+            (setq x (* 0.5 (+ (aref a (- i 1)) (aref a (+ i 1)))))
+            (setf (aref b i) x)
+            (setq sum (+ sum x)))
+          (do ((i 1 (+ i 1))) ((>= i n)) (setf (aref a i) (aref b i))))))
+    (defun fresh () (let ((a (make-array 200 :initial-element 0.0))) (setf (aref a 0) 100.0 (aref a 199) -50.0) a))
+    ;; reads a special variable that another thread assigns: each vector has two equal elements
+    (defun pairs (n)
+      (let ((bad 0) (i 0))
+        (dotimes (k n bad)
+          (setq i 0)
+          (if (eql (svref *vector* 0) (svref *vector* 1)) (setq i 1))
+          (if (eql i 0) (setq bad (+ bad 1))))))
+    (defun smoother (k)
+      (let ((expected-a (fresh)) (count 0))
+        (let ((expected (smooth expected-a (fresh) 40 199)))
+          (do () ((car *stop*) count)
+            (let* ((a (fresh)) (sum (smooth a (fresh) 40 199)))
+              (unless (and (eql sum expected) (every #'eql a expected-a)) (note :smooth k sum expected)))
+            (setq count (+ count 1))))))
+    (defun allocator (generator)
+      (do ((count 0 (+ count 1))) ((car *stop*) count)
+        (let ((list (make-list (+ 1 (pick generator 2000)) :initial-element count)))
+          (unless (every (lambda (x) (eql x count)) list) (note :list count)))))
+    (defun reader () (do ((count 0 (+ count 1))) ((car *stop*) count) (pairs 2000)))
+    (defun writer () (do ((count 0 (+ count 1))) ((car *stop*) count) (setq *vector* (vector count count))))
+    (let* ((smoothers (mapcar (lambda (k) (start (lambda () (smoother k)))) '(1 2 3 4)))
+           (others (list (start (lambda () (allocator (generator 5)))) (start (lambda () (allocator (generator 6))))
+                         (start #'reader) (start #'writer) (start (lambda () (collect-garbage (generator 7))))))
+           (end (+ (get-internal-real-time) (* *seconds* internal-time-units-per-second))) (sent 0))
+      (do () ((> (get-internal-real-time) end))
+        (djos-system::interrupt-thread (nth (mod sent 4) smoothers) (lambda () (incf (car *interruptions*))))
+        (setq sent (+ sent 1))
+        (sleep 0.005))
+      (setf (car *stop*) t)
+      (finish (append smoothers others))
+      (format t "~&RUN STRESS sent ~D interrupted ~A~%errors ~S~%STRESS DONE~%" sent (> (car *interruptions*) 0) (car *errors*))))
+  "Threads that compute in runs what is known, while others allocate, collect, interrupt them and assign the special
+variable that a run reads.")
+
+(test run-stress
+  "A run's registers survive collections, preemption and interrupts, and it sees assignments of special variables."
+  (has (boot-stress *run-stress-forms* "STRESS DONE") "interrupted T" "errors NIL"))

@@ -392,15 +392,16 @@ the thread is delivered. One instruction, so no interrupt of this CPU can split 
 (defprim djos-system::%kernel-lock (0) (args ctx)
   "Acquire one level of the recursive kernel lock with interrupts disabled and return NIL.
 Use %WITH-KERNEL-LOCK to ensure release on every exit."
-  (emit '(call :generic-kernel-lock) `(mov :eax ,+nil+))
-  (pa-begin)
+  (emit '(call :generic-kernel-lock) `(mov :eax ,+nil+)
+        ;; a section around other code, so it counts (PA-BEGIN)
+        '(clc-pa-enter))
   (single ctx))
 
 (defprim djos-system::%kernel-unlock (0) (args ctx)
   "Release one level of the recursive kernel lock and return NIL. The outermost release restores
 the saved interrupt flag."
-  (emit '(call :generic-kernel-unlock) `(mov :eax ,+nil+))
-  (pa-end)
+  (emit '(call :generic-kernel-unlock) `(mov :eax ,+nil+)
+        `(clc-pa-leave ,(new-label "PASLOW") ,(new-label "PA")))
   (single ctx))
 
 (defprim djos-system::%thread-yield (0) (args ctx)

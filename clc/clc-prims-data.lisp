@@ -217,8 +217,10 @@ octet-vector widetag. The collector sizes both byte layouts identically."
   "Fetch the argument at a constant zero-based index, using the saved argument count to locate
 the first argument. The caller must ensure that the argument was supplied."
   (let ((k (const-node/value (first args))))
-    (emit `(mov :rcx ,(slot 1))
-          `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k))))))
+    (if (fixed-arity? *fn*)
+        (emit `(mov :rax ,(slot (argument-position k))))
+        (emit `(mov :rcx ,(slot 1))
+              `(mov :rax (@ (+ :rbp (* :rcx 4) ,(- 8 (* 8 k)))))))
     (when (and (parameter-raw? *fn* k) (not (member ctx '(:double :effect)))) (box-word)))
   (single ctx))
 

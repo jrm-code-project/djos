@@ -10,10 +10,10 @@
   "Check that the restricted stack bound includes the caller's live operand and argument
 at a nested call.  Reject an undersized or missing bound and incompatible runtime mode."
   (multiple-value-bind (code bounds)
-      (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 112)
-    (is (equal '((restricted-entry . 112) (twice . 64)) bounds))
+      (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 88)
+    (is (equal '((restricted-entry . 88) (twice . 48)) bounds))
     (is (plusp (length (djos-clc::asm-object-bytes code)))))
-  (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 111))
+  (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes 87))
   (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :restricted-stack-bytes nil))
   (signals error (djos-clc:compile-unit-to-lap *restricted-probe* :runtime t :restricted-stack-bytes 512))
   (is (plusp (length (djos-clc::unit-object-bytes
@@ -288,13 +288,14 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
   (flet ((code (decls optimize)
            (let ((djos-clc::*optimize* optimize) (djos-clc::*verify-ir* t))
              (djos-clc:compile-unit-to-lap
-              `((defun blend (x y) (declare ,@decls) (+ (* x 3) (* y 5))))))))
+              `((defun blend (x y) (declare ,@decls) (+ (* x 3) (* y 5)))))))
+         (overflow-branch? (code) (find-if (lambda (form) (member (first form) '(djos-clc::jo djos-clc::jno))) code)))
     (let* ((decls '((optimize (speed 2)) (type (unsigned-byte 8) x y)))
            (small (code decls t))
            (generic (code decls nil)))
-      (is (not (find 'djos-clc::jo small :key #'first)))
-      (is (find 'djos-clc::jo (code '((optimize (speed 2)) (fixnum x y)) t) :key #'first))
-      (is (find 'djos-clc::jo (code nil t) :key #'first))
+      (is (not (overflow-branch? small)))
+      (is (overflow-branch? (code '((optimize (speed 2)) (fixnum x y)) t)))
+      (is (overflow-branch? (code nil t)))
       (is (< (length (djos-clc::asm-object-bytes small))
              (length (djos-clc::asm-object-bytes generic)))))))
 

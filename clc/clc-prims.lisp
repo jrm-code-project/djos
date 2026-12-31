@@ -20,25 +20,51 @@ and checked that the argument count is within its declared bounds."
   (funcall (third (gethash name *primitives*)) args ctx))
 
 (defun cg-args (args)
-  "Evaluate up to four primitive arguments left to right. Save intermediate primary values on
-the stack, then arrange the descriptors in RAX, RCX, R9 and R10 in argument order."
-  (let ((registers '(:rax :rcx :r9 :r10)))
-    (when (> (length args) 4) (error "Too many primitive arguments"))
-    (do ((rest args (cdr rest)))
-        ((atom rest))
-      (cg (car rest) :value)
-      (when (cdr rest) (push-rax)))
-    (when args
-      (let ((n (length args)))
-        (unless (= n 1)
-          (emit `(mov ,(nth (1- n) registers) :rax))
-          (do ((k (- n 2) (1- k))) ((< k 0)) (pop-reg (nth k registers))))))))
+  "Evaluate up to four primitive arguments left to right into RAX, RCX, R9 and R10, in argument order. A literal, or a
+variable that nothing evaluated later can assign, is loaded at the end; others wait on the stack."
+  (when (> (length args) 4) (error "Too many primitive arguments"))
+  (let ((registers '(:rax :rcx :r9 :r10)) (last (position-if-not #'direct? args :from-end t)) (index -1)
+        (pushed '()) (direct '()) (final nil))
+    (dolist (arg args)
+      (let ((register (nth (incf index) registers)))
+        (cond ((and (direct? arg) (or (null last) (> index last) (lasting? arg))) (push (cons arg register) direct))
+              ((eql index last) (cg arg :value) (setf final register))
+              (t (cg-push arg) (push register pushed)))))
+    (unless (member final '(nil :rax)) (emit `(mov ,final :rax)))
+    (mapc #'pop-reg pushed)
+    (mapc (lambda (entry) (load-direct (car entry) (cdr entry))) (nreverse direct))))
+
+(defun immediate-operand (node)
+  "The descriptor of NODE, a literal, if an instruction can hold it as its second operand, else NIL."
+  (and (const-node? node) (immediate-word (const-node/value node))))
+
+(defun cg-operands (args)
+  "Evaluate two arguments, the first into RAX. Return what an instruction can name the second by: a literal's descriptor, or
+RCX, which has it."
+  (let ((word (immediate-operand (second args))))
+    (cond (word (cg-args (list (first args))) word)
+          (t (cg-args args) :rcx))))
 
 (defun boolean-result (jump-if-true)
   "RAX = T if the flags satisfy JUMP-IF-TRUE, else NIL."
   (let ((yes (new-label "T")) (done (new-label "BOOL")))
     (emit `(,jump-if-true ,yes) `(mov :eax ,+nil+) `(jmp ,done)
           `(:label ,yes) `(mov :eax ,+t+) `(:label ,done))))
+
+(defun cg-condition (jump ctx)
+  "Finish a primitive whose value in CTX is true if the flags satisfy JUMP."
+  (cond ((branch? ctx) (branch-on jump ctx))
+        (t (boolean-result jump) (single ctx))))
+
+(defun cg-truth (true? ctx)
+  "On one of several paths of a predicate, give its value in CTX, which is known, and leave the path if CTX is a BRANCH that
+is taken. The caller joins the paths."
+  (cond ((not (branch? ctx)) (emit `(mov :eax ,(if true? +t+ +nil+))))
+        ((eq true? (branch/sense ctx)) (emit `(jmp ,(branch/label ctx))))))
+
+(defun lowtag-test (register lowtag)
+  "Leave the flags for JE if REGISTER's descriptor has LOWTAG. Clobbers R8."
+  (emit `(lea :r8d (@ (+ ,register ,(- lowtag)))) `(test :r8b ,djos-constants:+lowtag-mask+)))
 
 (defparameter *type-codes*
   '((:list . 0) (:cons . 1) (:fixnum . 2) (:symbol . 3) (:simple-vector . 4) (:simple-string . 5)
@@ -55,8 +81,8 @@ before passing it to the unit's type-error handler.")
   "Compare the lowtag of RAX or RCX with LOWTAG. On mismatch pass the offending descriptor and
 the code for TYPE to the runtime; on success leave the descriptor in place."
   (let ((ok (new-label "TYPEOK")))
-    (emit `(mov :r8d ,(if (eq register :rax) :eax :ecx)) `(and :r8d ,djos-constants:+lowtag-mask+)
-          `(cmp :r8d ,lowtag) `(je ,ok))
+    (lowtag-test register lowtag)
+    (emit `(je ,ok))
     (unless (eq register :rax) (emit `(mov :rax ,register)))
     (type-error-trap type)
     (emit `(:label ,ok))))
@@ -90,8 +116,8 @@ operand on success so it can be used in a scaled address or arithmetic instructi
   "Check the other-pointer lowtag before reading the header byte of REGISTER (RAX, RCX or R9).
 Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
   (let ((bad (new-label "TYPEBAD")) (ok (new-label "TYPEOK")))
-    (emit `(mov :r8d ,(if (eq register :rax) :eax (ecase register (:rcx :ecx) (:r9 :r9d)))) `(and :r8d ,djos-constants:+lowtag-mask+)
-          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,bad)
+    (lowtag-test register djos-constants:+other-lowtag+)
+    (emit `(jne ,bad)
           `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(je ,ok)
           `(:label ,bad))
     (unless (eq register :rax) (emit `(mov :rax ,register)))
@@ -112,14 +138,10 @@ Signal a TYPE error for a bad pointer tag or a header byte other than WIDETAG."
 
 (defun cg-car-cdr (args ctx offset checked)
   "Read the cons field at byte OFFSET from the list descriptor. CHECKED preserves NIL and rejects
-non-lists; unchecked callers must supply a cons."
+non-lists; unchecked callers must supply a cons. NIL needs no test: both its words hold NIL (OBJECT-LAYOUT.md 5)."
   (cg-args args)
-  (if checked
-      (let ((done (new-label "CXR")))
-        (emit `(cmp :rax ,+nil+) `(je ,done))
-        (check-lowtag djos-constants:+list-lowtag+ :list)
-        (emit `(mov :rax (@ (+ :rax ,offset))) `(:label ,done)))
-      (emit `(mov :rax (@ (+ :rax ,offset)))))
+  (when checked (check-lowtag djos-constants:+list-lowtag+ :list))
+  (emit `(mov :rax (@ (+ :rax ,offset))))
   (single ctx))
 
 (defprim car (1) (args ctx)
@@ -135,6 +157,13 @@ non-lists; unchecked callers must supply a cons."
   "Read the CDR directly from a known cons without testing for NIL or checking its tag."
   (cg-car-cdr args ctx 1 nil))
 
+(defun immediate-node? (node)
+  "Is NODE's value certainly no reference to the heap? Storing it needs no card mark, and so no section."
+  (or (integer-bounds node)
+      (type-within? (node-type node) +singles+)
+      (and (const-node? node)
+           (let ((x (const-node/value node))) (and (not (stringp x)) (immediate-constant? x))))))
+
 (defun cg-rplac (args ctx offset)
   "Require a non-NIL cons, store the second argument at byte OFFSET with a card mark, and
 return the original cons rather than the value stored."
@@ -144,7 +173,7 @@ return the original cons rather than the value stored."
     (emit `(cmp :rax ,+nil+) `(jne ,ok))
     (type-error-trap :cons)
     (emit `(:label ,ok)))
-  (barriered-store `(@ (+ :rax ,offset)) :rcx)
+  (store-word `(@ (+ :rax ,offset)) :rcx (second args))
   (single ctx))
 
 (defprim rplaca (2) (args ctx)
@@ -156,11 +185,11 @@ return the original cons rather than the value stored."
 
 (defprim eq (2) (args ctx)
   "Compare the complete descriptor words for identity, without dereferencing either argument."
-  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+  (emit `(cmp :rax ,(cg-operands args))) (cg-condition 'je ctx))
 
 (defun cg-predicate (args ctx test)
   "TEST emits code on RAX that leaves the flags for JE meaning true."
-  (cg-args args) (funcall test) (boolean-result 'je) (single ctx))
+  (cg-args args) (funcall test) (cg-condition 'je ctx))
 
 (defprim null (1) (args ctx)
   "Test for the empty list by comparing the complete argument descriptor with NIL."
@@ -186,28 +215,27 @@ return the original cons rather than the value stored."
   "Test the function lowtag shared by ordinary closures and funcallable instances."
   (cg-predicate args ctx (lambda ()
                            "Discard the address bits and set ZF for a function descriptor."
-                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
-                                 `(cmp :eax ,djos-constants:+fun-lowtag+)))))
+                           (lowtag-test :rax djos-constants:+fun-lowtag+))))
 (defprim consp (1) (args ctx)
   "Recognize conses by their list lowtag, explicitly excluding the empty list."
   (cg-args args)
   (let ((no (new-label "NOTCONS")) (done (new-label "CONSP")))
-    (emit `(cmp :rax ,+nil+) `(je ,no)
-          `(and :eax ,djos-constants:+lowtag-mask+) `(cmp :eax ,djos-constants:+list-lowtag+) `(jne ,no)
-          `(mov :eax ,+t+) `(jmp ,done)
-          `(:label ,no) `(mov :eax ,+nil+) `(:label ,done)))
+    (emit `(cmp :rax ,+nil+) `(je ,no))
+    (lowtag-test :rax djos-constants:+list-lowtag+)
+    (emit `(jne ,no))
+    (cg-truth t ctx) (emit `(jmp ,done))
+    (emit `(:label ,no)) (cg-truth nil ctx) (emit `(:label ,done)))
   (single ctx))
 (defprim listp (1) (args ctx)
   "Recognize NIL or any cons by the list lowtag without traversing the tail."
   (cg-predicate args ctx (lambda ()
                            "Compare the masked lowtag in EAX with the tag shared by NIL and conses."
-                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
-                                 `(cmp :eax ,djos-constants:+list-lowtag+)))))
+                           (lowtag-test :rax djos-constants:+list-lowtag+))))
 (defprim endp (1) (args ctx)
   "Test for NIL like NULL, but reject any other atom with a type error for LIST."
   (cg-args args)
   (check-lowtag djos-constants:+list-lowtag+ :list)
-  (emit `(cmp :rax ,+nil+)) (boolean-result 'je) (single ctx))
+  (emit `(cmp :rax ,+nil+)) (cg-condition 'je ctx))
 (defprim numberp (1) (args ctx)
   "Recognize fixnums and single floats by their immediate tags, and bignums, ratios, complexes and
 double floats, whose widetags are consecutive, by one range test of the header."
@@ -223,8 +251,9 @@ double floats, whose widetags are consecutive, by one range test of the header."
           `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
           `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+))))
           '(and :r8d 255) `(sub :r8d ,first) `(cmp :r8d ,(- last first)) `(jbe ,yes)
-          `(:label ,no) `(mov :eax ,+nil+) `(jmp ,done)
-          `(:label ,yes) `(mov :eax ,+t+) `(:label ,done)))
+          `(:label ,no))
+    (cg-truth nil ctx) (emit `(jmp ,done))
+    (emit `(:label ,yes)) (cg-truth t ctx) (emit `(:label ,done)))
   (single ctx))
 (defprim djos-system::lowtag (1) (args ctx)
   "Mask the descriptor to its lowtag bits and return their unsigned value as a fixnum."
@@ -233,19 +262,17 @@ double floats, whose widetags are consecutive, by one range test of the header."
   "Test for the other-pointer lowtag without inspecting the pointed-to object's header."
   (cg-predicate args ctx (lambda ()
                            "Mask EAX to the pointer tag and set ZF for an other-pointer."
-                           (emit `(and :eax ,djos-constants:+lowtag-mask+)
-                                 `(cmp :eax ,djos-constants:+other-lowtag+)))))
+                           (lowtag-test :rax djos-constants:+other-lowtag+))))
 (defprim djos-system::instance? (1) (args ctx)
   "Recognize an instance by checking the other-pointer lowtag followed by the instance widetag."
   ;; instances are other-pointers with the INSTANCE widetag (the collector moves no other lowtag)
   (cg-args args)
   (let ((no (new-label "NOTINST")))
-    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
-          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
+    (lowtag-test :rax djos-constants:+other-lowtag+)
+    (emit `(jne ,no)
           `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :instance))
           `(:label ,no)))
-  (boolean-result 'je)
-  (single ctx))
+  (cg-condition 'je ctx))
 (defprim djos-system::read-tsc (0) (args ctx)
   "Combine the two halves of RDTSC and return the unsigned counter divided by four as a fixnum."
   (pa-begin)
@@ -356,12 +383,16 @@ argument. The result is an unsigned fixnum."
 
 ;;; fixnum arithmetic: a fast path, else the generic function in the runtime
 
+(defun fixnum-test (left right)
+  "Leave the flags for JE if the operands in RAX and RCX are fixnums, testing just those not known to be. LEFT and RIGHT are
+their known bounds, of which one at least is NIL."
+  (cond (left (emit '(test :cl 1)))
+        (right (emit '(test :al 1)))
+        (t (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1)))))
+
 (defun branch-non-fixnums (left right slow)
-  "Test just the operands whose low bits are not already known. RAX and RCX stay intact."
-  (cond ((and left right) nil)
-        (left (emit '(test :cl 1) `(jne ,slow)))
-        (right (emit '(test :al 1) `(jne ,slow)))
-        (t (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow)))))
+  "Go to SLOW unless both operands are fixnums (FIXNUM-TEST). RAX and RCX stay intact."
+  (unless (and left right) (fixnum-test left right) (emit `(jne ,slow))))
 
 (defun emit-fixnum-product ()
   "Multiply without promotion where overflow is excluded. Never expose an untagged root."
@@ -382,31 +413,34 @@ the operands' known integer bounds: with both, neither is a float, so emit nothi
 unit's float routine (D176). Preserve both operands for a call to SLOW if they are anything else, or if the
 result is no fixnum or no finite float. If a float is expected, compile for that instead (D183)."
   (when (cg-float-operation op args ctx) (return-from cg-arith nil))
-  (cg-args args)
-  (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
-        (slow-label (new-label "SLOW")) (done (new-label "ARITH")))
-    (when (arithmetic-bounds op left right)
-      (ecase op
-        (+ (emit '(add :rax :rcx)))
-        (- (emit '(sub :rax :rcx)))
-        (* (emit-fixnum-product)))
-      (return-from cg-arith (single ctx)))
-    (branch-non-fixnums left right slow-label)
-    (ecase op
-      (+ (emit '(mov :r8 :rax) '(add :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
-      (- (emit '(mov :r8 :rax) '(sub :r8 :rcx) `(jo ,slow-label) '(mov :rax :r8)))
-      (* (let ((overflow (new-label "OVERFLOW")) (product (new-label "PRODUCT")))
-           (pa-begin)
-           (emit '(mov :r8 :rax) '(sar :r8 1) '(imul :r8 :rcx) `(jo ,overflow) '(mov :rax :r8) `(jmp ,product)
-                 `(:label ,overflow))
-           (pa-end)
-           (emit `(jmp ,slow-label) `(:label ,product))
-           (pa-end))))
-    (emit `(jmp ,done) `(:label ,slow-label))
-    (try-float-routine (ecase op (+ :clc-float-add) (- :clc-float-subtract) (* :clc-float-multiply))
-                       left right done)
-    (call-global slow '(:rax :rcx))
-    (emit `(:label ,done))
+  (let* ((left (integer-bounds (first args))) (right (integer-bounds (second args))) (operand (cg-operands args))
+         (known (arithmetic-bounds op left right)) (literal (and (integerp operand) (ash operand -1)))
+         (slow-label (new-label "SLOW")) (exact (new-label "EXACT")) (done (new-label "ARITH")))
+    (flet ((slow-path ()
+             (emit `(:label ,slow-label))
+             (when literal (cg-constant literal :rcx))
+             (call-global slow '(:rax :rcx)
+                          (ecase op (+ :clc-float-add) (- :clc-float-subtract) (* :clc-float-multiply)))))
+      (cond ((not (eq op '*))
+             (let ((undo (ecase op (+ 'sub) (- 'add))) (instruction (ecase op (+ 'add) (- 'sub))))
+               (unless known (branch-non-fixnums left right slow-label))
+               (emit `(,instruction :rax ,operand))
+               (unless known
+                 (emit `(jno ,done) `(,undo :rax ,operand))
+                 (slow-path)
+                 (emit `(:label ,done)))))
+            ((and known literal) (emit `(imul :rax :rax ,literal)))
+            (known (emit-fixnum-product))
+            (t (branch-non-fixnums left right slow-label)
+               ;; four times the product is no reference, like twice it, a fixnum: this needs no section
+               (if literal
+                   (emit `(imul :r8 :rax ,literal))
+                   (emit '(mov :r8 :rax) '(imul :r8 :rcx)))
+               (emit `(jno ,exact))
+               (slow-path)
+               (emit `(jmp ,done) `(:label ,exact))
+               (unless literal (emit '(sar :r8 1)))
+               (emit '(mov :rax :r8) `(:label ,done)))))
     (single ctx)))
 
 (defprim + (2) (args ctx)
@@ -422,7 +456,28 @@ result is no fixnum or no finite float. If a float is expected, compile for that
 (defprim / (2) (args ctx)
   "Divide two fixnums in place when the quotient is an integer, and two floats of one format, or one and
 a small fixnum, in the unit's float routine (D181). Generic division makes the ratios and signals the errors."
-  (unless (cg-float-operation '/ args ctx) (cg-divide args ctx)))
+  (cond ((cg-float-operation '/ args ctx))
+        ((power-of-two? (second args)) (cg-halve args ctx))
+        (t (cg-divide args ctx))))
+
+(defun power-of-two? (node)
+  "Is NODE the literal 2, 4, 8 ... up to 2^29?"
+  (and (const-node? node)
+       (let ((n (const-node/value node)))
+         (and (typep n '(integer 2 536870912)) (zerop (logand n (1- n)))))))
+
+(defun cg-halve (args ctx)
+  "Compile a division by a POWER-OF-TWO?: a shift, if the dividend is a fixnum and a multiple of it."
+  (let ((slow (new-label "SLOW")) (done (new-label "DIVIDE")) (divisor (const-node/value (second args))))
+    (cg-args (list (first args)))
+    ;; the tag bit of a fixnum is zero too
+    (emit `(test :eax ,(1- (* 2 divisor))) `(jne ,slow)
+          `(sar :rax ,(1- (integer-length divisor))) `(jmp ,done)
+          `(:label ,slow))
+    (cg-constant divisor :rcx)
+    (call-global (sys "TWO-ARG-/") '(:rax :rcx) :clc-float-divide)
+    (emit `(:label ,done)))
+  (single ctx))
 
 (defun cg-divide (args ctx)
   "Compile a division whose operands are not expected to be floats."
@@ -440,8 +495,7 @@ a small fixnum, in the unit's float routine (D181). Generic division makes the r
     (emit `(jmp ,slow-label) `(:label ,exact))
     (pa-end)
     (emit `(jmp ,done) `(:label ,slow-label))
-    (try-float-routine :clc-float-divide left right done)
-    (call-global (sys "TWO-ARG-/") '(:rax :rcx))
+    (call-global (sys "TWO-ARG-/") '(:rax :rcx) (unless (and left right) :clc-float-divide))
     (emit `(:label ,done)))
   (single ctx))
 
@@ -450,16 +504,18 @@ a small fixnum, in the unit's float routine (D181). Generic division makes the r
 Two floats of one format, or one and a small fixnum, are replaced by fixnums in the same order (D176). For other operands invoke
 the named runtime comparison SLOW. If a float is expected, compile for that instead (D183)."
   (when (cg-float-comparison args ctx jump slow) (return-from cg-compare nil))
-  (cg-args args)
-  (let ((left (integer-bounds (first args))) (right (integer-bounds (second args)))
-        (slow-label (new-label "SLOW")) (compare (new-label "COMPARE")) (done (new-label "CMP")))
-    (branch-non-fixnums left right slow-label)
-    (emit `(:label ,compare) '(cmp :rax :rcx))
-    (boolean-result jump)
-    (when (and left right) (return-from cg-compare (single ctx)))
-    (emit `(jmp ,done) `(:label ,slow-label))
-    (try-float-routine :clc-float-compare left right compare)
-    (call-global slow '(:rax :rcx))
+  (let* ((left (integer-bounds (first args))) (right (integer-bounds (second args))) (operand (cg-operands args))
+         (fast (new-label "COMPARE")) (done (new-label "CMP")))
+    (when (and left right)
+      (emit `(cmp :rax ,operand))
+      (return-from cg-compare (cg-condition jump ctx)))
+    (fixnum-test left right)
+    (emit `(je ,fast))
+    (when (integerp operand) (cg-constant (ash operand -1) :rcx))
+    (call-global slow '(:rax :rcx) :clc-float-compare jump)
+    (cg-boolean ctx)
+    (emit `(jmp ,done) `(:label ,fast) `(cmp :rax ,operand))
+    (if (branch? ctx) (branch-on jump ctx) (boolean-result jump))
     (emit `(:label ,done))
     (single ctx)))
 
@@ -498,10 +554,10 @@ overflow checks. The sequence must leave one tagged result in RAX."
   (cg-args args) (emit-fixnum-product) (single ctx))
 (defprim djos-system::%fx< (2) (args ctx)
   "Compare two known fixnums as signed words and return T if the first is smaller."
-  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'jl) (single ctx))
+  (cg-args args) (emit '(cmp :rax :rcx)) (cg-condition 'jl ctx))
 (defprim djos-system::%fx= (2) (args ctx)
   "Compare two known fixnums for equality without invoking generic numeric dispatch."
-  (cg-args args) (emit '(cmp :rax :rcx)) (boolean-result 'je) (single ctx))
+  (cg-args args) (emit '(cmp :rax :rcx)) (cg-condition 'je ctx))
 (defprim djos-system::%fx-truncate (2) (args ctx)
   "Divide known fixnums toward zero and supply the signed remainder as a second value in :MV.
 The caller must ensure a nonzero divisor and a representable quotient."
@@ -515,11 +571,15 @@ The caller must ensure a nonzero divisor and a representable quotient."
 (defun cg-logical (args ctx instruction slow)
   "Apply the binary bitwise INSTRUCTION directly to tagged fixnums. Delegate bignums and type
 errors to the generic function named by SLOW."
-  (cg-args args)
-  (let ((slow-label (new-label "SLOW")) (done (new-label "LOGICAL")))
-    (emit '(mov :r8 :rax) '(or :r8 :rcx) '(test :r8b 1) `(jne ,slow-label)
-          `(,instruction :rax :rcx))
-    (slow-call slow '(:rax :rcx) slow-label done))
+  (let* ((left (integer-bounds (first args))) (right (integer-bounds (second args))) (operand (cg-operands args))
+         (fast (new-label "LOGICAL")) (done (new-label "LOGICALDONE")))
+    (unless (and left right)
+      (fixnum-test left right)
+      (emit `(je ,fast))
+      (when (integerp operand) (cg-constant (ash operand -1) :rcx))
+      (call-global slow '(:rax :rcx))
+      (emit `(jmp ,done) `(:label ,fast)))
+    (emit `(,instruction :rax ,operand) `(:label ,done)))
   (single ctx))
 (defprim logand (2) (args ctx)
   "Intersect bits of two fixnums inline or call the runtime's binary LOGAND for other operands."
@@ -574,30 +634,67 @@ pseudo-atomic section. Return the stored value."
   (cg-args args)
   (check-widetag (djos-constants:widetag :simple-vector) :simple-vector)
   (cg-index-check :rax :rcx (second args))
-  (pa-begin)
-  (emit `(lea :r8 (@ (+ :rax (* :rcx 4) ,(element-offset 0))))
-        '(mov (@ :r8) :r9)
-        '(clc-mark-card :r8)
-        '(mov :rax :r9))
-  (pa-end)
+  (store-element `(@ (+ :rax (* :rcx 4) ,(element-offset 0))) :r9 (third args))
   (single ctx))
 
-(defun branch-unless-tagged (register low widetag slow)
-  "Go to SLOW unless REGISTER, whose low half is LOW, holds an other-pointer to an object with WIDETAG."
-  (emit `(mov :r8d ,low) `(and :r8d ,djos-constants:+lowtag-mask+)
-        `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,slow)
+(defun branch-unless-tagged (register widetag slow)
+  "Go to SLOW unless REGISTER holds an other-pointer to an object with WIDETAG."
+  (lowtag-test register djos-constants:+other-lowtag+)
+  (emit `(jne ,slow)
         `(cmp :byte (@ (+ ,register ,(- djos-constants:+other-lowtag+))) ,widetag) `(jne ,slow)))
 
-(defun branch-unless-index (vector index low slow)
-  "Go to SLOW unless INDEX, whose low byte is LOW, holds a fixnum in range for the simple vector in VECTOR."
-  (emit `(test ,low 1) `(jne ,slow)
-        `(cmp ,index (@ (+ ,vector ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow)))
+(defun branch-unless-index (vector register index slow)
+  "Go to SLOW unless REGISTER, the value of the node INDEX, holds a fixnum in range for the simple vector in VECTOR."
+  (unless (integer-bounds index) (emit `(test ,(low-byte register) 1) `(jne ,slow)))
+  (emit `(cmp ,register (@ (+ ,vector ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow)))
 
-(defun call-global (function registers)
-  "RAX = the primary value of the global FUNCTION applied to the descriptors in REGISTERS."
-  (dolist (register registers) (emit `(push ,register)))
-  (load-global-function function)
-  (finish-call (length registers) nil *base* *depth*))
+(defvar *unit-stubs* '()
+  "The unit's shared slow paths, newest first: ((function registers routine jump) . label), for STUB-CODE.")
+
+(defun call-global (function registers &optional routine jump)
+  "RAX = the primary value of the global FUNCTION applied to the descriptors in REGISTERS. Most often this is a slow path, so
+the call is made by a stub that the whole unit shares. It pushes the arguments under its own return address and jumps to
+the function, which returns here: the frames are those of a call from here. The float ROUTINE, if any, tries first; for
+:CLC-FLOAT-COMPARE, JUMP is the condition the value stands for."
+  (let* ((key (list function registers routine jump)) (known (assoc key *unit-stubs* :test #'equal)))
+    (unless known
+      (constant-index function)
+      (setf known (cons key (new-label "CALL")))
+      (push known *unit-stubs*))
+    (emit `(call ,(cdr known)) '(mov :rax :rdx))
+    (set-rsp *base* *depth*)))
+
+(defun stub-code (stub)
+  "LAP of STUB, an entry of *UNIT-STUBS*. RBP is the caller's, whose slot 2 has the unit's constants."
+  (destructuring-bind ((function registers routine jump) . label) stub
+    (let ((generic (new-label "GENERIC")) (defined (new-label "DEFINED")) (false (new-label "FALSE")))
+      `((:align 16)
+        (:label ,label)
+        ,@(when routine
+            `((call ,routine) (test :r8d :r8d) (je ,generic)
+              ,@(if jump
+                    `((cmp :rax :rcx) (mov :edx ,+nil+) (,(opposite-jump jump) ,false) (mov :edx ,+t+) (:label ,false))
+                    '((mov :rdx :rax)))
+              (ret)
+              (:label ,generic)))
+        (pop :r11)
+        ,@(mapcar (lambda (register) `(push ,register)) registers)
+        (push :r11)
+        (mov :r8 ,(slot 2))
+        (mov :r8 (@ (+ :r8 ,(element-offset (constant-index function)))))
+        (mov :rax (@ (+ :r8 ,(element-offset 1))))
+        (lea :ecx (@ (+ :rax ,(- djos-constants:+fun-lowtag+)))) (test :cl ,djos-constants:+lowtag-mask+) (je ,defined)
+        (mov :rax :r8)
+        (call :clc-unit-undefined-function)
+        (:label ,defined)
+        (mov :ecx ,(fixnum-value (length registers)))
+        (jmp (@ (+ :rax ,(fun-element-offset 0))))))))
+
+(defun cg-boolean (ctx)
+  "If CTX is a BRANCH, take it or not by the boolean in RAX."
+  (when (branch? ctx)
+    (emit `(cmp :rax ,+nil+))
+    (branch-on 'jne ctx)))
 
 (defun slow-call (function registers slow done)
   "Finish an open-coded operation: skip to DONE, and at SLOW call the global FUNCTION with the
@@ -606,32 +703,44 @@ descriptors in REGISTERS."
   (call-global function registers)
   (emit `(:label ,done)))
 
-(defun store-element (address value)
-  "Store the descriptor in VALUE at ADDRESS inside an object, mark its card and leave it in RAX."
-  (pa-begin)
-  (emit `(lea :r8 ,address) `(mov (@ :r8) ,value) '(clc-mark-card :r8))
-  (unless (eq value :rax) (emit `(mov :rax ,value)))
-  (pa-end))
+(defun store-word (address register value)
+  "Store REGISTER, the value of the node VALUE, at ADDRESS inside an object, and mark its card if it may be a reference to
+the heap. Clobber R8."
+  (if (immediate-node? value)
+      (emit `(mov ,address ,register))
+      (let ((reference (new-label "REFERENCE")) (stored (new-label "STORED")))
+        ;; many a store is of a fixnum
+        (emit `(test ,(low-byte register) 1) `(jne ,reference)
+              `(mov ,address ,register) `(jmp ,stored)
+              `(:label ,reference))
+        (pa-begin)
+        (emit `(lea :r8 ,address) `(mov (@ :r8) ,register) '(clc-mark-card :r8))
+        (pa-end)
+        (emit `(:label ,stored)))))
+
+(defun store-element (address register value)
+  "STORE-WORD, and leave the value in RAX."
+  (store-word address register value)
+  (unless (eq register :rax) (emit `(mov :rax ,register))))
 
 (defprim djos-system::%aref1 (2) (args ctx)
   "(AREF A I): read an element of a simple vector or simple string (D182) in place, and call AREF1 for any
 other array or an error."
-  (let ((slow (new-label "SLOW")) (done (new-label "AREF")) (words (new-label "WORDS"))
-        (wide (new-label "WIDE")))
+  (let ((slow (new-label "SLOW")) (done (new-label "AREF")) (words (new-label "WORDS")) (other (new-label "OTHER"))
+        (index (second args)))
     (cg-args args)
-    (emit '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
-          `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,slow)
-          `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+)))) '(and :r8d 255)
-          `(cmp :r8d ,(djos-constants:widetag :simple-vector)) `(je ,words)
-          `(cmp :r8d ,(djos-constants:widetag :simple-base-string)) `(jne ,wide))
-    (branch-unless-index :rax :rcx :cl slow)
-    (read-base-char)
-    (emit `(jmp ,done) `(:label ,wide)
-          ;; a wide string holds a character, a descriptor, in each word
-          `(cmp :r8d ,(djos-constants:widetag :simple-character-string)) `(jne ,slow)
+    (lowtag-test :rax djos-constants:+other-lowtag+)
+    (emit `(jne ,slow)
+          `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :simple-vector)) `(jne ,other)
           `(:label ,words))
-    (branch-unless-index :rax :rcx :cl slow)
-    (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))))
+    (branch-unless-index :rax :rcx index slow)
+    (emit `(mov :rax (@ (+ :rax (* :rcx 4) ,(element-offset 0)))) `(jmp ,done)
+          `(:label ,other)
+          ;; a wide string holds a character, a descriptor, in each word
+          `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :simple-character-string)) `(je ,words)
+          `(cmp :byte (@ (+ :rax ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :simple-base-string)) `(jne ,slow))
+    (branch-unless-index :rax :rcx index slow)
+    (read-base-char)
     (slow-call 'djos-system::aref1 '(:rax :rcx) slow done))
   (single ctx))
 
@@ -656,9 +765,9 @@ errors call the function."
   "(SETF (AREF A I) VALUE), its arguments the value, the array and the subscript."
   (let ((slow (new-label "SLOW")) (done (new-label "ASET")))
     (cg-args args)
-    (branch-unless-tagged :rcx :ecx (djos-constants:widetag :simple-vector) slow)
-    (branch-unless-index :rcx :r9 :r9b slow)
-    (store-element `(@ (+ :rcx (* :r9 4) ,(element-offset 0))) :rax)
+    (branch-unless-tagged :rcx (djos-constants:widetag :simple-vector) slow)
+    (branch-unless-index :rcx :r9 (third args) slow)
+    (store-element `(@ (+ :rcx (* :r9 4) ,(element-offset 0))) :rax (first args))
     (slow-call 'djos-system::set-aref1 '(:rax :rcx :r9) slow done))
   (single ctx))
 
@@ -670,58 +779,54 @@ errors call the function."
 
 (defprim eql (2) (args ctx)
   "EQ decides, unless the first argument is a boxed number: then call the function (D181)."
-  (cg-args args)
   (if (some #'eq-constant? args)
-      (progn (emit '(cmp :rax :rcx)) (boolean-result 'je))
+      (progn (emit `(cmp :rax ,(cg-operands args))) (cg-condition 'je ctx))
       (let ((first (djos-constants:widetag :bignum)) (last (djos-constants:widetag :double-float))
             (yes (new-label "EQL")) (no (new-label "NOTEQL")) (slow (new-label "SLOW")) (done (new-label "EQLDONE")))
+        (cg-args args)
         ;; the boxed numbers' widetags are consecutive (NUMBERP checks)
-        (emit '(cmp :rax :rcx) `(je ,yes)
-              '(mov :r8d :eax) `(and :r8d ,djos-constants:+lowtag-mask+)
-              `(cmp :r8d ,djos-constants:+other-lowtag+) `(jne ,no)
+        (emit '(cmp :rax :rcx) `(je ,yes))
+        (lowtag-test :rax djos-constants:+other-lowtag+)
+        (emit `(jne ,no)
               `(mov :r8d (@ (+ :rax ,(- djos-constants:+other-lowtag+))))
               '(and :r8d 255) `(sub :r8d ,first) `(cmp :r8d ,(- last first)) `(jbe ,slow)
-              `(:label ,no) `(mov :eax ,+nil+) `(jmp ,done)
-              `(:label ,yes) `(mov :eax ,+t+))
-        (slow-call 'eql '(:rax :rcx) slow done)))
-  (single ctx))
+              `(:label ,no))
+        (cg-truth nil ctx) (emit `(jmp ,done))
+        (emit `(:label ,yes)) (cg-truth t ctx) (emit `(jmp ,done))
+        (emit `(:label ,slow))
+        (call-global 'eql '(:rax :rcx))
+        (cg-boolean ctx)
+        (emit `(:label ,done))
+        (single ctx))))
 
 ;;; Two subscripts (D181).  A matrix is an ARRAY-HEADER whose storage is another object.  Its layout is in
 ;;; a static root, NIL or 0 until arrays.lisp has run, so a unit loaded before that calls the function.
 
 (defparameter *array-header-slots*
-  '(:data 1 :dimensions 2 :element-type 4 :displaced-to 6)
+  '(:data 1 :element-type 4 :rows 8 :columns 9)
   "Elements of an ARRAY-HEADER instance (arrays.lisp), after its layout.")
 
-(defun branch-unless-matrix (array low row column slow)
-  "Go to SLOW unless ARRAY, whose low half is LOW, is an undisplaced ARRAY-HEADER of two dimensions over a
-simple vector, and ROW and COLUMN are fixnums in range. Leave the storage in R11 and the element's index,
-a fixnum, in R8. Clobber RDX. Every register holds a descriptor throughout."
+(defun branch-unless-matrix (array row column slow)
+  "Go to SLOW unless ARRAY is an ARRAY-HEADER of a PLAIN-MATRIX?, and ROW and COLUMN are fixnums in range. Leave the
+storage in R11 and the element's index, a fixnum, in R8. Every register holds a descriptor throughout."
   (flet ((element (slot) `(@ (+ ,array ,(element-offset (getf *array-header-slots* slot))))))
-    (branch-unless-tagged array low (djos-constants:widetag :instance) slow)
+    (branch-unless-tagged array (djos-constants:widetag :instance) slow)
     (emit `(mov :r8 (@ ,(djos-constants:static-root-address :array-layout)))
           `(cmp (@ (+ ,array ,(element-offset 0))) :r8) `(jne ,slow)
-          `(cmp :qword ,(element :displaced-to) ,+nil+) `(jne ,slow)
           `(mov :r8 ,row) `(or :r8 ,column) '(test :r8b 1) `(jne ,slow)
-          ;; the dimensions are a proper list of fixnums: it must have two
-          `(mov :rdx ,(element :dimensions))
-          `(cmp :rdx ,+nil+) `(je ,slow)
-          `(cmp ,row (@ (+ :rdx -7))) `(jae ,slow)
-          '(mov :rdx (@ (+ :rdx 1)))
-          `(cmp :rdx ,+nil+) `(je ,slow)
-          `(cmp ,column (@ (+ :rdx -7))) `(jae ,slow)
-          `(cmp :qword (@ (+ :rdx 1)) ,+nil+) `(jne ,slow)
+          ;; 0 for any other array
+          `(cmp ,row ,(element :rows)) `(jae ,slow)
+          `(mov :r8 ,(element :columns))
+          `(cmp ,column :r8) `(jae ,slow)
           ;; two tagged factors make four times the product, a fixnum too
-          '(mov :r8 (@ (+ :rdx -7))) `(imul :r8 ,row) '(sar :r8 1) `(add :r8 ,column)
-          `(mov :r11 ,(element :data))
-          `(cmp :byte (@ (+ :r11 ,(- djos-constants:+other-lowtag+))) ,(djos-constants:widetag :simple-vector)) `(jne ,slow)
-          `(cmp :r8 (@ (+ :r11 ,(- 8 djos-constants:+other-lowtag+)))) `(jae ,slow))))
+          `(imul :r8 ,row) '(sar :r8 1) `(add :r8 ,column)
+          `(mov :r11 ,(element :data)))))
 
 (defprim djos-system::%aref2 (3) (args ctx)
   "(AREF A I J): read a matrix's element in place, and call AREF2 for any other array or an error."
   (let ((slow (new-label "SLOW")) (done (new-label "AREF")))
     (cg-args args)
-    (branch-unless-matrix :rax :eax :rcx :r9 slow)
+    (branch-unless-matrix :rax :rcx :r9 slow)
     (emit `(mov :rax (@ (+ :r11 (* :r8 4) ,(element-offset 0)))))
     (slow-call 'djos-system::aref2 '(:rax :rcx :r9) slow done))
   (single ctx))
@@ -731,9 +836,9 @@ a fixnum, in R8. Clobber RDX. Every register holds a descriptor throughout."
 element type T takes any value."
   (let ((slow (new-label "SLOW")) (done (new-label "ASET")))
     (cg-args args)
-    (branch-unless-matrix :rcx :ecx :r9 :r10 slow)
+    (branch-unless-matrix :rcx :r9 :r10 slow)
     (emit `(cmp :qword (@ (+ :rcx ,(element-offset (getf *array-header-slots* :element-type)))) ,+t+) `(jne ,slow))
-    (store-element `(@ (+ :r11 (* :r8 4) ,(element-offset 0))) :rax)
+    (store-element `(@ (+ :r11 (* :r8 4) ,(element-offset 0))) :rax (first args))
     (slow-call 'djos-system::set-aref2 '(:rax :rcx :r9 :r10) slow done))
   (single ctx))
 
@@ -746,7 +851,7 @@ element type T takes any value."
   (destructuring-bind (object layout index name) args
     (let ((slow (new-label "SLOW")) (done (new-label "SLOT")))
       (cg-args (list object layout))
-      (branch-unless-tagged :rax :eax (djos-constants:widetag :instance) slow)
+      (branch-unless-tagged :rax (djos-constants:widetag :instance) slow)
       (emit `(cmp (@ (+ :rax ,(element-offset 0))) :rcx) `(jne ,slow)
             `(mov :rax (@ (+ :rax ,(element-offset (const-node/value index))))))
       (slow-call (const-node/value name) '(:rax) slow done)))
@@ -757,9 +862,9 @@ element type T takes any value."
   (destructuring-bind (value object layout index name) args
     (let ((slow (new-label "SLOW")) (done (new-label "SETSLOT")))
       (cg-args (list value object layout))
-      (branch-unless-tagged :rcx :ecx (djos-constants:widetag :instance) slow)
+      (branch-unless-tagged :rcx (djos-constants:widetag :instance) slow)
       (emit `(cmp (@ (+ :rcx ,(element-offset 0))) :r9) `(jne ,slow))
-      (store-element `(@ (+ :rcx ,(element-offset (const-node/value index)))) :rax)
+      (store-element `(@ (+ :rcx ,(element-offset (const-node/value index)))) :rax value)
       (slow-call (const-node/value name) '(:rax :rcx) slow done)))
   (single ctx))
 
@@ -768,12 +873,18 @@ element type T takes any value."
 of another layout, perhaps of a structure that includes this one, needs the call."
   (destructuring-bind (object layout index name) args
     (declare (ignore index))
-    (let ((slow (new-label "SLOW")) (no (new-label "NOTSTRUCT")) (done (new-label "STRUCT")) (end (new-label "TESTED")))
+    (let ((slow (new-label "SLOW")) (no (new-label "NOTSTRUCT")) (end (new-label "TESTED")))
       (cg-args (list object layout))
-      (branch-unless-tagged :rax :eax (djos-constants:widetag :instance) no)
-      (emit `(cmp (@ (+ :rax ,(element-offset 0))) :rcx) `(jne ,slow) `(mov :eax ,+t+))
-      (slow-call (const-node/value name) '(:rax) slow done)
-      (emit `(jmp ,end) `(:label ,no) `(mov :eax ,+nil+) `(:label ,end))))
+      (branch-unless-tagged :rax (djos-constants:widetag :instance) no)
+      (emit `(cmp (@ (+ :rax ,(element-offset 0))) :rcx) `(jne ,slow))
+      (cg-truth t ctx)
+      (emit `(jmp ,end))
+      (emit `(:label ,slow))
+      (call-global (const-node/value name) '(:rax))
+      (cg-boolean ctx)
+      (emit `(jmp ,end) `(:label ,no))
+      (cg-truth nil ctx)
+      (emit `(:label ,end))))
   (single ctx))
 
 (defprim djos-system::%make-vector (1) (args ctx)

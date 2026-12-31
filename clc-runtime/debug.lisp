@@ -250,9 +250,10 @@ return NIL.  An interpreted function is compiled for this, but stays interpreted
   "Whether the word a DBG1 LOCATION designates is an unboxed double-float (D217)."
   (/= 0 (logand location #.djos-constants:+raw-double-location+)))
 
-(defun descriptor-location (location)
-  "LOCATION as if its word were an object: its kind and 8 times its index."
-  (logand location #.(1- djos-constants:+raw-double-location+)))
+(defun location-index (location)
+  "The number of the argument, slot or capture that a DBG1 LOCATION designates. Slots below zero are words the caller pushed."
+  (let ((index (ash (logand location #.(1- djos-constants:+caller-word-location+)) -3)))
+    (if (logtest location #.djos-constants:+caller-word-location+) (- -1 index) index)))
 
 (defun %stack-double (address)
   "The double-float whose inverted bits are the stack word at ADDRESS."
@@ -266,12 +267,12 @@ return NIL.  An interpreted function is compiled for this, but stays interpreted
 
 (defun argument-record (index records)
   "The one of RECORDS, (location . name), that names argument INDEX, or NIL."
-  (find (+ 1 (* 8 index)) records :key (lambda (record) (descriptor-location (car record)))))
+  (find-if (lambda (record) (and (= (logand (car record) 7) 1) (= (location-index (car record)) index))) records))
 
 (defun %frame-variable-word (rbp location)
   "Read only a live CLC slot or capture described by LOCATION for the suspended RBP: the value, or
 the cons holding it if LOCATION is odd."
-  (let ((index (ash (descriptor-location location) -3)))
+  (let ((index (location-index location)))
     (cond
       ((raw-location? location) (%stack-double (- rbp (* 8 (1+ index)))))
       ((logbitp 2 location)

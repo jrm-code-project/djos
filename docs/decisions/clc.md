@@ -1142,3 +1142,51 @@ loop of 3 million double-float steps takes 39 ms, was 16. `(optimize (speed 2))`
 
 **Limits.** `ftype` declarations, proclaimed types of global variables, declarations that belong to no binding, slot types of
 DEFCLASS, and assignments to special variables are not checked at any safety.
+
+## D234. Code within a factor of two of SBCL's: tests as jumps, short sections, runs
+
+**Problem.** After D183, 10 of the 19 Gabriel benchmarks took more than twice SBCL's time (gabriel/REPORT.md): FFT 15 times,
+FRPOLY bignum 18, PUZZLE 5. No single cause; in profiles and disassembly these stood out:
+
+- Every test made T or NIL and compared it with NIL again. Every argument went through a frame slot and the stack.
+- A pseudo-atomic section counted its depth in memory, so each waited for the one before.
+- Every statement on floats was a section that loaded, tested and stored all its operands anew.
+- Bignums were converted to vectors of digits, multiplied and converted back.
+
+**Decision.** The stack machine stays; there is no register allocator. Instead:
+
+- **Tests are jumps.** `cg-test` gives a primitive a `branch` for its context, and the comparison jumps itself.
+- **Operands** that are literals or variables are loaded into the register or the instruction that needs them. Arguments that
+  are never assigned stay where the caller pushed them (negative slot numbers). Frame slots are used again after a binding form.
+- **Slow paths** of a unit are shared stubs (`call-global`), which leave the frames an ordinary call would.
+- **Sections** of `pa-begin` set and clear the top byte of the depth word (`clc-leaf-enter`, `clc-leaf-leave`). They must not
+  contain another such section. `%with-kernel-lock` still counts, in the low bytes.
+- **No section** where a store cannot make a reference to the heap (`immediate-node?`).
+- **Calls** of `first` to `fourth`, `cadr` and the like are primitives; `append` and `nconc` of two lists call functions without a
+  `&rest` list. Division by a literal power of two is a shift if it is exact.
+- **Matrices.** An array header has slots ROWS and COLUMNS, zero unless the array is a two-dimensional one over a simple vector.
+- **Bignums** are added and multiplied digit by digit in place, with `%lap`.
+- **Runs** (`clc-float-runs.lisp`): below.
+
+**Runs.** A run is a sequence of simple statements on single-floats, fixnums and vector elements, or a loop of only these, with the
+loops, bindings and blocks inside it. It is compiled twice.
+
+- The first copy is one section and keeps variables, vectors and elements in registers. Types are tested on entering a loop.
+- The second copy is the ordinary code. Where something is not as the first expects (a type, an index, an overflow, a float
+  result that is not finite), the first stores its variables and leaves for the same statement in the second, which decides
+  and signals. The next iteration enters the first copy again.
+- Each iteration tests whether a preemption or an interrupt is pending, and whether a special variable was assigned by another
+  thread, so a loop delays neither longer than one iteration.
+- The finite tests of several statements are one test, and their stores wait for it.
+- Within a handler, `catch` or `unwind-protect` of the same function, a variable keeps its old value until the new one is final,
+  since the code an error unwinds to can read it.
+
+**Debugging.** Bit 29 of a DBG1 location (`+caller-word-location+`) marks a slot numbered below zero, an argument left in the
+caller's words. A test has no value in RAX at its end: its record (kind 7, index 1 or 2) says which outcome jumps, and the
+stepper sees whether it did. Code that records its source, `(debug 3)`, has no runs, since the stepper shows variables from
+their slots.
+
+**Consequences.** Compiled code is 14% smaller: 26.7 MB instead of 30.9 for the runtime, the warm modules and the compiler.
+All 19 benchmarks take at most 1.9 times SBCL's time in the two last runs.
+
+**Limits.** Runs are for single-floats and simple vectors: not double-floats, specialised arrays or loops with calls. A declaration is still only a hint by default (D223).

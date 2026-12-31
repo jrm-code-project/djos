@@ -16,11 +16,20 @@
 (defconstant char-code-limit #x110000
   "One greater than the highest character code accepted by CODE-CHAR.")
 
+(defun plain-matrix? (data dimensions)
+  "Is an array over DATA, NIL if it is displaced, of two dimensions with its elements in a simple vector?"
+  (and (widetag-is data #.(djos-constants:widetag :simple-vector))
+       (consp dimensions) (consp (cdr dimensions)) (null (cdr (cdr dimensions)))))
+
 (defstruct (array-header (:conc-name array-header/) (:predicate array-header?)
-                         (:constructor make-array-header (data dimensions fill-pointer element-type adjustable displaced-to displaced-offset)))
-  "Array header describing backing storage, shape, element type, fill pointer and displacement."
+                         (:constructor make-array-header
+                             (data dimensions fill-pointer element-type adjustable displaced-to displaced-offset
+                              &aux (rows (if (plain-matrix? data dimensions) (car dimensions) 0))
+                                   (columns (if (plain-matrix? data dimensions) (car (cdr dimensions)) 0)))))
+  "Array header describing backing storage, shape, element type, fill pointer and displacement. ROWS and COLUMNS are the
+dimensions of a PLAIN-MATRIX?, for compiled code, and 0 for any other array."
   data dimensions fill-pointer (element-type nil :read-only t) (adjustable nil :read-only t)
-  displaced-to displaced-offset)
+  displaced-to displaced-offset rows columns)
 ;; open-coded AREF with two subscripts recognizes a header by it, and knows the slots' places (D181,
 ;; *ARRAY-HEADER-SLOTS* in clc-prims.lisp)
 (%static-set #.(djos-constants:static-root :array-layout) (find-layout 'array-header))
@@ -476,7 +485,9 @@ variables."
                   (array-header/dimensions array) dims
                   (array-header/fill-pointer array) fp
                   (array-header/displaced-to array) (and (array-header? new) (array-header/displaced-to new))
-                  (array-header/displaced-offset array) (if (array-header? new) (array-header/displaced-offset new) 0))
+                  (array-header/displaced-offset array) (if (array-header? new) (array-header/displaced-offset new) 0)
+                  (array-header/rows array) (if (array-header? new) (array-header/rows new) 0)
+                  (array-header/columns array) (if (array-header? new) (array-header/columns new) 0))
             array)
           (if fp
               (make-array-header (if (array-header? new) (array-header/data new) new) dims fp (upgrade-element-type element-type) nil

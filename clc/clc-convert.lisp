@@ -578,6 +578,16 @@ compiler has seen it could differ between the host and the target."
   '((1+ + 1) (1- - 1) (zerop = 0) (plusp > 0) (minusp < 0))
   "Functions of one number that are a primitive of it and a constant (D176).")
 
+(defparameter *two-argument-functions* '((append . djos-system::append-two) (nconc . djos-system::nconc-two))
+  "Functions of a &REST list with what does the same for two arguments without making the list.")
+
+(defparameter *list-accessors*
+  '((first car) (rest cdr) (second cdr car) (third cdr cdr car) (fourth cdr cdr cdr car)
+    (caar car car) (cadr cdr car) (cdar car cdr) (cddr cdr cdr)
+    (caaar car car car) (caadr cdr car car) (cadar car cdr car) (caddr cdr cdr car)
+    (cdaar car car cdr) (cdadr cdr car cdr) (cddar car cdr cdr) (cdddr cdr cdr cdr) (cadddr cdr cdr cdr car))
+  "Functions of one list with the primitives they apply to it, in order.")
+
 ;; Not of comparisons, MAX or MIN: those would need their arguments twice.
 (defparameter *left-associative* '(+ - * / logand logior logxor)
   "Functions whose call with more than two arguments is a chain of calls with two (D182).")
@@ -611,6 +621,11 @@ NIL. AREF itself takes more than one as a list. CHAR reads like AREF (D182)."
           ((and (assoc op *steps-and-signs*) (= (length args) 1))
            (destructuring-bind (primitive constant) (rest (assoc op *steps-and-signs*))
              (make-prim-node primitive (append (convert-arguments args env) (list (const constant))))))
+          ((and (assoc op *two-argument-functions*) (= (length args) 2))
+           (make-gcall-node (cdr (assoc op *two-argument-functions*)) (convert-arguments args env)))
+          ((and (assoc op *list-accessors*) (= (length args) 1))
+           (fold-left (lambda (node primitive) (make-prim-node primitive (list node)))
+                      (convert (first args) env) (rest (assoc op *list-accessors*))))
           ((chained-node op args env))
           ((aref-node op args env))
           ((structure-function-node op args env))

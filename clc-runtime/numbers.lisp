@@ -21,6 +21,8 @@
 (defconstant +digit-mask+ 1073741823
   "Mask extracting the low bignum digit from a partial result.")
 
+;; At compile time only: PROCLAIM (eval.lisp) does not exist yet when this file loads.
+(eval-when (:compile-toplevel) (proclaim '(inline bignum? integerp ratio? complexp integer-sign digit-count)))
 (defun bignum? (x)
   "Test whether X is a boxed integer outside the fixnum range."
   (widetag-is x #.(djos-constants:widetag :bignum)))
@@ -33,6 +35,9 @@
 (defun rationalp (x)
   "Test whether X is an integer or a ratio."
   (or (integerp x) (ratio? x)))
+(defun complexp (x)
+  "Test whether X is a complex object with real and imaginary components."
+  (widetag-is x #.(djos-constants:widetag :complex)))
 (defun realp (x)
   "Test whether X is rational or floating-point, excluding complex objects."
   (or (rationalp x) (floatp x)))
@@ -211,16 +216,168 @@
 
 ;;; ---- integer arithmetic
 
+;;; Sums and products with a bignum are made in place, from the operands' digits to the result's. A digit stays a
+;;; fixnum throughout, twice its value, so the products and carries below are twice theirs too.
+
+(defun digit-count (x)
+  "The number of digits of the integer X's magnitude, at least one."
+  (cond ((not (fixnum? x)) (- (%object-length x) 1))
+        ((and (< x #.(ash 1 30)) (> x #.(- (ash 1 30)))) 1)
+        ((and (< x #.(ash 1 60)) (> x #.(- (ash 1 60)))) 2)
+        (t 3)))
+
+(defmacro %lap-on-digits ((bignum other result &rest more) &rest instructions)
+  "Run INSTRUCTIONS with RSI at the digits of BIGNUM, RDI at those of the integer OTHER, a fixnum's being put on the stack,
+RBX at those of RESULT, a new bignum, whose sign is set to the product of theirs, and the inputs MORE. RCX and R11 have
+the digit counts of OTHER and BIGNUM."
+  `(%lap ((:rsi ,bignum) (:rdi ,other) (:rbx ,result) (:rcx (digit-count ,other) :raw) (:r11 (digit-count ,bignum) :raw) ,@more) nil
+     (mov :r8d 2)
+     (mov :rax :rdi)
+     (test :al 1)
+     (jne :other-is-bignum)
+     (test :rax :rax)
+     (jns :positive)
+     (xor :eax :eax)
+     (sub :rax :rdi)                    ; twice the magnitude: below 2^64 even for the most negative fixnum
+     (mov :r8 -2)
+     (:label :positive)
+     (mov :r9 :rax)
+     (shr :r9 60)
+     (and :r9d -2)
+     (mov :rdx :rax)
+     (shr :rdx 30)
+     (and :edx #x7FFFFFFE)
+     (and :eax #x7FFFFFFE)
+     (jmp :spill)
+     (:label :other-is-bignum)
+     (mov :r8 (@ (+ :rdi 1)))
+     (:label :spill)
+     (push :r9) (push :rdx) (push :rax)
+     (mov :eax :edi)
+     (test :al 1)
+     (lea :rdi (@ (+ :rdi 9)))
+     (jne :digits)
+     (mov :rdi :rsp)
+     (:label :digits)
+     (mov :eax 2)
+     (cmp :r8 (@ (+ :rsi 1)))
+     (je :same-signs)
+     (mov :rax -2)
+     (:label :same-signs)
+     (mov (@ (+ :rbx 1)) :rax)
+     (add :rsi 9)
+     (add :rbx 9)
+     (xor :r8d :r8d)
+     ,@instructions
+     (pop :rax) (pop :rax) (pop :rax)))
+
+(defun without-top-digit (n)
+  "The new bignum N, whose highest digit is zero, normalised."
+  (%lap ((:rcx n)) nil
+    (mov :rax (@ (+ :rcx -7)))
+    (test :al 2)
+    (je :same-size)
+    ;; an object's size is even in words, so this one's end becomes an empty simple vector
+    (mov :qword (@ (+ :rcx (* :rax 4) -7)) #.(djos-constants:widetag :simple-vector))
+    (mov :qword (@ (+ :rcx (* :rax 4) 1)) 0)
+    (:label :same-size)
+    (sub :qword (@ (+ :rcx -7)) 2))
+  n)
+
+(defun bignum-sum (a b)
+  "The sum of the bignum A and the integer B, which has the same sign and no more digits."
+  (let* ((n (digit-count a))
+         ;; without room for a carry if the highest digits show that there is none; a fixnum's third is at most 4
+         (room (if (< (+ (%object-ref a n) (cond ((< (digit-count b) n) 0) ((fixnum? b) 4) (t (%object-ref b n)))) +digit-mask+) 0 1))
+         (sum (%make-object #.(djos-constants:widetag :bignum) (+ n room 1))))
+    (%lap-on-digits (a b sum (:r10 (- 0 room)))
+      (sub :r11 :rcx)                   ; the digits only A has
+      (:label :both)
+      (mov :rax (@ :rsi))
+      (add :rax (@ :rdi))
+      (add :rax :r8)
+      (mov :r8 :rax)
+      (and :eax #x7FFFFFFE)
+      (mov (@ :rbx) :rax)
+      (shr :r8 31)
+      (add :r8 :r8)
+      (add :rsi 8) (add :rdi 8) (add :rbx 8)
+      (sub :rcx 1)
+      (jne :both)
+      (test :r11 :r11)
+      (je :summed)
+      (:label :rest)
+      (mov :rax (@ :rsi))
+      (add :rax :r8)
+      (mov :r8 :rax)
+      (and :eax #x7FFFFFFE)
+      (mov (@ :rbx) :rax)
+      (shr :r8 31)
+      (add :r8 :r8)
+      (add :rsi 8) (add :rbx 8)
+      (sub :r11 1)
+      (jne :rest)
+      (:label :summed)
+      (test :r10 :r10)
+      (je :no-room)
+      (mov (@ :rbx) :r8)
+      (:label :no-room))
+    (setf (%object-ref sum 0) (%object-ref a 0))
+    (if (= 0 (%object-ref sum (+ n room))) (without-top-digit sum) sum)))
+
+(defun bignum-product (a b)
+  "The product of the bignum A and the integer B, neither 0 nor -1."
+  (let* ((n (+ (digit-count a) (digit-count b)))
+         (product (%make-object #.(djos-constants:widetag :bignum) (+ n 1))))
+    (%lap-on-digits (a b product)
+      ;; one row for each digit of B
+      (:label :row)
+      (mov :r9 (@ :rdi))
+      (shr :r9 1)
+      (xor :r8d :r8d)
+      (xor :r10d :r10d)
+      (:label :column)
+      (mov :rax (@ (+ :rsi (* :r10 8))))
+      (imul :rax :r9)
+      (add :rax (@ (+ :rbx (* :r10 8))))
+      ;; the carry, not a fixnum, comes last: each digit waits for the one before only here and in the shift
+      (lea :rax (@ (+ :rax (* :r8 2))))
+      (mov :r8 :rax)
+      (and :eax #x7FFFFFFE)
+      (mov (@ (+ :rbx (* :r10 8))) :rax)
+      (shr :r8 31)
+      (add :r10 1)
+      (cmp :r10 :r11)
+      (jb :column)
+      (add :r8 :r8)
+      (mov (@ (+ :rbx (* :r10 8))) :r8)
+      (add :rdi 8) (add :rbx 8)
+      (sub :rcx 1)
+      (jne :row))
+    (if (= 0 (%object-ref product n)) (without-top-digit product) product)))
+
+(defun fixnum-product (a b)
+  "The product of two fixnums if it is one, else NIL."
+  (%lap ((:rax a :raw) (:rcx b)) (:rax)
+    (imul :rax :rcx)
+    (jno :fixnum)
+    (mov :eax #.djos-constants:+nil-descriptor+)
+    (:label :fixnum)))
+
 (defun int-add (a b)
   "Add signed integers, combining or subtracting magnitudes outside the small fixnum path."
-  (if (and (fixnum? a) (fixnum? b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
-      (%fx+ a b)
-      (let ((sa (integer-sign a)) (sb (integer-sign b)) (ma (integer-mag a)) (mb (integer-mag b)))
-        (if (= sa sb)
-            (make-integer (mag-add ma mb) sa)
-            (if (>= (mag-compare ma mb) 0)
-                (make-integer (%mag-sub ma mb) sa)
-                (make-integer (%mag-sub mb ma) sb))))))
+  (cond ((and (fixnum? a) (fixnum? b) (< (abs-fixnum a) 2305843009213693952) (< (abs-fixnum b) 2305843009213693952))
+         (%fx+ a b))
+        ((and (not (and (fixnum? a) (fixnum? b))) (= (integer-sign a) (integer-sign b)))
+         (if (< (digit-count a) (digit-count b)) (bignum-sum b a)
+             ;; as many digits do not make a fixnum a bignum
+             (if (fixnum? a) (bignum-sum b a) (bignum-sum a b))))
+        (t (let ((sa (integer-sign a)) (sb (integer-sign b)) (ma (integer-mag a)) (mb (integer-mag b)))
+             (if (= sa sb)
+                 (make-integer (mag-add ma mb) sa)
+                 (if (>= (mag-compare ma mb) 0)
+                     (make-integer (%mag-sub ma mb) sa)
+                     (make-integer (%mag-sub mb ma) sb)))))))
 
 (defun abs-fixnum (x)
   "Return the nonnegative magnitude of fixnum X for arithmetic range checks."
@@ -238,19 +395,30 @@
 
 (defun int-mul (a b)
   "Multiply signed integers, using magnitude arithmetic when a small product is not assured."
-  (if (and (fixnum? a) (fixnum? b) (< (abs-fixnum a) 1073741824) (< (abs-fixnum b) 1073741824))
-      (* a b)
-      (make-integer (mag-mul (integer-mag a) (integer-mag b)) (* (integer-sign a) (integer-sign b)))))
+  (cond ((and (fixnum? a) (fixnum? b))
+         (or (fixnum-product a b)
+             (make-integer (mag-mul (integer-mag a) (integer-mag b)) (* (integer-sign a) (integer-sign b)))))
+        ((fixnum? a) (int-mul b a))
+        ((eq b 0) 0)
+        ;; the one product that may be a fixnum
+        ((eq b -1) (int-negate a))
+        (t (bignum-product a b))))
 
 (defun int-compare (a b)
   "Return -1, 0 or 1 according as signed integer A is below, equal to or above B."
   (if (and (fixnum? a) (fixnum? b))
       (cond ((< a b) -1) ((> a b) 1) (t 0))
-      (let ((sa (if (eql a 0) 0 (integer-sign a))) (sb (if (eql b 0) 0 (integer-sign b))))
-        (cond ((< sa sb) -1)
-              ((> sa sb) 1)
-              ((= sa 0) 0)
-              (t (* sa (mag-compare (integer-mag a) (integer-mag b))))))))
+      ;; a bignum lies beyond every fixnum, and beyond every bignum of its sign with fewer digits
+      (let ((sa (integer-sign a)) (sb (integer-sign b)))
+        (cond ((fixnum? a) (- 0 sb))
+              ((fixnum? b) sa)
+              ((/= sa sb) sa)
+              (t (let ((na (%object-length a)) (nb (%object-length b)))
+                   (cond ((< na nb) (- 0 sa))
+                         ((> na nb) sa)
+                         (t (do ((i (- na 1) (- i 1))) ((= i 0) 0)
+                              (let ((x (%object-ref a i)) (y (%object-ref b i)))
+                                (cond ((< x y) (return (- 0 sa))) ((> x y) (return sa)))))))))))))
 
 (defun int-truncate (a b)
   "Divide integers toward zero and return the quotient and signed remainder."
@@ -301,12 +469,12 @@
 (defun contagion (a b)
   "Validate A and B and select their common arithmetic domain: :INTEGER, :RATIONAL, :FLOAT or :COMPLEX."
   (flet ((kind (x) (cond ((integerp x) 0) ((ratio? x) 1) ((floatp x) 2) ((complexp x) 3) (t (number-type-error x)))))
-    (let ((k (max (kind a) (kind b))))
-      (case k (0 :integer) (1 :rational) (2 :float) (t :complex)))))
+    (let ((ka (kind a)) (kb (kind b)))
+      (case (if (> ka kb) ka kb) (0 :integer) (1 :rational) (2 :float) (t :complex)))))
 
 (defun two-arg-+ (a b)
   "Add A and B in their common numeric domain, cross-multiplying rational operands as needed."
-  (case (contagion a b)
+  (case (if (and (integerp a) (integerp b)) :integer (contagion a b))
     (:integer (int-add a b))
     (:rational (make-ratio (int-add (int-mul (numerator a) (denominator b)) (int-mul (numerator b) (denominator a)))
                             (int-mul (denominator a) (denominator b))))
@@ -324,7 +492,7 @@
 
 (defun two-arg-* (a b)
   "Multiply A and B, reducing the product of rational numerators and denominators for exact reals."
-  (case (contagion a b)
+  (case (if (and (integerp a) (integerp b)) :integer (contagion a b))
     (:integer (int-mul a b))
     (:rational (make-ratio (int-mul (numerator a) (numerator b)) (int-mul (denominator a) (denominator b))))
     (:float (float-op 2 a b))
@@ -341,7 +509,7 @@
 
 (defun real-compare (a b)
   "Compare two reals, returning -1, 0 or 1 and rejecting complex operands."
-  (case (contagion a b)
+  (case (if (and (integerp a) (integerp b)) :integer (contagion a b))
     (:integer (int-compare a b))
     (:rational (int-compare (int-mul (numerator a) (denominator b)) (int-mul (numerator b) (denominator a))))
     (:float (float-compare a b))
@@ -361,9 +529,9 @@
   (>= (real-compare a b) 0))
 (defun two-arg-= (a b)
   "Compare numbers by value, comparing both components if either operand is complex."
-  (if (or (complexp a) (complexp b))
-      (and (= (realpart a) (realpart b)) (= (imagpart a) (imagpart b)))
-      (= (real-compare a b) 0)))
+  (cond ((and (integerp a) (integerp b)) (if (or (fixnum? a) (fixnum? b)) (eq a b) (= (int-compare a b) 0)))
+        ((or (complexp a) (complexp b)) (and (= (realpart a) (realpart b)) (= (imagpart a) (imagpart b))))
+        (t (= (real-compare a b) 0))))
 
 ;;; ---- the n-ary functions (compiled calls with two arguments use the primitives directly)
 

@@ -68,6 +68,7 @@ in the function that called it, whose code is DRIVER, (entry . length), and whos
   (dispatching? nil)                    ; the last instruction was one of the dispatch's
   (method nil)                          ; (METHOD name) after a method function until its lambda is entered
   (code nil) (record nil) (rbp 0)       ; where it last stopped
+  (outcome nil)                         ; (value) of RECORD, if it is a test that has jumped or not since
   (prompted? nil))
 
 (defvar *stepper* nil "The STEPPER in use in this thread, or NIL.")
@@ -355,11 +356,22 @@ inside another with the same source."
            (or (<= (first left) (first right) (second right) (second left))
                (<= (first right) (first left) (second left) (second right))))))
 
+(defun note-outcome (stepper rip rbp)
+  "If the expression of the last stop is a test that has just ended at RIP, its value is known by whether it jumped (D234)."
+  (let ((record (stepper/record stepper)))
+    (when (and record (null (stepper/outcome stepper)) (= rbp (stepper/rbp stepper)) (= (logand (third record) 7) 7)
+               (not (and (<= (first record) rip) (< rip (second record)))))
+      (let ((jumps-if (location-index (third record))))
+        (unless (= jumps-if 0)
+          (setf (stepper/outcome stepper) (list (if (= rip (second record)) (= jumps-if 2) (= jumps-if 1)))))))))
+
 (defun step-consider (stepper frame code rip rbp)
   "Stop at RIP in CODE if the motion ends there, and carry out the command given."
+  (note-outcome stepper rip rbp)
   (let ((record (expression-at code rip)))
     (flet ((arrive ()
-             (setf (stepper/code stepper) code (stepper/record stepper) record (stepper/rbp stepper) rbp)))
+             (setf (stepper/code stepper) code (stepper/record stepper) record (stepper/rbp stepper) rbp
+                   (stepper/outcome stepper) nil)))
       (cond ((or (member (stepper/motion stepper) '(:i :j))
                  (eq code (stepper/plain stepper)))
              (let ((value (finished-value stepper frame rip rbp)))
@@ -376,9 +388,11 @@ inside another with the same source."
                  (step-command stepper frame code record rip value)))))))
 
 (defun finished-value (stepper frame rip rbp)
-  "If the expression of the last stop ends just before RIP with its value in RAX: its source and value
+  "If the expression of the last stop ends just before RIP with its value in RAX, or was a test: its source and value
 as a line of text.  Else NIL."
   (let ((record (stepper/record stepper)))
+    (when (stepper/outcome stepper)
+      (return-from finished-value (format nil "~A => ~S" (cdddr record) (first (stepper/outcome stepper)))))
     (when (and record (= rbp (stepper/rbp stepper)) (= (second record) rip) (= (logand (third record) 7) 6))
       (multiple-value-bind (object object?)
           (if (raw-location? (third record)) (values (%stack-double (- frame 16)) t) (%saved-object (- frame 16)))
@@ -423,9 +437,11 @@ as a line of text.  Else NIL."
 
 (defun step-frames (stepper frame)
   "The stepped calls, innermost first, as the debugger's frames."
-  (let ((names (stepper/names stepper)))
+  (let ((names (stepper/names stepper)) (stopped (%word (+ frame 8))))
     (mapcar (lambda (entry)
               (destructuring-bind (stub . pc) entry
+                ;; FRAME-PC looks one byte before a return address
+                (when (= pc stopped) (setq pc (1+ pc)))
                 (let ((code (code-extent (1- pc))))
                   (make-frame (or (cdr (assoc code names)) (code-name (1- pc)) '??) (%word stub) pc))))
             (remove-if (lambda (entry) (>= (car entry) (stepper/base stepper))) (backtrace-frames frame)))))

@@ -328,11 +328,13 @@
 (defun last (l &optional (n 1))
   "Return the tail containing the last N conses of L, or all of L if shorter."
   ;; works on dotted lists: only conses are counted
-  (check-list l)
-  (check-count n)
-  (let ((tail l) (lead l))
-    (do () ((or (eql n 0) (atom lead))) (setq lead (cdr lead) n (- n 1)))
-    (do () ((atom lead) tail) (setq lead (cdr lead) tail (cdr tail)))))
+  (if (and (eql n 1) (consp l))
+      (do ((next (cdr l) (cdr next))) ((atom next) l) (setq l next))
+      (let ((tail l) (lead l))
+        (check-list l)
+        (check-count n)
+        (do () ((or (eql n 0) (atom lead))) (setq lead (cdr lead) n (- n 1)))
+        (do () ((atom lead) tail) (setq lead (cdr lead) tail (cdr tail))))))
 
 (defun butlast (l &optional (n 1))
   "Copy the prefix of L that excludes its last N conses."
@@ -369,15 +371,28 @@
   (unless (and (integerp size) (>= size 0)) (error 'type-error :datum size :expected-type '(integer 0)))
   (let ((l nil)) (dotimes (i size l) (push initial-element l))))
 
+(defun append-two (list tail)
+  "APPEND of two arguments, which the compiler calls instead (CLC's *TWO-ARGUMENT-FUNCTIONS*)."
+  (if (null list)
+      tail
+      (let* ((head (list (car list))) (end head))
+        (do ((rest (cdr list) (cdr rest)))
+            ((atom rest)
+             (check-list rest)
+             (rplacd end tail)
+             head)
+          (let ((new (list (car rest)))) (rplacd end new) (setq end new))))))
+
 (defun append (&rest lists)
   "Concatenate lists by copying all spines except the last argument, used as the tail."
-  ;; copies every list but the last, front to back, and shares the last
-  (let* ((head (list nil)) (end head))
-    (do () ((null (cdr lists))
-            (rplacd end (car lists))
-            (cdr head))
-      (dolist (x (car lists)) (rplacd end (list x)) (setq end (cdr end)))
-      (setq lists (cdr lists)))))
+  (let* ((backwards (reverse-list lists)) (result (car backwards)))
+    (dolist (list (cdr backwards) result) (setq result (append-two list result)))))
+
+(defun nconc-two (list tail)
+  "NCONC of two arguments, which the compiler calls instead."
+  (cond ((null list) tail)
+        ((null tail) list)
+        (t (rplacd (last list) tail) list)))
 
 (defun nconc (&rest lists)
   "Destructively splice the argument lists together and return the resulting head."

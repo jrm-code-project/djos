@@ -83,7 +83,9 @@
 (defvar *unwind-entries* '()
   "Stack positions (base . depth) of the unwind entries the code being generated has pushed, innermost first.")
 (defvar *nslots* nil
-  "Next available frame slot. Slots 0 through 2 hold the closure, argument count and unit constants.")
+  "Number of frame slots used so far. Slots 0 through 2 hold the closure, argument count and unit constants.")
+(defvar *next-slot* nil
+  "Next available frame slot: the slots of a binding form are free again after it.")
 (defvar *pending-fns* nil
   "Work stack of nested functions whose closures have been emitted but whose code is still needed.")
 (defvar *unit-constants* nil
@@ -118,6 +120,17 @@ single and double operands.")
   "Queue an existing list of LAP forms just as EMIT would, without splicing them into an argument list."
   (dolist (i instructions) (push i *code*)))
 
+(defparameter *register-parts*
+  '((:rax :eax :al) (:rcx :ecx :cl) (:rdx :edx :dl) (:r8 :r8d :r8b) (:r9 :r9d :r9b) (:r10 :r10d :r10b)
+    (:r11 :r11d :r11b) (:rsi :esi :sil) (:rdi :edi :dil) (:rbx :ebx :bl))
+  "The registers primitives have operands in: 64 bits, the low 32 and the low 8.")
+(defun low-half (register)
+  "The name of the low 32 bits of REGISTER."
+  (second (assoc register *register-parts*)))
+(defun low-byte (register)
+  "The name of the low 8 bits of REGISTER."
+  (third (assoc register *register-parts*)))
+
 (defun new-label (prefix)
   "A fresh LAP label: an uninterned symbol, so pass it on, whose name combines the unit's, PREFIX and the unit's next
 serial number.  It goes with its unit, where an interned one would stay: SBCL's space for keywords, 63 MB that cannot
@@ -133,9 +146,10 @@ joined without FORMAT."
 
 (defun new-slot ()
   "Reserve one word in the fixed frame and return its zero-based slot number for use with SLOT."
-  (prog1 *nslots* (incf *nslots*)))
+  (prog1 *next-slot* (setf *nslots* (max *nslots* (incf *next-slot*)))))
 (defun slot (k)
-  "Return the RBP-relative LAP memory operand for frame slot K, with slot zero just below saved RBP."
+  "Return the RBP-relative LAP memory operand for frame slot K, with slot zero just below saved RBP. The arguments of a
+function of fixed arity have numbers below zero (ARGUMENT-POSITION)."
   `(@ (+ :rbp ,(* -8 (1+ k)))))
 
 (defun push-rax ()
@@ -217,26 +231,26 @@ identity. A raw function cannot introduce a new constant because it lacks a clos
         (push (cons string label) *unit-literals*)
         (setf (gethash string *literal-labels*) label))))
 
-(defun cg-constant (x)
-  "Emit a load of X's descriptor into RAX. Use an immediate, a tagged address for an embedded
+(defun cg-constant (x &optional (register :rax))
+  "Emit a load of X's descriptor into REGISTER. Use an immediate, a tagged address for an embedded
 byte string, or an indexed load through the unit constants vector in frame slot 2."
-  (cond ((null x) (emit `(mov :eax ,+nil+)))
-        ((eq x t) (emit `(mov :eax ,+t+)))
-        ((characterp x) (emit `(mov :eax ,(+ (ash (char-code x) 8) (djos-constants:widetag :character)))))
-        ((typep x 'single-float) (emit `(mov :rax ,(single-float-descriptor x))))
+  (cond ((null x) (emit `(mov ,(low-half register) ,+nil+)))
+        ((eq x t) (emit `(mov ,(low-half register) ,+t+)))
+        ((characterp x) (emit `(mov ,(low-half register) ,(+ (ash (char-code x) 8) (djos-constants:widetag :character)))))
+        ((typep x 'single-float) (emit `(mov ,register ,(single-float-descriptor x))))
         ((and (integerp x) (<= (- (expt 2 62)) x (1- (expt 2 62))))
          (let ((v (fixnum-value x)))
-           (if (<= (- (expt 2 31)) v (1- (expt 2 31)))
-               (emit `(mov :rax ,v))
-               (emit `(mov :rax ,(ldb (byte 64 0) v))))))
+           (cond ((<= 0 v (1- (expt 2 31))) (emit `(mov ,(low-half register) ,v)))
+                 ((<= (- (expt 2 31)) v -1) (emit `(mov ,register ,v)))
+                 (t (emit `(mov ,register ,(ldb (byte 64 0) v)))))))
         ((and (stringp x) (every (lambda (c)
                                   "Does C fit the byte-string layout emitted by LITERAL-DATA?"
                                   (< (char-code c) 256)) x))
-         (emit `(lea :rax (@ ,(literal-label (coerce x 'simple-string))))
-               `(add :rax ,djos-constants:+other-lowtag+)))
+         (emit `(lea ,register (@ ,(literal-label (coerce x 'simple-string))))
+               `(add ,register ,djos-constants:+other-lowtag+)))
         (t (let ((k (constant-index x)))
-             (emit `(mov :rax ,(slot 2))
-                   `(mov :rax (@ (+ :rax ,(element-offset k)))))))))
+             (emit `(mov ,register ,(slot 2))
+                   `(mov ,register (@ (+ ,register ,(element-offset k)))))))))
 
 (defun literal-data ()
   "Return LAP data directives for the unit's byte strings in first-use order. Each aligned object
@@ -266,19 +280,35 @@ includes its header, fixnum length, character bytes and at least one trailing ze
   (or (position var (fn/free *fn*))
       (error "Variable ~S is not available in ~S" (var/name var) (fn/name *fn*))))
 
-(defun load-var-cell (var)
-  "RAX = the slot contents of VAR as seen from the current function (the value, or its value cell)."
+(defun load-var-cell (var &optional (register :rax))
+  "REGISTER = the slot contents of VAR as seen from the current function (the value, or its value cell)."
   (if (eq (var/owner var) *fn*)
-      (emit `(mov :rax ,(slot (var/slot var))))
-      (emit `(mov :rax ,(slot 0))
-            `(mov :rax (@ (+ :rax ,(fun-element-offset (+ 2 (free-index var)))))))))
+      (emit `(mov ,register ,(slot (var/slot var))))
+      (emit `(mov ,register ,(slot 0))
+            `(mov ,register (@ (+ ,register ,(fun-element-offset (+ 2 (free-index var)))))))))
 
-(defun load-var (var)
-  "Emit a read of lexical VAR into RAX, following a shared cons cell's CAR for boxed variables, and making an
-object of an unboxed double-float."
-  (load-var-cell var)
+(defun load-var (var &optional (register :rax))
+  "Emit a read of lexical VAR into REGISTER, following a shared cons cell's CAR for boxed variables, and making an
+object of an unboxed double-float, for which REGISTER must be RAX."
+  (load-var-cell var register)
   (when (var-raw? var) (box-word))
-  (when (var-boxed? var) (emit '(mov :rax (@ (+ :rax -7))))))
+  (when (var-boxed? var) (emit `(mov ,register (@ (+ ,register -7))))))
+
+(defun direct? (node)
+  "Can LOAD-DIRECT load NODE's value into any register without touching another?"
+  (case (node/kind node)
+    (:const t)
+    (:ref (not (var-raw? (ref-node/var node))))))
+
+(defun load-direct (node register)
+  "REGISTER = the value of NODE, which is DIRECT?."
+  (if (const-node? node)
+      (cg-constant (const-node/value node) register)
+      (load-var (ref-node/var node) register)))
+
+(defun lasting? (node)
+  "Is the value of NODE, which is DIRECT?, the same after any code of its scope has run?"
+  (or (const-node? node) (not (var/assigned (ref-node/var node)))))
 
 ;;; Pseudo-atomic sections (THREADS.md 6, D45 step 4).  A thread is preempted anywhere outside
 ;;; them, and another thread may then collect.  The collector treats a preempted thread's registers
@@ -287,18 +317,23 @@ object of an unboxed double-float."
 ;;; (a cons being made, an element's address), a raw integer that might look like a descriptor, a
 ;;; float in an XMM register (a switch does not save them), or a store whose card is not marked yet.
 ;;; Every path must leave before a trap or non-local transfer.
+;;;
+;;; The depth is a word the kernel only compares with zero. Sections that contain no other, all that
+;;; PA-BEGIN makes, set its top byte with a store and clear it with another. Counting would make each
+;;; section wait for the one before it, by a chain of additions in memory. %KERNEL-LOCK, whose section
+;;; encloses other code, counts in the low bytes.
 
 (defun pa-begin ()
-  "Emit entry to a nested pseudo-atomic region unless the restricted caller already excludes
+  "Emit entry to a pseudo-atomic region, which must contain no other, unless the restricted caller already excludes
 preemption. Pair each generated path with PA-END before transferring control elsewhere."
   (unless *restricted-code*
-    (emit '(clc-pa-enter))))
+    (emit '(clc-leaf-enter))))
 
 (defun pa-end ()
-  "At depth zero service deferred work, preserving registers but not flags.
+  "Leave PA-BEGIN's region and service deferred work, preserving registers but not flags.
 Like PA-BEGIN, emit nothing in restricted code."
   (unless *restricted-code*
-    (emit `(clc-pa-leave ,(new-label "PASLOW") ,(new-label "PA")))))
+    (emit `(clc-leaf-leave ,(new-label "PASLOW") ,(new-label "PA")))))
 
 (defmacro with-pseudo-atomic (&body body)
   "Bracket straight-line LAP emission. BODY must not branch out of the region."
@@ -419,6 +454,19 @@ list in reverse order: its spine is consumed, but the instructions may be shared
 (defun single (ctx)
   "In :MV context, announce one value in RAX by setting RCX to tagged one; no buffer store is needed."
   (when (eq ctx :mv) (emit '(mov :ecx 2))))
+
+(defstruct (branch (:conc-name branch/) (:predicate branch?) (:constructor make-branch (label sense)) (:copier nil))
+  "The context of a test: go to LABEL if the value's truth is SENSE, else fall through. RAX is left undefined."
+  (label nil :read-only t) (sense nil :read-only t))
+
+(defun opposite-jump (jump)
+  "The conditional jump taken exactly when JUMP is not."
+  (let ((pairs '((je . jne) (jl . jge) (jg . jle) (jb . jae) (ja . jbe))))
+    (or (cdr (assoc jump pairs)) (car (rassoc jump pairs)) (error "No opposite of ~S" jump))))
+
+(defun branch-on (jump ctx)
+  "Finish the test CTX, a BRANCH, if the flags satisfy JUMP exactly when the value is true."
+  (emit `(,(if (branch/sense ctx) jump (opposite-jump jump)) ,(branch/label ctx))))
 
 (defun push-values-dynamically ()
   "Emit pushes in value order, reading RAX for one value and the thread buffer otherwise.

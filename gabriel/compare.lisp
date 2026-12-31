@@ -1,7 +1,7 @@
 ;;;; Time the Gabriel benchmarks on SBCL and on DJOS and put the table in REPORT.md:
 ;;;;   sbcl --dynamic-space-size 4096 --noinform --non-interactive --load gabriel/compare.lisp
 ;;;; Takes about three minutes. Nothing runs side by side, since that would skew the times: SBCL, then
-;;;; DJOS (two passes in one 16 GiB guest), then SBCL again. Each system compiles gabriel.lisp and
+;;;; DJOS (two passes in one 4 GiB guest), then SBCL again. Each system compiles gabriel.lisp and
 ;;;; bench.lisp with its own COMPILE-FILE. Only the text between REPORT.md's result markers is replaced.
 
 (require :asdf)

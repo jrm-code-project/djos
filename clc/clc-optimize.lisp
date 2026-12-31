@@ -142,6 +142,13 @@ inlining eligible calls while preserving evaluation order."
        (same-source node
                     (remove-functions (make-bind-node vars inits (simplify (bind-node/body node)))
                                       (remove-if-not (lambda (var) (eq (var/inline var) :inlined)) vars)))))
+    ((:mvbind)
+     (let ((vars (mvbind-node/vars node)))
+       (if (and vars (null (rest vars)))
+           ;; a binding takes the primary value too
+           (progn (optimizer-changed)
+                  (simplify (same-source node (make-bind-node vars (list (mvbind-node/form node)) (mvbind-node/body node)))))
+           (map-node #'simplify node))))
     ((:set)
      ;; the assignment of a LABELS function inlined earlier in this round goes
      (if (eq (var/inline (set-node/var node)) :inlined)
@@ -325,7 +332,13 @@ effects and reachable local functions."
     (t (map-node #'prune node))))
 
 ;;; ---- Temporaries.  INCF binds its delta, then adds.  In (SETQ S (+ S (* X Y))) the product can stay in a register;
-;;; bound to a variable, it is an object unless inference proves its type.
+;;; bound to a variable, it is an object unless inference proves its type.  SETF binds the subforms of its place and the
+;;; new value.
+
+(defparameter *folding-primitives*
+  '(+ - * / < > <= >= = car cdr cons eq eql null not consp svref schar djos-system::%svset djos-system::%aref1 djos-system::%set-aref1
+    djos-system::%aref2 djos-system::%set-aref2 djos-system::%car djos-system::%cdr)
+  "Primitives that evaluate all their arguments, in order, and in which a temporary's value may take its place.")
 
 (defun fold-temporary (var init body)
   "BODY with INIT in place of the only reference to VAR, a macro's temporary, if BODY evaluates that first; else NIL."
@@ -343,6 +356,11 @@ difference to INIT, or INIT to it; else NIL."
            (if (and (ref-node? node) (eq (ref-node/var node) var)) init (replace-first node var init)))
          (indifferent? (node)
            (or (const-node? node)
+               ;; the value of a variable is the same later unless something assigns it
+               (and (ref-node? init)
+                    (let ((copied (ref-node/var init)))
+                      (not (or (var/special copied) (var/captured copied) (var/shared copied) (assigns? node copied)
+                               (refers-to-any? node (list var))))))
                (and (ref-node? node) (not (eq (ref-node/var node) var))
                     (let ((read (ref-node/var node)))
                       (or (not (var/assigned read))
@@ -350,10 +368,14 @@ difference to INIT, or INIT to it; else NIL."
     (case (node/kind node)
       (:set (let ((value (operand (set-node/value node))))
               (and value (same-source node (make-set-node (set-node/var node) value)))))
+      (:seq (let ((first (operand (first (seq-node/nodes node)))))
+              (and first (same-source node (make-seq-node (cons first (rest (seq-node/nodes node))))))))
+      (:if (let ((test (operand (if-node/test node))))
+             (and test (same-source node (make-if-node test (if-node/then node) (if-node/else node))))))
       (:bind (let ((value (and (bind-node/inits node) (operand (first (bind-node/inits node))))))
                (and value (same-source node (make-bind-node (bind-node/vars node) (cons value (rest (bind-node/inits node)))
                                                             (bind-node/body node))))))
-      (:prim (when (member (prim-node/name node) '(+ - * / < > <= >= =))
+      (:prim (when (member (prim-node/name node) *folding-primitives*)
                (let next ((before '()) (args (prim-node/args node)))
                  (when args
                    (let ((value (operand (first args))))

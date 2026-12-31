@@ -19,10 +19,6 @@
 (defun floatp (x)
   "Recognize both immediate single floats and boxed double floats."
   (or (single-float? x) (double? x)))
-(eval-when (:compile-toplevel) (proclaim '(inline complexp)))
-(defun complexp (x)
-  "Test whether X is a complex object with real and imaginary components."
-  (widetag-is x #.(djos-constants:widetag :complex)))
 
 (defun make-double-from-halves (hi lo)
   "Construct a boxed IEEE double from its high and low 32-bit words."

@@ -79,7 +79,7 @@ stubs, or else the address itself in hexadecimal."
                        (destructuring-bind (start end location name) record
                          (declare (ignore name))
                          (and (<= start address) (< address end)
-                              (<= 2 (logand location 7) 3) (= (ash (djos-system::descriptor-location location) -3) slot))))
+                              (<= 2 (logand location 7) 3) (= (djos-system::location-index location) slot))))
                      records))))
 
 (defun loads-constants? (instruction register)
@@ -96,7 +96,7 @@ A constant is an indexed load from the vector that PREVIOUS loaded from frame sl
   (let ((memory (find-if (lambda (x) (and (consp x) (eq (car x) 'lap::@))) (cdr instruction)))
         (immediate (find-if #'integerp (cdr instruction))))
     (multiple-value-bind (base displacement) (and memory (operand-base memory))
-      (cond ((and (eq base :rbp) (minusp displacement) (zerop (mod displacement 8)))
+      (cond ((and (eq base :rbp) (zerop (mod displacement 8)))
              ;; LEA takes the slot's address, usually to reset RSP: that is not the variable
              (and (not (eq (first instruction) 'lap::lea))
                   (slot-variable displacement address records)))
@@ -117,10 +117,11 @@ A constant is an indexed load from the vector that PREVIOUS loaded from frame sl
             ((eql immediate +nil+) "nil")
             ((eql immediate +t+) "t")
             ((not (eq (first instruction) 'lap::mov)) nil)
-            ((and (eq (second instruction) :eax)
+            ((not (member (second instruction) '(:rax :eax :rcx :ecx))) nil)
+            ((and (member (second instruction) '(:eax :ecx))
                   (= (logand immediate 255) (djos-constants:widetag :character)))
              (value-text (code-char (ash immediate -8))))
-            ((and (eq (second instruction) :rax) (evenp immediate))
+            ((evenp immediate)
              (format nil "fixnum ~D" (ash immediate -1)))))))
 
 (defun print-machine-code (entry end function return-address context &optional current)

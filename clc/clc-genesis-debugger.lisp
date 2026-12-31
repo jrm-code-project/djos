@@ -103,6 +103,11 @@ interpreted function interpreted; the debugger's :DIS marks the call of the sele
     (djos-system::%gc 0)
     (length (mapcar (lambda (x) (cons x x)) l))))
 (defun step-values (x) (declare (optimize (debug 3))) (multiple-value-list (floor (* x 1.5) 2)))
+(defun step-smooth (v n)
+  (declare (optimize (debug 3)))
+  (let ((x 0.0))
+    (declare (single-float x))
+    (dotimes (i n x) (setq x (* 0.5 (+ x (aref v i)))) (setf (aref v i) x))))
 (defun step-nested (x) (declare (optimize (debug 3))) (list (step (step-callee x)) x))
 (defgeneric step-area (x))
 (defmethod step-area ((x integer)) (declare (optimize (debug 3))) (+ x 100))
@@ -129,11 +134,12 @@ exits, collections, nested uses and in other threads; and stepping ends with the
                   image
                   '("(fasload (compile-file \"/boot-volume/src/steps.lisp\" :output-file \"/tmp/steps.fasl\"))"
                     "(step (step-main 1 5))"
-                    ":s" ":v" ":b" ":s" ":n" ":s" ":s" ":s" ":n" "(* 6 7)" ":dis" ":nonsense" ":o"
+                    ":s" ":v" ":b" ":s" ":n" ":s" ":s" ":n" "(* 6 7)" ":dis" ":nonsense" ":o"
                     "(list :spin (step-script '(:s :s :s) 'step-spin 2 nil))"
                     "(list :over (step-script '(:n :n :n :n :n) 'step-catcher 4))"
                     "(list :plain (step-script '(:i :i :j) 'step-plain 4))"
                     "(list :area (step-script '(:s) 'step-area 4))"
+                    "(list :smooth (step-script '(:n :n :n :n :v :n :n :n :n :n :n :v) 'step-smooth (vector 4.0 2.0) 2))"
                     "(defun typed-step (x) (if (> x 1) (list (step-callee x) x) 'small))"
                     "(list :typed (step-script '(:s :s :s :s) 'typed-step 3))"
                     "(list :quiet (step-quietly 2000 :s 'step-spin 100 nil))"
@@ -147,10 +153,10 @@ exits, collections, nested uses and in other threads; and stepping ends with the
                     "(list :after (step-main 1 1))"
                     "(quit)")
                   :timeout 300)))
-    (has-in-order output "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "RAX 000000000000000A 5" "RIP 0000" "R13 0000" " thread"
+    (has-in-order output "(step-main 1 5)" "STEP-MAIN +" ": (+ a b)" "; A" "function STEP-MAIN" "RIP 0000" "R13 0000" " thread"
                          "Arguments: A=1 B=5" ">  0: (step-main 1 5)"
                          "(+ a b) => 6" ": (let ((sum (+ a b)))" "RAX 000000000000000C 6" ": (> sum 3)" "; SUM"
-                         "(> sum 3) => T" "RAX 000000000F00004F T" ": (step-callee sum)"
+                         "(> sum 3) => T" ": (step-callee sum)"
                          "(step-callee sum) => 12" (format nil "~%42~%") "(push :rbp)" "(ret)" "Unknown command :NONSENSE"
                          "12" "(DONE 6 \"lit\" (1 1))")
     (has-in-order output "(list :spin" "STEP-SPIN +" ": (= n 0)" "(= n 0) => NIL" "(:SPIN (1 2))")
@@ -158,6 +164,8 @@ exits, collections, nested uses and in other threads; and stepping ends with the
     (has-in-order output "(list :plain" "does not record its source" "STEP-PLAIN +0" "(push :rbp)" "STEP-PLAIN +1" "(mov :rbp :rsp)"
                          "STEP-PLAIN +4" "(:PLAIN (4 4))")
     (has-in-order output "(list :area" "(METHOD STEP-AREA) +" ": (+ x 100)" "(:AREA 104)")
+    ;; a loop on floats, which runs in registers without its source recorded (D234)
+    (has-in-order output "(list :smooth" "(* 0.5 (+ x (aref v i))) => 2.0" " X=2.0" "(:SMOOTH 2.0)")
     (has-in-order output "(list :typed" "TYPED-STEP +" ": (> x 1)" "STEP-CALLEE +" ": (* x 2)" "(step-callee x) => 6" "(:TYPED (6 3))")
     (has-in-order output (format nil "(:QUIET (T (~{~D~^ ~})))" (integer-range 1 101))
                          "(:QUIET (T (5 0.5)) (T 3000))" "(:QUIET (T (4 3)) 3 (T (6 3)))" "(:QUIET NIL (T (DONE 9 \"lit\" (4 4))))"
@@ -555,7 +563,7 @@ suspended calls, marks shadowed names, stores into shared variables and evaluate
       (has output "(:CALLED 23)" "(:F 101 23 2)")
       (has (part "(progn (print-environment *i*)" "(:PRINTED)") "  X = 23" "function F = " "    X = 1")
       (has (part "debug[1]> :env" "inspect> :eval") "the variables of a call of FAILS" "0: INNER = #<FUNCTION>" "1: BETA = (8)"
-           "2: SUM = 9" "3: BETA (shadowed) = 8" "4: ALPHA = 7")
+           "2: SUM = 9" "3: ALPHA = 7" "4: BETA (shadowed) = 8")
       (has output "(:FRAME 7 (8) 9)" "no longer suspended in the debugger")
       (has (part "inspect> :eval (setq sum 99)" "inspect> (progn") "SUM = 99")
       (has output "ALPHA was not changed: compiled code keeps it by value.")

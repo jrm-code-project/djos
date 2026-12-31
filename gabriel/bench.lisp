@@ -26,6 +26,14 @@
   #+sbcl (sb-ext:gc :full t)
   #-sbcl (djos-system::%gc 3))
 
+(defun forget-symbols ()
+  "Unintern the symbols GENTEMP made, T and a number. BROWSE makes a hundred a run, whose property lists would stay in
+the heap for the benchmarks after it."
+  (do-symbols (symbol *package*)
+    (let ((name (symbol-name symbol)))
+      (when (and (> (length name) 1) (char= (char name 0) #\T) (every #'digit-char-p (subseq name 1)))
+        (unintern symbol)))))
+
 (defun bytes-consed ()
   #+sbcl (sb-ext:get-bytes-consed)
   #-sbcl nil)
@@ -57,7 +65,8 @@
             (sorted (sort times #'<)))
         (format t "~&GABRIEL (~S ~D ~,6F ~,6F ~,6F ~S ~S)~%" name n
                 (first sorted) (nth (floor +rounds+ 2) sorted) (car (last sorted)) consed (printable value))
-        (finish-output)))))
+        (finish-output)))
+    (forget-symbols)))
 
 (defun run-all ()
   (dolist (benchmark *benchmarks*)

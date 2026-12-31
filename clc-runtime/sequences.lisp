@@ -5,11 +5,10 @@
 
 (defun length (s)
   "Count the elements of S, using the active length for vectors with fill pointers."
-  (cond ((listp s) (let ((n 0))
-                     (do () ((null s) n)
-                       (if (consp s)
-                           (setq n (+ n 1) s (cdr s))
-                           (error 'type-error :datum s :expected-type 'list)))))
+  (cond ((listp s) (do ((n 0 (+ n 1)) (tail s (cdr tail)))
+                       ((atom tail)
+                        (when tail (error 'type-error :datum tail :expected-type 'list))
+                        n)))
         ((simple-vector-p s) (%vector-length s))
         ((simple-string-representation? s) (%string-length s))
         ((and (array-header? s) (rank-one? s))

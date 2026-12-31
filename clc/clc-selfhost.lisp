@@ -26,7 +26,7 @@ assembler's SERIES shadows. Share CLC's LAP entry points with the host package."
 (in-package "DJOS-CLC-TEST")
 
 (defparameter *compiler-source-files*
-  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-lift.lisp" "clc-types.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-floats.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
+  '("constants.lisp" "clc.lisp" "clc-ir.lisp" "clc-convert.lisp" "clc-analyze.lisp" "clc-optimize.lisp" "clc-lift.lisp" "clc-types.lisp" "clc-codegen.lisp" "clc-codegen-nodes.lisp" "clc-prims.lisp" "clc-floats.lisp" "clc-float-runs.lisp" "clc-prims-data.lisp" "clc-prims-system.lisp"
     "lap.lisp" "lap-assembler-core.lisp" "lap-target.lisp" "lap-assembler.lisp"
     "lap-disassembler.lisp" "lap-disassembler-system.lisp" "lap-disassembler-legacy.lisp"
     "lap-disassembler-evex.lisp" "lap-disassembler-extra.lisp"
@@ -652,7 +652,7 @@ and that no label of the compiled file stays behind as a keyword."
 (multiple-value-bind (code bounds)
     (djos-clc:compile-unit-to-lap
      '((defun checked () (double-it 21)) (defun double-it (x) (djos-system::%fx* x 2)))
-     :restricted-stack-bytes 104)
+     :restricted-stack-bytes 88)
   (format t \"~&RESTRICTED ~D ~S~%\" (cdar bounds) (plusp (length (djos-clc::asm-object-bytes code)))))
 (defstruct saved-node value link)
 (defmethod make-load-form ((node saved-node) &optional env)
@@ -712,7 +712,7 @@ and that no label of the compiled file stays behind as a keyword."
     (is (search "KEPT-LABELS 0" output) "the unit's labels stay interned")
     (is (search "DJOS: fasloaded /warm/compiler.fasl" output))
     (is (search "LAP-ENCODING (98 241 116 72 88 194)" output))
-    (is (search "RESTRICTED 104 T" output) "~A" (text-tail output 1500))
+    (is (search "RESTRICTED 88 T" output) "~A" (text-tail output 1500))
     (is (search "LOAD-FORM (QUOTE NAMESPACE) T T" output) "~A" (text-tail output 1500))
     (has output "WIDE-NAMES T NIL T" "SYMBOL-MACROS (NIL T) 42" "EMPTY-OPTIONS 42 43"
                 "INHERITED-SLOTS (A . 42) T :JSON" "COMPILER-LET 42 NIL" "OFFSETS 2 11 11")

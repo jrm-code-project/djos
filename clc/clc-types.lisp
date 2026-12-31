@@ -57,6 +57,8 @@
   "The type of the integers from LOW to HIGH."
   (make-value-type +integer-class+ low high))
 
+(defconstant +index-limit+ (ash 1 48) "Above every array index: an element takes at least a byte of the address space.")
+
 (defun type-within? (type classes)
   "True if TYPE has a value and all its values are of CLASSES."
   (and type (plusp (value-type/classes type)) (zerop (logandc2 (value-type/classes type) classes))))
@@ -359,6 +361,19 @@ computed in place, and those the code generator checks are known."
       (setf (node/type node) (if (node/type node) (join-types (node/type node) type) type)))
     (values type after)))
 
+(defparameter *indexed-primitives*
+  '((svref 1) (djos-system::%aref1 1) (djos-system::%svset 1) (djos-system::%set-aref1 2) (djos-system::%aref2 1 2)
+    (djos-system::%set-aref2 2 3))
+  "Primitives that return only if some of their arguments, at these positions, are valid array indexes.")
+
+(defun know-indexes (name args types state)
+  "STATE after the primitive NAME returned for ARGS, of TYPES: the variables it used as array indexes were such."
+  (dolist (position (rest (assoc name *indexed-primitives*)) state)
+    (let ((arg (nth position args)))
+      ;; the later arguments' evaluation may have assigned it
+      (when (and (ref-node? arg) (every #'movable? args))
+        (setf state (know (ref-node/var arg) (restrict-type (nth position types) +integer-class+ 0 +index-limit+) state))))))
+
 (defun infer-bindings (vars types body state)
   "Infer BODY with VARS bound to values of TYPES."
   (mapc (lambda (var type)
@@ -426,7 +441,8 @@ computed in place, and those the code generator checks are known."
          (values type (if (eq (gcall-node/name node) 'error) :dead after)))))
     (:prim
      (multiple-value-bind (types after) (infer-all (prim-node/args node) state)
-       (values (prim-type (prim-node/name node) (prim-node/args node) types) after)))
+       (values (prim-type (prim-node/name node) (prim-node/args node) types)
+               (know-indexes (prim-node/name node) (prim-node/args node) types after))))
     (:block
      (let ((place (or (blk/place (block-node/blk node)) (setf (blk/place (block-node/blk node)) (make-place)))))
        (multiple-value-bind (type after) (infer (block-node/body node) state)

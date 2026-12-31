@@ -421,7 +421,7 @@ wait for the same process both return only when the memory is back."
                                                  '(1 2))))
                            (dolist (thread threads) (unless (eql 0 (djos-system::join-thread thread)) (incf early)))))
                        (format t "~&PX-EARLY ~D~%PX-FRAMES ~D~%" early (- (djos-system::pool-frames-used) before)))))
-                 :timeout 100 :expect "PX-FRAMES" :memory 2048 :qemu-arguments '("-smp" "3"))))
+                 :timeout 100 :expect "PX-FRAMES" :memory 3072 :qemu-arguments '("-smp" "3"))))
     (format t "~&; longest wait ~A% of the time~%" (output-number "PX-PERCENT" output))
     (is (< (or (output-number "PX-PERCENT" output) 100) 33) "~A" (text-tail output 1500))
     (has output "PX-EARLY 0" "PX-FRAMES 0")))

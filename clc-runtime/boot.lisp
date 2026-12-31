@@ -282,6 +282,7 @@ Cons and intern pop two values: car and cdr, or symbol and package names."
   (bootstrap-write-char #\Newline)
   (%halt))
 
+(eval-when (:compile-toplevel) (proclaim '(inline widetag-is)))
 (defun widetag-is (x widetag)
   "Test whether X is an other-pointer with the specified header tag."
   (if (other-pointer? x) (= (%widetag x) widetag) nil))

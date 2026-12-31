@@ -34,6 +34,20 @@ external test suites.")
     (call :generic-pa-yield)
     (:label ,done)))
 
+;;; a section that contains no other (PA-BEGIN): the top byte of the depth is its flag
+(lap:deflapmacro clc-leaf-enter ()
+  `(mov :byte ,(thread-operand (+ +pa-offset+ 7)) 1))
+
+(lap:deflapmacro clc-leaf-leave (slow done)
+  `((mov :byte ,(thread-operand (+ +pa-offset+ 7)) 0)
+    (cmp :qword ,(thread-operand #.(djos-constants:thread-offset :preemption-pending)) 0)
+    (jne ,slow)
+    (cmp :qword ,(thread-operand #.(djos-constants:thread-offset :interrupt-pending)) 0)
+    (je ,done)
+    (:label ,slow)
+    (call :generic-pa-yield)
+    (:label ,done)))
+
 (lap:deflapmacro clc-mark-card (address-register)
   `((shr ,address-register clc-card-shift)
     (mov :byte (@ (+ :r12 ,address-register)) clc-card-dirty)))
@@ -852,7 +866,7 @@ but not arguments, which have already been pushed here."
               (pop (unless (member dst '(:rbp :rax :rcx :r9 :r10)) (error "Restricted POP: ~S" instruction))
                    (decf depth 8))
               (call (setf peak (max peak (+ depth (funcall callee-use dst)))))
-              ((jmp je jne jl jg jb)
+              ((jmp je jne jl jge jg jle jb jae ja jbe)
                (enqueue (gethash dst labels) depth))
               (ret (unless (= depth 8) (error "Restricted CLC: unbalanced RET")))
               ((mov movzx xor and or shl sar imul add sub lea)
@@ -936,6 +950,7 @@ only standalone raw entries, returning their verified byte bounds as a second va
          #-sbcl (djos-system::*definition-checker* nil)
          (*pending-fns* '())
          (*unit-float-routines* '())
+         (*unit-stubs* '())
          (*unit-constants* (make-hash-table :test #'eql))
          (*unit-constant-list* '())
          (*unit-literals* '())
@@ -1021,7 +1036,8 @@ only standalone raw entries, returning their verified byte bounds as a second va
              ,@(mapcan (lambda (routine)
                          (when (member (first routine) *unit-float-routines*)
                            `((:label ,(second routine)) (jmp ,(first routine)))))
-                       *float-routines*))
+                       *float-routines*)
+             ,@(mapcan #'stub-code (reverse *unit-stubs*)))
            routines
            top-code))))))
 
