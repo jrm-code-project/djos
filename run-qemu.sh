@@ -95,7 +95,11 @@ set -- -machine q35 -m "${MEMORY:-16384}" -smp "$cpus" -no-reboot -rtc base=loca
     -chardev stdio,id=console,signal=off -serial chardev:console -accel "${DJOS_QEMU_ACCEL:-tcg}" -cpu max \
     -netdev "$netdev" -device virtio-net-pci,netdev=net0,disable-legacy=on
 if [ -n "$data" ]; then
-    case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac
+    if command -v cygpath >/dev/null; then
+        data=$(cygpath -am "$data")     # Git Bash: SBCL below knows C:/dir, but not /c/dir
+    else
+        case "$data" in /*) ;; *) data="$(pwd)/$data" ;; esac
+    fi
     if [ ! -f "$data" ]; then
         sbcl --noinform --non-interactive --eval "(defparameter cl-user::*data-disk* \"$data\")" \
              --load "$here/make-data-disk.lisp"
