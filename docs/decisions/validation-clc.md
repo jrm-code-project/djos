@@ -8,7 +8,7 @@ CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis dis
   - The default run with 60 s stress tests, CLC-SELFHOST and CLC-ANSI pass: 5,946 checks, no failures. All 19,776 ANSI tests pass
     (ansi-test 941290a). The target, compiled with all three phases, builds its runtime, compiler and disk to the same bytes as the host.
     CLC-SMOKE passes. CLC-WINDOWS and the Hyper-V scripts have not been run with these phases.
-  - New: the corpora `extents` and `versions`; host tests `extents`, `versions` and `register-copies`; CLC-QEMU `extents-on-target`
+  - New: the corpora `extents` and `versions`; host tests `extents`, `versions` and `register-copies`; and `extents-on-target`, which boots a guest
     (nothing allocated, and values held through collections, preemption and interrupts).
   - Host test `register-copies-in-runtime` follows every path of every function of the runtime: a register read for a slot has the
     slot's value, and without the copies the code is what it was. It takes `GENERIC-PA-YIELD` for the one call that keeps registers,
