@@ -15,7 +15,8 @@ CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis dis
     fewer, since no instruction tests the boolean of a comparison; `process-exit-lock` has a guest of 3 GiB, was 2. The smaller
     initrd leaves the kernel a larger arena, whose tables took the last 2 MiB that test had for a thread's stack.
   - The default run with 60 s stress tests and CLC-SELFHOST pass (5,772 checks), and CLC-SMOKE. All 19,776 ANSI
-    tests pass (ansi-test 941290a).
+    tests pass (ansi-test 941290a), and so do CLC-WINDOWS (988 checks) and, under Hyper-V, `test-hyperv-genesis.ps1` (22),
+    `test-hyperv-network.ps1` (29) and `test-hyperv-pcid.ps1` (11; its PCID path was skipped, as this host offers no PCID).
 - `bounds` compares two numbers at a time (2026-12-28).
   - It checks :START and :END for every string and sequence function, with comparisons of three and four numbers, which are calls
     with a list (D182). In a profile of loading a large system they were 14.4% of the samples, and are 3.2% now.
