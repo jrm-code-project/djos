@@ -16,6 +16,11 @@
 #   ./run-qemu.sh --no-data-disk    without the data disk and the memory disk
 #   ./run-qemu.sh --memory-disk PATH  use PATH as the memory disk, mounted at /memory/ (default
 #                                   data/djos-memory.vhdx when it exists; make-memory-disk.lisp writes it)
+#   ./run-qemu.sh --config-directory PATH  the host directory whose files DJOS sees, read-only, at
+#                                   /config/, with XDG_CONFIG_HOME set to it; '' for none.  They are
+#                                   copied at each start.  The default is %LOCALAPPDATA%\config on
+#                                   Windows, if it exists, and none elsewhere: ~/.config can hold
+#                                   gigabytes, and a browser's passwords
 #   ./run-qemu.sh --http-port 8080  forward the host's 127.0.0.1:8080 to the guest's port 80: after
 #                                   (http-serve), browse http://localhost:8080/
 #
@@ -38,6 +43,11 @@ display=""
 data="$here/data/djos-data.vhdx"
 memory="$here/data/djos-memory.vhdx"
 netdev="user,id=net0"
+config=""
+# a release has no make-config-disk.lisp, nor SBCL
+if [ -n "$LOCALAPPDATA" ] && [ -d "$LOCALAPPDATA/config" ] && [ -f "$here/make-config-disk.lisp" ]; then
+    config="$LOCALAPPDATA/config"
+fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --build) build=yes ;;
@@ -49,8 +59,10 @@ while [ $# -gt 0 ]; do
         --no-data-disk) data="" ;;
         --memory-disk) shift; memory="$1"
                        if [ ! -f "$memory" ]; then echo "not found: $memory" >&2; exit 1; fi ;;
+        --config-directory) shift; config="$1"
+                            if [ -n "$config" ] && [ ! -d "$config" ]; then echo "not found: $config" >&2; exit 1; fi ;;
         --http-port) shift; netdev="user,id=net0,hostfwd=tcp:127.0.0.1:$1-:80" ;;
-        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--memory-disk PATH] [--http-port PORT]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--build] [--headless] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--memory-disk PATH] [--config-directory PATH] [--http-port PORT]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -109,5 +121,18 @@ if [ -n "$data" ]; then
     fi
 fi
 
+if [ -n "$config" ]; then
+    # The image may hold API keys: only this user can read its directory, which goes when QEMU ends
+    temporary=$(mktemp -d "${TMPDIR:-/tmp}/djos-config-XXXXXX")
+    trap 'rm -rf "$temporary"' EXIT
+    trap 'exit 1' HUP INT TERM
+    # without the user's init file, which can load anything
+    sbcl --noinform --no-userinit --non-interactive --load "$here/make-config-disk.lisp" \
+         --end-toplevel-options "$config" "$temporary/config.img"
+    # the last device, so that the others keep their PCI addresses
+    set -- "$@" -drive "file=$temporary/config.img,format=raw,if=none,id=config,readonly=on" \
+        -device virtio-blk-pci,drive=config,disable-legacy=on
+fi
+
 # shellcheck disable=SC2086
-exec "$qemu" "$@" $display
+"$qemu" "$@" $display       # no exec: the trap above has yet to run

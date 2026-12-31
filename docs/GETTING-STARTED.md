@@ -273,8 +273,12 @@ Options of `run-qemu.ps1`:
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 `run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH`,
-`--no-data-disk` and `--memory-disk PATH`. Set `CPUS=N` for more than six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and `OVMF_VARS=`) if it
-can't find the firmware, and `QEMU=` for another `qemu-system-x86_64`.
+`--no-data-disk`, `--memory-disk PATH`, `--http-port N` and `--config-directory
+PATH` (as `-ConfigDirectory`, but without a default on Linux and macOS, where
+`~/.config` can be large and hold more than keys). Set `CPUS=N` for more than
+six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and
+`OVMF_VARS=`) if it can't find the firmware, and `QEMU=` for another
+`qemu-system-x86_64`.
 
 QEMU refuses to start while Windows has the data disk mounted. Run
 `.\run-hyperv.ps1 -DismountData` first.
