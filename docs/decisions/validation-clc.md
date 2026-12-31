@@ -4,6 +4,19 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Closures and cells in frames, single assignment, and copies of slots in registers, D235-D237 (2026-12-31).
+  - The default run with 60 s stress tests, CLC-SELFHOST and CLC-ANSI pass: 5,946 checks, no failures. All 19,776 ANSI tests pass
+    (ansi-test 941290a). The target, compiled with all three phases, builds its runtime, compiler and disk to the same bytes as the host.
+    CLC-SMOKE passes. CLC-WINDOWS and the Hyper-V scripts have not been run with these phases.
+  - New: the corpora `extents` and `versions`; host tests `extents`, `versions` and `register-copies`; CLC-QEMU `extents-on-target`
+    (nothing allocated, and values held through collections, preemption and interrupts).
+  - Host test `register-copies-in-runtime` follows every path of every function of the runtime: a register read for a slot has the
+    slot's value, and without the copies the code is what it was. It takes `GENERIC-PA-YIELD` for the one call that keeps registers,
+    as the kernel's code does.
+  - Speed of D237: medians over six placements of the code, 18 benchmarks 2.4% faster on average. One placement is not enough: TAK,
+    whose code the phase does not change, differed by 21% between two runs.
+  - gabriel/REPORT.md keeps D234's table. A run after the tests had a largest ratio of 1.7, but SBCL itself was 23% slower in it than
+    in the table and DJOS 12%, so it shows no more than that the factor of two still holds.
 - Compiled code within a factor of two of SBCL's on the Gabriel benchmarks, D234 (2026-12-31).
   - The largest ratio in two runs of the final code is 1.9 (FRPOLY bignum); it was 18 (gabriel/REPORT.md).
   - New: the corpus `code-shapes`, whose results are compared with SBCL's: loops in registers with every way out, wrong types,
