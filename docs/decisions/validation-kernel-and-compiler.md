@@ -12,8 +12,10 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - On the kernel before, not one of the 32 faults kept them, in any thread and for any of the three.
   - A fault on a zeroed page takes 2.2 microseconds instead of 1.7 (WHPX, 15 rounds of 8,192 pages, twice).
   - Passed besides: CLC-SMOKE, the source rules, `page-faults`, `memory-regions`, `memory-regions-smp`, `mapped-files`, `single-level-store`,
-    `raw-arrays`, `model-disk`, the four AVX tests and `stepper`. The full suite was still running, without a failure, when this was
-    committed. Not run: Hyper-V, real hardware.
+    `raw-arrays`, `model-disk`, the four AVX tests and `stepper`. On Hyper-V this kernel read all of Gemma through the window with the
+    host's checksum. Not run: `page-fault-registers` on Hyper-V, real hardware.
+  - The full suite with CLC-SELFHOST: 5,964 of 5,965 checks. `model-disk-swap` failed, as QEMU found a port in use: RUN-TESTS.LISP kept the ports of
+    its parallel children 100 apart, but those of one child span 131. They are 200 apart now, and the test passes alone.
 - AVX-512 is on where the CPU has it (D228, 2026-12-27).
   - `avx-512-state-preserved`: two ring-3 programs keep ZMM0-31 and K0-7 over 20,000 system calls each, fork, and signals whose
     handler checks the frame's standard format and zeroes the registers, beside one that uses AVX alone; four Lisp threads keep

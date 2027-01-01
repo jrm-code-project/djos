@@ -187,8 +187,8 @@ line by line with the group's first suite as prefix.  Records a group that fails
                                                     (and *accel* (list "--accel" *accel*)))
                                             :input nil :output :stream :error :output :wait nil
                                             :environment (append (list "DJOS_TESTS_HEAP=1" (format nil "TEMP=~A" native)
-                                                                       ;; fixed QEMU ports apart: one child's span 82 ports
-                                                                       (format nil "DJOS_QEMU_PORT_OFFSET=~D" (* 100 index))
+                                                                       ;; fixed QEMU ports apart: one child's span 131 ports, 45890 to 46020
+                                                                       (format nil "DJOS_QEMU_PORT_OFFSET=~D" (* 200 index))
                                                                        (format nil "TMP=~A" native) (format nil "TMPDIR=~A" native))
                                                                  (remove-if (lambda (e) (member (subseq e 0 (or (position #\= e) 0))
                                                                                                 '("DJOS_TESTS_HEAP" "DJOS_QEMU_PORT_OFFSET" "TEMP" "TMP" "TMPDIR")

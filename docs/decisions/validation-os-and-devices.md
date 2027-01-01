@@ -19,8 +19,7 @@ the cold and warm loads, and the synthetic keyboard and mouse.
     resumed with another model, an unknown architecture, a missing tensor, a damaged header, no disk).
   - By hand: `run-qemu.ps1`, with `-FastBoot` too, `run-qemu.sh`, and a model disk that does not exist.
   - Passed besides: the source rules, CLC-SMOKE, the constants, SYSRAW and disk suites, `memory-regions`, `page-faults`, `mapped-files`,
-    `single-level-store`, `sls-listener-checkpoint`, `direct-loader`, `kernel-probes` and all of CLC-SELFHOST. The full suite was still running,
-    without a failure, when this was committed.
+    `single-level-store`, `sls-listener-checkpoint`, `direct-loader`, `kernel-probes` and all of CLC-SELFHOST. The full suite passed (5,961 checks).
 - COM1 on Hyper-V gets its characters back (D238) (2027-01-01).
   - Since D238 it lost the last of each 16 characters, so `run-hyperv.ps1` took `genesis: initrd of` for a failure and
     turned the VM off when the output paused. D238 had been tried in QEMU only. Now 15 characters go after one look at an empty transmitter.
