@@ -250,7 +250,7 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
       (delete-file-patiently file))))
 
 (test single-level-store
-  "Two frames, three pages, a raw address, an interior pointer, and a fresh boot."
+  "Two frames, three pages, a raw address, an interior pointer, an array over a page (D240), and a fresh boot."
   (let ((file (temporary-path "djos-store" "img")))
     (write-octets-file file (make-array (* 2 1024 1024) :element-type '(unsigned-byte 8) :initial-element 0))
     (unwind-protect
@@ -283,6 +283,8 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                 (assert (= (djos-system::%mem-ref8 (+ data 4096)) 92))
                 (djos-system::sync-store!)
                 (setf (djos-system::store-byte (+ data 4096)) 93)
+                (let ((weights (make-array '(2 3) :element-type 'single-float :displaced-to (+ data 4096) :displaced-index-offset 2)))
+                  (dotimes (i 6) (setf (row-major-aref weights i) (- i 2.5))))
                 (djos-system::sync-store!)
                 (setf (djos-system::store-root) (+ data 19))
                 (assert (= 1 (djos-system::store-checkpoint!)))
@@ -298,8 +300,9 @@ Pages start at +SLS-PAGE-START+ (9 GiB), above the checkpoint banks (D168)."
                         (djos-system::store-byte pointer) (djos-system::store-byte (+ data 4096)))
                 (format t "~&STORE ANCHOR ~S ~D~%" (= (djos-system::store-root) (+ data 19))
                         (djos-system::store-generation))
+                (format t "~&STORE ARRAY ~S~%" (make-array '(2 3) :element-type 'single-float :displaced-to (+ data 4096 8)))
                 (djos-system::store-shutdown!)))
-            '("STORE RESTORED T 87 93" "STORE ANCHOR T 1" "not closed cleanly"))
+            '("STORE RESTORED T 87 93" "STORE ANCHOR T 1" "STORE ARRAY #2A((-2.5 -1.5 -0.5) (0.5 1.5 2.5))" "not closed cleanly"))
            (check-boot
             '((assert (djos-system::mount-store))
               (write-line "STORE CLEAN"))

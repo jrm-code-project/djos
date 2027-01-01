@@ -4,6 +4,14 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Arrays displaced to an address (D240) (2027-01-01).
+  - New CLC-QEMU test `raw-arrays`, over a memory region: each element type's bytes and extreme values, offsets, shapes, types and
+    declarations, refused indices, values, element types and addresses, views, fill pointers, `adjust-array`, a collection, and memory
+    that has gone. In `single-level-store` a matrix of floats over a segment is the same after a checkpoint and a boot.
+  - The example of the request wrote to `#x10000000`, which is the heap's first page (`+arena-base+`), so the tests use memory of their own.
+  - Passed besides: CLC-SMOKE, the source rules, `ir-verifies-runtime`, `register-copies-in-runtime`, `corpora`, `inspector`,
+    `memory-regions`, `page-faults`, `mapped-files`, `runtime-build-fixed-point`, and the ANSI chapters arrays, types-and-classes and
+    sequences (5,185 tests, ansi-test 941290a). The full suite has not been run.
 - Closures and cells in frames, single assignment, and copies of slots in registers, D235-D237 (2026-12-31).
   - The default run with 60 s stress tests, CLC-SELFHOST and CLC-ANSI pass: 5,946 checks, no failures. All 19,776 ANSI tests pass
     (ansi-test 941290a). The target, compiled with all three phases, builds its runtime, compiler and disk to the same bytes as the host.

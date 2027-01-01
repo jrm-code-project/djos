@@ -3,7 +3,8 @@
 ;;; native SIMPLE-BASE-STRINGs (element type BASE-CHAR, codes below 256, a byte each) or
 ;;; SIMPLE-CHARACTER-STRINGs (element type CHARACTER, a word each).  Every other array is an
 ;;; ARRAY-HEADER over a native vector holding its elements in row-major order (or displaced to
-;;; another array); specialised element types are recorded and checked, and stored in simple-vectors.
+;;; another array, or to memory outside the heap, D240); specialised element types are recorded and checked, and
+;;; stored in simple-vectors.
 
 (in-package "DJOS-SYSTEM")
 
@@ -153,10 +154,74 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   "Choose character code zero, numeric zero or NIL for uninitialized elements of TYPE."
   (cond ((member type '(character base-char)) (code-char 0)) ((member type '(bit fixnum (unsigned-byte 8)) :test #'equal) 0) (t nil)))
 
+;;; ---- arrays over memory (D240): DISPLACED-TO is an address, and the element type says how to read there
+
+(defparameter *raw-element-sizes*
+  '(((unsigned-byte 8) . 1) ((unsigned-byte 16) . 2) ((unsigned-byte 32) . 4) ((unsigned-byte 64) . 8)
+    (single-float . 4) (double-float . 8) (fixnum . 8))
+  "The element types of arrays displaced to an address, and their bytes. A FIXNUM is a signed 64-bit word without a tag.")
+
+(defun element-byte-size (type)
+  "The bytes an element of TYPE takes in memory, or NIL if no array over memory has such elements."
+  (cdr (assoc type *raw-element-sizes* :test #'equal)))
+
+(defun raw-element-type (type)
+  "The type in *RAW-ELEMENT-SIZES* that TYPE is another name of. Upgrading it instead would change the size."
+  (or (car (find-if (lambda (known) (and (subtypep type known) (subtypep known type))) *raw-element-sizes* :key #'car))
+      (error "An array displaced to an address has elements of type ~{~S~^, ~}, not ~S." (mapcar #'car *raw-element-sizes*) type)))
+
+(defun raw-element (type address)
+  "The element of TYPE at ADDRESS."
+  (case type
+    (single-float (%make-single (%mem-ref32 address)))
+    (double-float (make-double-from-halves (%mem-ref32 (+ address 4)) (%mem-ref32 address)))
+    (fixnum (%mem-ref-word address))
+    (t (case (second type)
+         (8 (%mem-ref8 address))
+         (16 (%mem-ref16 address))
+         (32 (%mem-ref32 address))
+         (t (%word address))))))               ; %MEM-REF-WORD would lose the top bit
+
+(defun set-raw-element (type address value)
+  "Store VALUE, which is of TYPE, at ADDRESS. What takes two 32-bit halves is stored low half first."
+  (flet ((set-halves (high low) (%mem-set32 address low) (%mem-set32 (+ address 4) high)))
+    (case type
+      (single-float (%mem-set32 address (%single-bits value)))
+      (double-float (set-halves (%object-ref value 0) (%object-ref value 1)))
+      (fixnum (%mem-set-word address value))
+      (t (case (second type)
+           (8 (%mem-set8 address value))
+           (16 (%mem-set16 address value))
+           (32 (%mem-set32 address value))
+           (t (set-halves (ash value -32) (logand value #xFFFFFFFF))))))))
+
+(defun array-raw-address-p (a)
+  "Is A an array displaced to an address, rather than to an array?"
+  (and (array-header? a) (integerp (array-header/displaced-to a))))
+
+(defun raw-element-address (a index)
+  "The address of the element at the row-major INDEX of A, an ARRAY-RAW-ADDRESS-P. INDEX is not checked."
+  (+ (array-header/displaced-to a)
+     (* (+ index (array-header/displaced-offset a)) (element-byte-size (array-header/element-type a)))))
+
+(defun array-raw-address (a)
+  "The address of the first element of A if A is displaced to an address, its index offset included; else NIL, also for an
+array displaced to such an array."
+  (and (array-raw-address-p a) (raw-element-address a 0)))
+
+(defun checked-element-address (a index)
+  "RAW-ELEMENT-ADDRESS for an INDEX that may be out of range: memory has no length to check it against, as a vector has."
+  (let ((total (fold-left #'* 1 (array-header/dimensions a))))
+    (unless (and (fixnum? index) (<= 0 index) (< index total))
+      (error 'type-error :datum index :expected-type `(integer 0 (,total))))
+    (raw-element-address a index)))
+
 (defun make-array (dimensions &key (element-type t) (initial-element nil initial-element-p)
                                 (initial-contents nil initial-contents-p) adjustable fill-pointer
                                 displaced-to (displaced-index-offset 0))
-  "Create an array with the requested shape and upgraded element type, optionally sharing storage via DISPLACED-TO."
+  "Create an array with the requested shape and upgraded element type, optionally sharing storage via DISPLACED-TO: an array,
+or the address, a fixnum, of memory outside the heap (D240). The caller vouches that the memory is there as long as it is
+used. Such an array keeps the ELEMENT-TYPE asked for, one of *RAW-ELEMENT-SIZES*."
   (let* ((dims (if (listp dimensions) dimensions (list dimensions)))
          (type (upgrade-element-type element-type))
          (total (let ((n 1))
@@ -173,8 +238,15 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
            (let ((v (make-native total type initial)))
              (when initial-contents-p (fill-from-contents v dims initial-contents))
              v))
+          ((integerp displaced-to)
+           (let ((type (raw-element-type element-type)))
+             ;; the memory primitives take fixnums
+             (unless (fixnum? (+ displaced-to (* (+ displaced-index-offset total) (element-byte-size type))))
+               (error 'type-error :datum displaced-to :expected-type 'fixnum))
+             (make-array-header nil dims (fill-pointer-value fill-pointer dims) type adjustable displaced-to displaced-index-offset)))
           (displaced-to
-           (make-array-header nil dims (fill-pointer-value fill-pointer dims) type adjustable displaced-to displaced-index-offset))
+           (make-array-header nil dims (fill-pointer-value fill-pointer dims) type adjustable (check-array displaced-to)
+                              displaced-index-offset))
           (t (let ((data (make-native total type initial)))
                (let ((a (make-array-header data dims (fill-pointer-value fill-pointer dims) type adjustable nil 0)))
                  (when initial-contents-p (fill-from-contents a dims initial-contents))
@@ -220,6 +292,9 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
         ((simple-character-string? a) 'character)
         ((simple-vector-p a) t)
         (t (check-array a))))
+(defun array-element-kind (a)
+  "The element type by which type specifiers tell A from other arrays: upgraded as theirs are, also for an array over memory."
+  (upgrade-element-type (array-element-type a)))
 (defun adjustable-array-p (a)
   "Test whether ADJUST-ARRAY can change A in place."
   (check-array a) (and (array-header? a) (array-header/adjustable a) t))
@@ -227,7 +302,7 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   "Test whether A has a fill pointer, including one currently set to zero."
   (check-array a) (and (array-header? a) (array-header/fill-pointer a) t))
 (defun array-displacement (a)
-  "Return the immediate backing array and index offset, or NIL and zero for independent storage."
+  "Return the immediate backing array, or the address of memory, and the index offset, or NIL and zero for independent storage."
   (check-array a)
   (if (and (array-header? a) (array-header/displaced-to a))
       (values (array-header/displaced-to a) (array-header/displaced-offset a))
@@ -265,12 +340,12 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
   (cond ((simple-vector-p a) (svref a index))
         ((simple-string-representation? a) (schar a index))
         ((array-header? a)
-         (if (array-header/displaced-to a)
-             (row-major-aref (array-header/displaced-to a) (+ index (array-header/displaced-offset a)))
-             (let ((data (array-header/data a)))
-               (cond ((simple-vector-p data) (svref data index))
-                     ((octets? data) (%octet-ref data index))
-                     (t (schar data index))))))
+         (let ((displaced-to (array-header/displaced-to a)) (data (array-header/data a)))
+           (cond ((integerp displaced-to) (raw-element (array-header/element-type a) (checked-element-address a index)))
+                 (displaced-to (row-major-aref displaced-to (+ index (array-header/displaced-offset a))))
+                 ((simple-vector-p data) (svref data index))
+                 ((octets? data) (%octet-ref data index))
+                 (t (schar data index)))))
         (t (check-array a))))
 
 (defun check-element (a value)
@@ -291,12 +366,13 @@ displaced; NIL otherwise.  Loops over it with %OCTET-REF and %OCTET-SET skip ARE
         ((simple-string-representation? a) (%set-schar a index value))
         ((array-header? a)
          (check-element a value)
-         (if (array-header/displaced-to a)
-             (setf (row-major-aref (array-header/displaced-to a) (+ index (array-header/displaced-offset a))) value)
-             (let ((data (array-header/data a)))
-               (cond ((simple-vector-p data) (%svset data index value))
-                     ((octets? data) (%octet-set data index value))
-                     (t (%set-schar data index value))))))
+         (let ((displaced-to (array-header/displaced-to a)) (data (array-header/data a)))
+           (cond ((integerp displaced-to)
+                  (set-raw-element (array-header/element-type a) (checked-element-address a index) value))
+                 (displaced-to (setf (row-major-aref displaced-to (+ index (array-header/displaced-offset a))) value))
+                 ((simple-vector-p data) (%svset data index value))
+                 ((octets? data) (%octet-set data index value))
+                 (t (%set-schar data index value)))))
         (t (check-array a)))
   value)
 
@@ -456,9 +532,9 @@ variables."
                                         fill-pointer displaced-to (displaced-index-offset 0))
   "Resize ARRAY in place if adjustable, otherwise return a new array. By default copy elements at shared subscripts."
   (let* ((dims (if (listp dimensions) dimensions (list dimensions)))
-         (new (make-array dims :element-type element-type
-                               :initial-element (if initial-element-p initial-element (default-array-element (upgrade-element-type element-type)))
-                               :displaced-to displaced-to :displaced-index-offset displaced-index-offset)))
+         (new (apply #'make-array dims :element-type element-type
+                     :displaced-to displaced-to :displaced-index-offset displaced-index-offset
+                     (if initial-element-p (list :initial-element initial-element) '()))))
     (cond (initial-contents-p (fill-from-contents new dims initial-contents))
           ((not displaced-to)
            ;; copy the elements whose subscripts are valid in both
@@ -481,6 +557,10 @@ variables."
       ;; only an actually adjustable array changes in place; otherwise the result is new
       (if (and (array-header? array) (array-header/adjustable array))
           (progn
+            ;; the element type stays, and would read memory at the wrong size
+            (unless (or (not (array-raw-address-p new)) (equal (array-element-type new) (array-element-type array)))
+              (error "An array with elements of type ~S cannot be displaced to an address as ~S."
+                     (array-element-type array) (array-element-type new)))
             (setf (array-header/data array) (if (array-header? new) (array-header/data new) new)
                   (array-header/dimensions array) dims
                   (array-header/fill-pointer array) fp
@@ -490,7 +570,7 @@ variables."
                   (array-header/columns array) (if (array-header? new) (array-header/columns new) 0))
             array)
           (if fp
-              (make-array-header (if (array-header? new) (array-header/data new) new) dims fp (upgrade-element-type element-type) nil
+              (make-array-header (if (array-header? new) (array-header/data new) new) dims fp (array-element-type new) nil
                                   (and (array-header? new) (array-header/displaced-to new))
                                   (if (array-header? new) (array-header/displaced-offset new) 0))
               new)))))

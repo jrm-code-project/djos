@@ -158,7 +158,7 @@
          (list :array
                (or (not (array-header? x)) (array-simple? x))
                (= (array-rank x) 1)
-               (let ((e (array-element-type x))) (if (member e *array-element-kinds* :test #'equal) e t))))
+               (array-element-kind x)))
         ((instance? x) :instance)
         (t :other)))
 

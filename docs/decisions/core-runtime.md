@@ -220,3 +220,33 @@ saved image starts without one (`*boot-state*`).
 
 Malformed special forms, docstrings of evaluated definitions and declared types
 were left as they were here; D223 changed all three.
+
+## D240. Arrays displaced to an address (D70, D137, D181)
+
+**Problem.** Model weights and other tables in the single-level store, a mapped file or a memory region could be read only by
+`%mem-ref8` and its like, or after a copy into the heap. They had no shape, and no Lisp function took them.
+
+**Decision.** `make-array` takes an address, a fixnum, as `:displaced-to`. The header is as any other displaced array's, with
+the address in the slot for the array, so `aref`, `array-displacement`, the sequence functions and the printer work on it.
+
+- *`array-raw-address`* gives the address of the first element, the index offset included, for code that reads the memory
+  itself. It is NIL for any other array, also for one displaced to such an array. `array-raw-address-p` is the test, and
+  `element-byte-size` the size of an element.
+- *The element types* are `(unsigned-byte 8)`, `16`, `32` and `64`, `single-float`, `double-float` and `fixnum`, which is a signed
+  64-bit word without a tag. Any other is an error, T too, so the type must be given.
+- *The array keeps the type asked for.* Elsewhere `(unsigned-byte 32)` is upgraded to FIXNUM and `single-float` to T, which would read
+  memory at the wrong size. Types compare the upgraded types of both sides (`array-element-kind`), so an array over memory is of
+  type `(array single-float)` as is one in the heap.
+- *The index is checked at each access*, also by `row-major-aref`, which leaves it to the vector for other arrays: memory has no length.
+- *`adjust-array`* takes an address too. In place the element type stays, so an array made with another one is refused.
+
+**Alternatives.**
+- *Reading `(unsigned-byte 64)` by `%mem-ref-word`*: one load, but a fixnum has 63 bits, so the top bit would be lost. Two 32-bit loads
+  make a bignum where one is needed.
+- *Upgrading to these types everywhere*: arrays in the heap would report them too, but still hold a tagged word for each element.
+
+**Limits.**
+- The memory must lie outside the heap, whose objects move, and stay there as long as the array is used. Nothing checks either; memory
+  that is not mapped is a `memory-fault-error`. The heap starts at `#x10000000`; the store's window is at `+sls-window+` and up.
+- `aref` is a call and not open-coded, and a 64-bit element is not read or written in one access.
+- Alignment is not required.

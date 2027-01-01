@@ -382,7 +382,7 @@ offset  0: header (complex-array / complex-vector / complex-string widetag,
                    rank in header bits)
 offset  8: fill-pointer      (fixnum; = total size if none)
 offset 16: elements          (total-size in elements, fixnum)
-offset 24: data vector       (simple vector, or displaced-to array)
+offset 24: data vector       (simple vector, displaced-to array, or address, D240)
 offset 32: displacement      (fixnum offset into data vector)
 offset 40: displaced-p       (T/NIL, or flags)
 offset 48: displaced-from    (weak list of arrays displaced to this one)

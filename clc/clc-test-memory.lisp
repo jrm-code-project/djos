@@ -485,3 +485,111 @@ being released meanwhile, see no false fault (D175)."
                 "HANDLED 1 5 :READ-WRITE :READ" "UNANSWERED (:FAULT :READ) 17" "THREADS (64 64 64 64) (1)"
                 "RACES 0 NIL" "STATES 7 NIL 7 7" "REFUSED (:FAULT :READ)" "REGIONS 0"
                 "DJOS: compiled code returned")))
+
+(defparameter *raw-array-forms*
+  '((in-package "DJOS-CL-USER")
+    (defun raw-outcome (thunk)
+      (handler-case (funcall thunk)
+        (type-error (c) (list :type-error (type-error-expected-type c)))
+        (error () :error)))
+    (defun raw-sum (a)
+      (declare (type (array single-float (* *)) a) (optimize (safety 3)))
+      (let ((sum 0.0))
+        (dotimes (i (array-dimension a 0) sum)
+          (dotimes (j (array-dimension a 1)) (setq sum (+ sum (aref a i j)))))))
+    (let* ((region (djos-system::make-memory-region 8192)) (base (djos-system::memory-region/address region)))
+      (flet ((clear () (dotimes (i 128) (djos-system::%mem-set8 (+ base i) 0)))
+             (bytes (n) (let ((list '())) (dotimes (i n (nreverse list)) (push (djos-system::%mem-ref8 (+ base i)) list))))
+             (over (type dimensions &rest options)
+               (apply #'make-array dimensions :element-type type :displaced-to base options)))
+        (let ((a (over '(unsigned-byte 8) '(4 4) :displaced-index-offset 0)))
+          (setf (aref a 0 1) 42)
+          (format t "~&OCTETS ~S ~D ~D ~D~%" (= (djos-system::array-raw-address a) base) (djos-system::%mem-ref8 (+ base 1)) (aref a 0 1)
+                  (progn (djos-system::%mem-set8 (+ base 15) 7) (aref a 3 3)))
+          (format t "~&SHAPE ~S ~S ~S ~S ~S~%" (array-dimensions a) (array-rank a) (array-total-size a) (array-element-type a)
+                  (multiple-value-bind (to offset) (array-displacement a) (list (= to base) offset))))
+        ;; each type at its own size, low byte first, its extreme values kept
+        (dolist (entry '(((unsigned-byte 8) 255 1) ((unsigned-byte 16) #xFEDC 1) ((unsigned-byte 32) #xFEDCBA98 1)
+                         ((unsigned-byte 64) #xFEDCBA9876543210 #x4000000000000000)
+                         (fixnum #.(- (expt 2 62)) #.(1- (expt 2 62))) (single-float -1.5 3.4028235e38)
+                         (double-float -1.5d0 1.7976931348623157d308)))
+          (destructuring-bind (type first second) entry
+            (clear)
+            (let ((v (over type 2)))
+              (setf (aref v 0) first (aref v 1) second)
+              (format t "~&TYPE ~S ~S ~S ~S~%" type (and (eql (aref v 0) first) (eql (aref v 1) second))
+                      (equal (array-element-type v) type) (bytes (* 2 (djos-system::element-byte-size type)))))))
+        ;; the offset counts elements
+        (clear)
+        (let ((a (over '(unsigned-byte 32) 3 :displaced-index-offset 2)))
+          (setf (aref a 1) 9)
+          (format t "~&OFFSET ~D ~D ~D~%" (- (djos-system::array-raw-address a) base) (djos-system::%mem-ref32 (+ base 12))
+                  (nth-value 1 (array-displacement a))))
+        ;; to types, such an array is as any other made for these elements
+        (let ((a (over 'single-float '(2 2))) (u (over '(unsigned-byte 32) 2)) (s (over 'short-float 2)))
+          (dotimes (i 4) (setf (row-major-aref a i) (+ i 0.5)))
+          (format t "~&TYPEP ~S~%" (list (typep a '(array single-float (2 2))) (typep a '(array (unsigned-byte 8))) (typep a (type-of a))
+                                         (typep u '(vector (unsigned-byte 32))) (typep a 'simple-array) (array-element-type s)
+                                         (typep u (list 'member u)) (subtypep (list 'eql u) '(vector (unsigned-byte 32)))))
+          (format t "~&DECLARED ~S ~S~%" (raw-sum a) (handler-case (raw-sum u) (type-error () :type-error))))
+        ;; no access outside, and no value or element that memory cannot hold
+        (clear)
+        (let ((a (over '(unsigned-byte 8) '(2 2))))
+          (format t "~&RANGE ~S~%" (list (raw-outcome (lambda () (row-major-aref a 4))) (raw-outcome (lambda () (row-major-aref a -1)))
+                                         (raw-outcome (lambda () (setf (row-major-aref a 4) 1))) (raw-outcome (lambda () (aref a 2 0)))
+                                         (raw-outcome (lambda () (setf (aref a 0 0) 256))) (bytes 5)))
+          (format t "~&REFUSED ~S~%" (list (raw-outcome (lambda () (over 'character 4))) (raw-outcome (lambda () (over t 4)))
+                                           (raw-outcome (lambda () (over '(unsigned-byte 12) 4)))
+                                           (raw-outcome (lambda () (make-array 4 :element-type '(unsigned-byte 8) :displaced-to (ash 1 63))))
+                                           (raw-outcome (lambda () (make-array 4 :displaced-to 'nowhere))))))
+        ;; through a second array, by the sequence functions, and with a fill pointer
+        (clear)
+        (let* ((a (over '(unsigned-byte 16) '(2 3))) (row (make-array 3 :element-type '(unsigned-byte 16) :displaced-to a :displaced-index-offset 3))
+               (v (over '(unsigned-byte 16) 4 :fill-pointer 0)))
+          (replace row '(7 8 9))
+          (format t "~&VIEW ~S ~S ~S ~S~%" a (copy-seq row) (djos-system::array-raw-address row) (djos-system::array-raw-address (vector 1)))
+          (vector-push 5 v)
+          (format t "~&PUSH ~S ~D~%" v (aref a 0 0))
+          ;; the header moves, the memory does not
+          (djos-system::%gc 3)
+          (format t "~&MOVED ~S ~S~%" (= (djos-system::array-raw-address a) base) (aref a 1 2)))
+        ;; adjusted to other memory, and into the heap, where new elements are floats too
+        (clear)
+        (let ((a (over 'single-float 2 :adjustable t)) (b (make-array 2 :element-type '(unsigned-byte 32) :adjustable t :initial-element 1)))
+          (setf (aref a 1) 2.5)
+          (adjust-array a 2 :displaced-to (+ base 4))
+          (format t "~&ADJUSTED ~S ~D~%" (aref a 0) (- (djos-system::array-raw-address a) base))
+          (adjust-array a 3)
+          (format t "~&HEAP ~S ~S ~S~%" a (djos-system::array-raw-address a) (array-element-type a))
+          (format t "~&MISMATCH ~S ~S~%" (raw-outcome (lambda () (adjust-array b 2 :element-type '(unsigned-byte 32) :displaced-to base))) b))
+        (djos-system::destroy-memory-region region)
+        (format t "~&GONE ~S~%" (handler-case (aref (over '(unsigned-byte 8) 1) 0) (djos-system::memory-fault-error () :fault))))))
+  "Guest forms for RAW-ARRAYS: arrays over a memory region, whose bytes they read and write beside the arrays.")
+
+(test raw-arrays
+  "Arrays displaced to an address (D240): each element type at its size in memory, the whole range of its values; offsets, shapes,
+types and declarations; an index, a value, an element type and an address that memory cannot have are errors; views, fill pointers,
+ADJUST-ARRAY and a collection; memory that has gone is a MEMORY-FAULT-ERROR."
+  (has (boot-split *raw-array-forms*)
+       "OCTETS T 42 42 7"
+       "SHAPE (4 4) 2 16 (UNSIGNED-BYTE 8) (T 0)"
+       "TYPE (UNSIGNED-BYTE 8) T T (255 1)"
+       "TYPE (UNSIGNED-BYTE 16) T T (220 254 1 0)"
+       "TYPE (UNSIGNED-BYTE 32) T T (152 186 220 254 1 0 0 0)"
+       "TYPE (UNSIGNED-BYTE 64) T T (16 50 84 118 152 186 220 254 0 0 0 0 0 0 0 64)"
+       "TYPE FIXNUM T T (0 0 0 0 0 0 0 192 255 255 255 255 255 255 255 63)"
+       "TYPE SINGLE-FLOAT T T (0 0 192 191 255 255 127 127)"
+       "TYPE DOUBLE-FLOAT T T (0 0 0 0 0 0 248 191 255 255 255 255 255 255 239 127)"
+       "OFFSET 8 9 2"
+       "TYPEP (T NIL T T NIL SINGLE-FLOAT T T)"
+       "DECLARED 8.0 :TYPE-ERROR"
+       "RANGE ((:TYPE-ERROR (INTEGER 0 (4))) (:TYPE-ERROR (INTEGER 0 (4))) (:TYPE-ERROR (INTEGER 0 (4))) (:TYPE-ERROR (INTEGER 0 (2))) (:TYPE-ERROR (UNSIGNED-BYTE 8)) (0 0 0 0 0))"
+       "REFUSED (:ERROR :ERROR :ERROR (:TYPE-ERROR FIXNUM) (:TYPE-ERROR ARRAY))"
+       "VIEW #2A((0 0 0) (7 8 9)) #(7 8 9) NIL NIL"
+       "PUSH #(5) 5"
+       "MOVED T 9"
+       "ADJUSTED 2.5 4"
+       "HEAP #(2.5 0.0 0.0) NIL SINGLE-FLOAT"
+       "MISMATCH :ERROR #(1 1)"
+       "GONE :FAULT"
+       "DJOS: compiled code returned"))
