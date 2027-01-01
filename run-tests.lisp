@@ -32,6 +32,8 @@
       (sb-ext:exit :code (sb-ext:process-exit-code child) :abort t))))
 
 (load (merge-pathnames "script-setup.lisp" *load-truename*))
+;; loaded here, as the reader needs its package for the forms below
+(ql:quickload "fiveam" :silent t)
 
 (defvar *failed* nil
   "The systems with a failed suite so far.")
