@@ -129,7 +129,8 @@ separately before drawing glyphs.")
   "The address of FIELD of the console block."
   (+ *console* (console-offset field)))
 
-(defconstant +uart-fifo-bytes+ 16 "What the transmitter FIFO of a 16550A holds.")
+(defconstant +uart-burst-bytes+ 15
+  "The characters sent after one look at the transmitter.  A 16550A's FIFO holds 16, but Hyper-V's COM1 loses the last of 16.")
 
 (defun serial-routines (&optional console)
   "Boot and emergency COM1 output. :UART-PUTS works before the console block exists."
@@ -176,8 +177,9 @@ separately before drawing glyphs.")
     (cmp :byte (@ (+ :rsi :rcx)) 0)
     (jne :uart-puts-length)
     ;; UART-SEND (export GENERIC-UART-SEND): RCX bytes at RSI, which ends behind them; clobbers RAX, RCX and RDX.  In a
-    ;; virtual machine each access to a port takes some 20 us, so a transmitter with a FIFO gets as much as that holds after
-    ;; one look at it, and in one instruction (D238).  The wait is bounded as :UART-PUTC's is.
+    ;; virtual machine each access to a port takes some 20 us, so a transmitter with a FIFO gets a burst after one look at
+    ;; it, and in one instruction (D238).  It must be empty, LSR bit 6: with bit 5, the holding register's, Hyper-V's COM1
+    ;; now and then loses a character.  The wait is bounded as :UART-PUTC's is.
     (:label :uart-send)
     (push :r8)
     (cld)
@@ -188,7 +190,7 @@ separately before drawing glyphs.")
     (:label :uart-send-wait)
     (mov :dx uart-line-status)
     ,@(djos-sysraw:intrinsic-template :inb)
-    (test :al #x20)
+    (test :al #x40)
     (jne :uart-send-ready)
     (sub :r8d 1)
     (jne :uart-send-wait)
@@ -199,7 +201,7 @@ separately before drawing glyphs.")
     (cmp :eax #xC0)
     (mov :eax 1)
     (jne :uart-send-count)
-    (mov :eax ,+uart-fifo-bytes+)
+    (mov :eax ,+uart-burst-bytes+)
     (:label :uart-send-count)
     (cmp :rax :rcx)
     (jbe :uart-send-burst)

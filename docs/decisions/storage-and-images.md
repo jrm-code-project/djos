@@ -1192,8 +1192,9 @@ IPv6's duplicate address detection, and 110 ms for the timer and the other CPUs.
 - *The warm bundle is staged only when it is needed*, after the checkpoint has been looked for. In a restored system
   `initrd-files` reads it from the mounted boot volume when it is first called, so that newer modules can still be loaded.
 - *Text goes to COM1 in bursts.* An access to a port leaves the virtual machine and takes some 20 us, and each character took
-  two or more. `:uart-send` looks at the transmitter once for the 16 characters its FIFO holds and sends them with one `rep outsb`:
-  14 us a character instead of 70. The kernel's messages, genesis and strings on the console stream use it.
+  two or more. `:uart-send` looks at the transmitter once for 15 characters and sends them with one `rep outsb`:
+  14 us a character instead of 70. A 16550A's FIFO holds 16, but Hyper-V's COM1 loses the last of 16, and now and then another if the
+  FIFO is not empty (LSR bit 6). The kernel's messages, genesis and strings on the console stream use it.
 - *The run scripts for QEMU* attach the boot disk as the first virtio disk and leave out the SATA controller, the network
   card's boot ROM and the flash chip for the firmware's variables, which the firmware then keeps on the boot disk. That is about half
   a second less before the kernel starts. The firmware writes them there some twenty times in a boot, so the disk has

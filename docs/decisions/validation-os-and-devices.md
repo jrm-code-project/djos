@@ -5,6 +5,11 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- COM1 on Hyper-V gets its characters back (D238) (2027-01-01).
+  - Since D238 it lost the last of each 16 characters, so `run-hyperv.ps1` took `genesis: initrd of` for a failure and
+    turned the VM off when the output paused. D238 had been tried in QEMU only. Now 15 characters go after one look at an empty transmitter.
+  - Lost of 600,000 characters a run: 0, 0 and 1; with 15 at LSR bit 5: 6; one by one, before D238: 0 and 0.
+  - `test-hyperv-genesis.ps1` and CLC-SMOKE pass.
 - A direct loader for QEMU (D239) (2026-12-31).
   - `run-qemu.ps1 -Headless` with a data disk and a store, from starting the script to the prompt of a 372 MB checkpoint, in turns,
     seven of each on a busy machine: 1.88 to 1.99 s with `-FastBoot`, median 1.95; 3.04 to 3.44 s without, median 3.07. From QEMU's
