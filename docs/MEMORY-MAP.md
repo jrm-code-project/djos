@@ -53,6 +53,9 @@ Virtual and physical addresses are the same here.
 | `80000000` (measured) | | Framebuffer, under QEMU |
 | `FEE00000` | 4 KiB | Local APIC |
 
+Where the CPU has no 1 GiB pages (Hyper-V's processor compatibility mode), the firmware's page tables fill `04400000` to `44800000`. The heap on
+low RAM then ends there, and the boot heap lies above it (D243).
+
 ### 2.1 Boot heap (measured)
 
 | Contents | 16 GiB | 2 GiB |

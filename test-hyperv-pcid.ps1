@@ -7,10 +7,14 @@
 # four CPUs, and the boot heap layout (D118).  Opt-in: it needs an elevated PowerShell with the Hyper-V module.  It uses its own VM
 # (DJOS-PCID-TEST) and a temporary disk, and removes them at the end.
 #
-#   .\test-hyperv-pcid.ps1 [-Processors 4]
+#   .\test-hyperv-pcid.ps1 [-Processors 4] [-Compatible]
+#
+# -Compatible turns on the VM's processor compatibility mode: no AVX, and no 1 GiB pages, so that the firmware's
+# page tables fill 1 GiB from 68 MiB on, where DJOS's static space and arena go (D243).  The VM then has 8 GiB, as the
+# heap below 4 GiB is too small for this disk.
 #
 # Exit code 0 when every check passes.
-param([string]$Name = 'DJOS-PCID-TEST', [int]$Processors = 4, [int]$TimeoutSeconds = 900)
+param([string]$Name = 'DJOS-PCID-TEST', [int]$Processors = 4, [int]$TimeoutSeconds = 900, [switch]$Compatible)
 $ErrorActionPreference = 'Stop'
 $work = Join-Path ([IO.Path]::GetTempPath()) "djos-hvpcid-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $boot = Join-Path $work 'djos-hyperv-pcid.vhdx'
@@ -35,11 +39,12 @@ try {
          --eval "(djos-clc-test::build-hyperv-pcid-disk! `"$lispWork`")" | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $boot)) { throw "building the disk failed ($LASTEXITCODE)" }
 
-    Write-Host "DJOS under Hyper-V, $Processors processors"
+    Write-Host "DJOS under Hyper-V, $Processors processors$(if ($Compatible) { ', compatibility mode' })"
     if (Get-VM -Name $Name -ErrorAction SilentlyContinue) { Stop-VM -Name $Name -TurnOff -Force -ErrorAction SilentlyContinue; Remove-VM -Name $Name -Force }
-    $null = New-VM -Name $Name -Generation 2 -MemoryStartupBytes 2048MB -NoVHD
+    $null = New-VM -Name $Name -Generation 2 -MemoryStartupBytes $(if ($Compatible) { 8192MB } else { 2048MB }) -NoVHD
     Get-VMNetworkAdapter -VMName $Name | Remove-VMNetworkAdapter
     Set-VM -Name $Name -ProcessorCount $Processors -StaticMemory -AutomaticCheckpointsEnabled $false -CheckpointType Disabled -AutomaticStopAction TurnOff
+    if ($Compatible) { Set-VMProcessor -VMName $Name -CompatibilityForMigrationEnabled $true }
     Set-VMComPort -VMName $Name -Number 1 -Path "\\.\pipe\$Name-com1"
     $drive = Add-VMHardDiskDrive -VMName $Name -Path $boot -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 0 -Passthru
     Set-VMFirmware -VMName $Name -EnableSecureBoot Off -FirstBootDevice $drive
@@ -51,7 +56,7 @@ try {
     $text = [Text.StringBuilder]::new()
     $read = $pipe.ReadAsync($buffer, 0, 4096)
     $end = [DateTime]::Now.AddSeconds($TimeoutSeconds)
-    $finish = 'compiled code returned -?\d+|PANIC|genesis: (?!initrd of)|CLC error|CHECK DONE|CHECK ERROR|halted'
+    $finish = 'compiled code returned -?\d+|PANIC|genesis: (?!initrd of)[^\n]*\n|Unhandled |CLC error|CHECK DONE|CHECK ERROR|halted'
     while ([DateTime]::Now -lt $end -and $text.ToString() -notmatch $finish) {
         if ($read.IsCompleted) {
             $n = try { $read.GetAwaiter().GetResult() } catch { 0 }

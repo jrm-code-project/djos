@@ -27,6 +27,19 @@ scheduling slices, never time."
     (is (member (output-number "SOURCE" output) '(1 2)) "the timer was not calibrated:~%~A" output)
     (is (search "DJOS: compiled code returned" output))))
 
+(test boot-in-used-memory
+  "D243: static space holds anything when the kernel starts, here octets of #x5B, and the kernel does not take it for its
+own state: the boot self-test's collection leaves its live list in generation 1, as it is not a full one."
+  (let ((junk (temporary-path "junk" "bin")))
+    (unwind-protect
+         (progn
+           (write-octets-file junk (make-array djos-constants::+static-size+ :element-type '(unsigned-byte 8) :initial-element #x5B))
+           (has (boot-split '((in-package "DJOS-CL-USER"))
+                            :qemu-arguments (list "-device" (format nil "loader,file=~A,addr=~D,force-raw=on" (namestring junk)
+                                                                    djos-constants:+static-base+)))
+                "160 bytes live in generation 1" "DJOS: compiled code returned"))
+      (delete-file-patiently junk))))
+
 (test kernel-probes
   "Checks of the kernel itself, as CLC probes on one boot.  The collector: a collection counts once and %GC returns the count; a list ages
 through generations 1, 2 and 3 as (%gc n) collects 0..n; immediates are in no generation; an old

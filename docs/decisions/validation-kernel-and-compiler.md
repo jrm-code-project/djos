@@ -5,6 +5,18 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- DJOS starts in Hyper-V's processor compatibility mode (D243, 2027-01-01).
+  - Cause, found with marks on the serial port: the first write to static space after `ExitBootServices`, on a page that the firmware maps read-only.
+  - In that mode (4 CPUs, 2 and 8 GiB) the forms of `page-fault-registers` keep the XMM registers in all four threads, without AVX: the case that
+    D242 had seen only in QEMU. `test-hyperv-pcid.ps1 -Compatible` (new) passes its 11 checks, with busybox processes on four CPUs. The listener disk
+    saves a checkpoint and resumes it, and finds the model disk.
+  - New test `boot-in-used-memory`: QEMU fills static space with #x5B before the boot. The kernel before fails it.
+  - A kernel that first fills all free memory with junk also boots, in both modes.
+  - At 2 GiB in that mode the self-host disk runs out of heap (D243, limits), so the script gives this VM 8 GiB.
+  - Found on the way: `test-hyperv-pcid.ps1` and `test-hyperv-genesis.ps1` took a line cut off at `genesis: initr` for an error and turned the VM off.
+    They wait for the line's end now.
+  - Passed besides: `test-hyperv-pcid.ps1` and `test-hyperv-genesis.ps1` without the mode, and the full suite with CLC-SELFHOST (5,969 checks).
+    Not run: real hardware.
 - A page fault keeps the vector registers (D242, 2027-01-01).
   - New test `page-fault-registers`: four threads at once take 32 page faults each with all of XMM0-15, then YMM0-15, then ZMM0-31 and
     K0-7 loaded, and a word in the values buffer. The handler zeroes the registers, collects and returns three values. Half of the registers' words are
@@ -16,7 +28,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
   - On Hyper-V, 4 CPUs with AVX-512: the forms of `page-fault-registers`, built into a boot disk, keep all three sets in all four threads; on the
     kernel before, in no fault. This kernel also read all of Gemma through the window with the host's checksum.
   - Found on the way: with Hyper-V's processor compatibility mode (`-CompatibilityForMigrationEnabled`) DJOS does not start, before this change
-    either: a triple fault between `kernel running` and `boot services exited`. So the case without AVX ran only in QEMU.
+    either: a triple fault between `kernel running` and `boot services exited`. So the case without AVX ran only in QEMU. D243 corrects it.
   - The full suite with CLC-SELFHOST: 5,964 of 5,965 checks. `model-disk-swap` failed, as QEMU found a port in use: RUN-TESTS.LISP kept the ports of
     its parallel children 100 apart, but those of one child span 131. They are 200 apart now, and the full suite passes (5,967 checks).
 - AVX-512 is on where the CPU has it (D228, 2026-12-27).

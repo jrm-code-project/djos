@@ -19,7 +19,8 @@ sbcl --non-interactive --load build.lisp     # build/genesis/djos-genesis{,-self
 .\test-hyperv-genesis.ps1                    # (elevated) the CLC runtime's StorVSC and synthetic keyboard in a Hyper-V VM (own VM, temp disks)
 .\test-hyperv-network.ps1                    # (elevated, internet) NetVSC: DHCP, DNS, HTTP, then quickload onto StorVSC (own VM)
 .\test-hyperv-pcid.ps1                       # (elevated) 4 CPUs: PCID (a skip where Hyper-V hides it), the boot heap layout,
-                                             # busybox processes serially and four at once (own VM)
+                                             # busybox processes serially and four at once (own VM); -Compatible: in processor
+                                             # compatibility mode, without AVX and 1 GiB pages (D243)
 sbcl --non-interactive --load make-data-disk.lisp   # data/djos-data.vhdx (run scripts do this when missing)
 sbcl --non-interactive --load make-memory-disk.lisp # data/djos-memory.vhdx: the chatbot's vectors, minions and personas (D229)
 sbcl --non-interactive --load make-model-disk.lisp --eval '(defparameter cl-user::*gguf-source* "model.gguf")'

@@ -4519,3 +4519,25 @@ still hold no address inside a heap object: a matrix kernel's own vectors belong
 it must take their addresses again after each access that can fault.
 
 **Alternative.** *Saving only what the faulting code uses:* the kernel cannot know that, and XSAVEC already leaves out unused components.
+
+## D243. The firmware's page tables may lie where the heap goes (D108, D118)
+
+**Problem.** In a Hyper-V VM with processor compatibility mode DJOS ended in a triple fault right after `ExitBootServices`. That mode hides AVX
+and XSAVE, and also the CPU's 1 GiB pages. The firmware maps the whole 48-bit address space, now with 2 MiB pages, which takes 1 GiB of page
+tables (4 MiB with 1 GiB pages): boot services data from 68 to 1096 MiB. Static space and the arena have fixed addresses in there, and the
+firmware maps its tables read-only. The kernel's first write to static space faulted, without an interrupt table of its own.
+
+**Decision.**
+
+- After `ExitBootServices` the kernel clears CR0.WP, so that it may write to read-only pages, until `:interrupt-setup` sets the bit again (D108),
+  on page tables of its own. It clears CR4.CET first, because WP cannot be cleared while that is on.
+- The arena's region may be boot services data as well as conventional memory, unless the stack is in it. The firmware's tables are still in use when
+  the kernel writes there. Those for the addresses it uses are the first few of the 1 GiB, and static space begins 172 MiB further up.
+- The kernel clears the first 16 KiB of static space, where all its blocks are, in one go. Some fields had relied on finding zeros. `:heap-low` was
+  one: what the firmware left there made the first collection a full one.
+
+**Limits.** The heap below 4 GiB ends with the firmware's tables, and the DMA pool comes first. So a VM with 2 GiB in this mode has a heap of some
+230 MiB (computed from the memory map) instead of about 1 GiB. That is enough for small programs, but the self-host disk runs out of heap. With
+more memory the heap lies above 4 GiB, as always. Joining the region with the free memory after it would help, but the boot heap is there in such a VM.
+
+**Alternative.** *Other addresses for static space and the arena:* both are constants in compiled code, and no address is free on every machine.

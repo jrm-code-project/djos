@@ -70,7 +70,7 @@ try {
     $text = [Text.StringBuilder]::new()
     $read = $pipe.ReadAsync($buffer, 0, 4096)
     $end = [DateTime]::Now.AddSeconds($TimeoutSeconds)
-    $finish = 'compiled code returned -?\d+|PANIC|genesis: (?!initrd of)|CLC error|CHECK DONE|CHECK ERROR'
+    $finish = 'compiled code returned -?\d+|PANIC|genesis: (?!initrd of)[^\n]*\n|CLC error|CHECK DONE|CHECK ERROR'
     while ([DateTime]::Now -lt $end -and $text.ToString() -notmatch $finish) {
         if ($read.IsCompleted) {
             $n = try { $read.GetAwaiter().GetResult() } catch { 0 }

@@ -278,6 +278,9 @@ graphics output protocol.  Leaves the image handle in R13, boot services in R14 
     (mov :qword (@ (+ :rsp #xB8)) 0)
     (mov :qword (@ (+ :rsp #xC0)) 0)))
 
+(defconstant +efi-boot-services-data+ 4 "EfiBootServicesData, the memory type of the firmware's page tables and stack.")
+(defconstant +efi-conventional-memory+ 7 "EfiConventionalMemory, the type of free memory.")
+
 (defun boot-services-exit ()
   "Fetch the memory map to [RSP+#x100] and exit boot services, again while the map's key goes stale."
   `(;; GetMemoryMap(&size, map, &key, &descriptor-size, &version) then ExitBootServices.  The
@@ -302,31 +305,33 @@ graphics output protocol.  Leaves the image handle in R13, boot services in R14 
     (jne :get-memory-map)
     (jmp :uefi-failure)
     (:label :boot-services-exited)
-    (cli)))
+    (cli)
+    ;; D243: the firmware's page tables may lie where static space goes, and it maps them read-only.  Until
+    ;; :INTERRUPT-SETUP sets CR0.WP again the kernel may write there; CR4.CET, if on, would not let WP be cleared.
+    (mov :rax :cr4)
+    (and :rax ,(lognot (ash 1 23)))
+    (mov :cr4 :rax)
+    (mov :rax :cr0)
+    (and :rax ,(lognot (ash 1 16)))
+    (mov :cr0 :rax)))
+
+(defconstant +static-blocks-bytes+ 16384 "The start of static space, which holds all the blocks of *STATIC-FIELDS*.")
 
 (defun boot-state-setup ()
-  "With the machine the kernel's own: clear the console block and the interrupt state block, copy the boot stamps and
-probe the UART."
+  "With the machine the kernel's own: clear the kernel's blocks in static space, whose memory may hold anything, copy the
+boot stamps and probe the UART."
   `(,@(boot-stamp :exit-boot-services)
-    ;; the console block: zeroed, then the runtime-services pointer and (CONSOLE) the UART probe
-    (mov :rdi ,*console*)
-    (mov :ecx 32)
+    (mov :rdi ,djos-constants:+static-base+)
+    (mov :ecx ,(/ +static-blocks-bytes+ 8))
     (mov :rax 0)
     ,@(djos-sysraw:intrinsic-template :fill-words)
     (mov :rax (@ (+ :rsp #x58)))
     (mov ,(console :runtime) :rax)
-    (mov :qword ,(console :runlight-on) 0)
     (mov :qword ,(console :keymap) ,(keyboard-layout-index *keyboard-layout*))
-    ;; the interrupt state block: zero until :INTERRUPT-SETUP fills it
-    ,@(mapcar (lambda (offset) `(mov :qword (@ ,(+ *interrupt-state* offset)) 0)) (integer-range 0 256 8))
-    (mov :qword ,(interrupt-field :sls-start) 0)
-    (mov :qword ,(interrupt-field :sls-end) 0)
     ,@(mappend (lambda (offset)
                  `((mov :rax (@ (+ :rsp ,(+ #x8000 offset))))
                    (mov (@ ,(+ (djos-constants:boot-stamp-address :entry) offset)) :rax)))
                (integer-range 0 64 8))
-    ,@(mapcar (lambda (phase) `(mov :qword (@ ,(djos-constants:boot-stamp-address phase)) 0))
-              (nthcdr 8 djos-constants:*boot-phases*))
     ;; the UART probe, in every kernel: a console kernel's output and the runtime's input poll
     ;; (D97) use the UART only when the console block's flags have it.  A 16550 keeps what is written to its
     ;; scratch register; without one the port reads #xFF.  Emulated UARTs need not have the scratch
@@ -364,12 +369,16 @@ region, R15 = the boot heap's start, [RSP+#x98] its limit and [RSP+#x90] the AP 
     (xor :ecx :ecx)
     (mov :qword (@ (+ :rsp #x48)) 0)
     (:label :map-loop)
-    (cmp :dword (@ (+ :rsi :r8)) 7)
-    (jne :map-next)
     (mov :rax (@ (+ :rsi :r8 24)))
     (mov :rdx (@ (+ :rsi :r8 8)))
-    (add :r10 :rax)
-    ;; the region holding static space and ARENA_BASE: remember its end
+    (cmp :dword (@ (+ :rsi :r8)) ,+efi-conventional-memory+)
+    (je :map-arena)
+    (cmp :dword (@ (+ :rsi :r8)) ,+efi-boot-services-data+)
+    (jne :map-next)
+    (:label :map-arena)
+    ;; the region holding static space and ARENA_BASE: remember its end.  It may be full of the firmware's page
+    ;; tables (D243: 1 GiB of them where the CPU has no 1 GiB pages), but must not hold the stack.  The tables of
+    ;; the memory in use until CR3 changes are the lowest, far below static space
     (mov :rbx ,djos-constants:+static-base+)
     (cmp :rdx :rbx)
     (ja :not-arena)
@@ -379,8 +388,16 @@ region, R15 = the boot heap's start, [RSP+#x98] its limit and [RSP+#x90] the AP 
     (mov :rbx ,djos-constants:+arena-base+)
     (cmp :rbx :r14)
     (jae :not-arena)
+    (cmp :rsp :rdx)
+    (jb :arena-region)
+    (cmp :rsp :r14)
+    (jb :not-arena)
+    (:label :arena-region)
     (mov (@ (+ :rsp #x48)) :r14)
     (:label :not-arena)
+    (cmp :dword (@ (+ :rsi :r8)) ,+efi-conventional-memory+)
+    (jne :map-next)
+    (add :r10 :rax)
     ;; the boot heap is the largest region below 4 GiB (only that part of it counts): the
     ;; first page tables map just 0-4 GiB, and on machines with more RAM the largest region
     ;; of all usually lies above it
