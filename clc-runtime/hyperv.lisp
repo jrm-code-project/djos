@@ -54,7 +54,7 @@ interface is not the TLFS's, NIL."
   (cond ((initialize-hyperv-enlightenments)
          (format t "~&[DJOS-HAL] Hyper-V Guest OS ID registered.~%")
          (format t "~&[DJOS-HAL] Hypercall page established at PA 0x~X / VA 0x~X (features ~S)~%"
-                 *hv-hypercall* *hv-hypercall* (hyperv-features))
+                 (code-physical-address *hv-hypercall*) *hv-hypercall* (hyperv-features))
          t)
         (t (format t "~&[DJOS-HAL] Hyper-V enlightenments unavailable~%")
            nil)))

@@ -134,11 +134,10 @@ bright ones, and 32 for bold, which outlasts a change of color (boot state).")
       (console-byte byte)
       (bootstrap-write-char (code-char byte))))
 
-(defun write-utf-8 (c)
-  "Encode C as one to four UTF-8 bytes and send them to the console."
-  ;; the device takes bytes: a character from 128 up goes as its UTF-8 sequence
+(defun call-with-utf-8 (function c)
+  "Call FUNCTION with each of the one to four bytes that C is in UTF-8, and return C."
   (let ((code (char-code c)))
-    (flet ((out (byte) (console-output-byte byte)))
+    (flet ((out (byte) (funcall function byte)))
       (cond ((< code #x80) (out code))
             ((< code #x800) (out (logior #xC0 (ash code -6))) (out (logior #x80 (logand code #x3F))))
             ((< code #x10000) (out (logior #xE0 (ash code -12))) (out (logior #x80 (logand (ash code -6) #x3F)))
@@ -146,6 +145,17 @@ bright ones, and 32 for bold, which outlasts a change of color (boot state).")
             (t (out (logior #xF0 (ash code -18))) (out (logior #x80 (logand (ash code -12) #x3F)))
                (out (logior #x80 (logand (ash code -6) #x3F))) (out (logior #x80 (logand code #x3F))))))
     c))
+
+(defun write-utf-8 (c)
+  "Encode C as one to four UTF-8 bytes and send them to the console."
+  (call-with-utf-8 #'console-output-byte c))
+
+(defun write-console-string (string start end)
+  "Send the console the characters of STRING from START below END: together if they go to the device as they are, and else
+through the console's own character function, which a transcript has replaced (DRIBBLE)."
+  (if (and (eq (stream/out *console*) #'write-utf-8) (logtest (console-flags) 8) (%symbol-ref 'console-string 1))
+      (console-string string start end)
+      (do ((i start (+ i 1))) ((>= i end)) (funcall (stream/out *console*) (char string i)))))
 
 (defvar *listener-colors* '((:prompt . "33") (:input . "92") (:output . "96"))
   "The colors of the listener's prompt, of what is typed on the console and of what Lisp prints, as the parameters of ANSI's
@@ -174,6 +184,7 @@ nothing to send."
   "Create a UTF-8 console stream that reports end of input until reading is enabled."
   (let ((s (make-console-stream)))
     (setf (stream/out s) #'write-utf-8)
+    (setf (stream/string-out s) #'write-console-string)
     (setf (stream/in s) (lambda () nil))
     s))
 

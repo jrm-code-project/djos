@@ -823,11 +823,11 @@ sections above, this section is what the code does.
 
 ### 16.2 QEMU details
 - Without a variable store OVMF keeps its variables in a file `NvVars` on the
-  first FAT volume it finds, which with a data disk attached is the data
-  volume. `run-qemu.ps1`, `run-qemu.sh` and `qemu-arguments` therefore give
-  OVMF a writable store, `<data disk>-ovmf-vars.fd` beside the data disk,
-  copied from QEMU's `edk2-i386-vars.fd` (the store that goes with
-  `edk2-x86_64-code.fd`).
+  FAT volumes it finds: with the boot disk on AHCI, on the data volume too.
+  `run-qemu.ps1` and `run-qemu.sh` therefore attach the boot disk as the
+  first virtio disk (D238); only that one gets the file. With `-FirmwareVars`
+  or `OVMF_VARS` OVMF has a writable store instead, `<data disk>-ovmf-vars.fd`
+  beside the data disk, which takes about 0.3 s longer at each start.
 - QEMU writes VHDX files itself, so one `data/djos-data.vhdx` serves QEMU,
   Hyper-V and Windows.
 

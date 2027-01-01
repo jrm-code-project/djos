@@ -175,9 +175,13 @@ on the link by scope, else the global one when it has it."
 
 (defun ip6-neighbor-resolve (interface address timeout)
   "The MAC address of the neighbor at ADDRESS: from the cache, else asked by neighbor solicitation
-for up to TIMEOUT seconds; NIL when it does not answer."
+for up to TIMEOUT seconds; NIL when it does not answer.  An address whose duplicate detection still runs may not
+solicit (RFC 4429, 3.2), so a neighbor not in the cache then waits for its end."
   (let ((table (network-interface/ip6-neighbors interface)))
     (or (gethash address table)
+        (when (network-interface/ip6-optimistic interface)
+          (net-wait (lambda () (or (gethash address table) (not (network-interface/ip6-optimistic interface)))) 1500 interface)
+          (gethash address table))
         (let ((deadline (+ (get-internal-real-time) (* 1000 timeout))))
           (do () (nil)
             (%ndp-solicit interface address (ip6-source-address interface address))
@@ -290,20 +294,24 @@ address (duplicate address detection) it carries no link-layer address."
     (%ndp-send interface (ipv6-solicited-node target) source message)))
 
 (defun %ndp-advertise (interface target destination solicited)
-  "Sends a neighbor advertisement for our address TARGET to DESTINATION, flagged as an answer when SOLICITED."
+  "Sends a neighbor advertisement for our address TARGET to DESTINATION, flagged as an answer when SOLICITED.
+It overrides what the neighbors know, unless duplicate address detection still runs (RFC 4429, 3.3)."
   (let ((message (zero-octets 32)))
     (setf (aref message 0) 136
-          (aref message 4) (if solicited #x60 #x20)                ; solicited and override, or override only
+          (aref message 4) (logior (if solicited #x40 0) (if (network-interface/ip6-optimistic interface) 0 #x20))
           (aref message 24) 2 (aref message 25) 1)
     (put-be128 message 8 target)
     (put-be48 message 26 (network-interface/mac interface))
     (%ndp-send interface destination target message)))
 
 (defun %ndp-router-solicit (interface)
-  "Asks the routers on the link to advertise themselves now."
-  (let ((message (zero-octets 16)))
-    (setf (aref message 0) 133 (aref message 8) 1 (aref message 9) 1)
-    (put-be48 message 10 (network-interface/mac interface))
+  "Asks the routers on the link to advertise themselves now, without our link-layer address while another node may turn
+out to have the same IPv6 address (RFC 4429, 3.2)."
+  (let ((message (zero-octets (if (network-interface/ip6-optimistic interface) 8 16))))
+    (setf (aref message 0) 133)
+    (unless (network-interface/ip6-optimistic interface)
+      (setf (aref message 8) 1 (aref message 9) 1)
+      (put-be48 message 10 (network-interface/mac interface)))
     (%ndp-send interface (ipv6-all-routers) (network-interface/ip6-link-local interface) message)))
 
 (defun %ndp-neighbor-solicitation (interface source mac data)
@@ -357,29 +365,51 @@ recursive DNS server option (RFC 8106)."
 ;;; ---- starting IPv6 on an interface
 
 (defun ipv6-start (interface)
-  "Configures IPv6 on INTERFACE: the link-local address (fe80::/64 with the EUI-64 identifier of the
-MAC) after duplicate address detection (RFC 4862: a solicitation from the unspecified address, and a
-second of waiting for an answer), then up to two router solicitations a second apart for a prefix and
-a router.  Prints what it found; returns the global address, or NIL when there is none."
+  "Gives INTERFACE its link-local address (fe80::/64 with the EUI-64 identifier of the MAC), asks whether another node
+has it (RFC 4862) and asks the routers for a prefix.  The addresses are used at once, by the rules of RFC 4429, while
+IPV6-SETTLE waits for the answers in a thread of its own."
   (call-with-net interface (lambda ()
     (let ((link-local (make-ipv6-address (logior (ash #xFE80 112) (eui64-identifier (network-interface/mac interface))))))
       (setf (network-interface/ip6-dad-failed interface) nil
+            (network-interface/ip6-optimistic interface) t
+            (network-interface/ip6-settling interface) t
             (network-interface/ip6-link-local interface) link-local)
       (%ndp-solicit interface link-local (make-ipv6-address 0))
-      (net-wait (lambda () (network-interface/ip6-dad-failed interface)) 1000 interface)
-      (cond ((network-interface/ip6-dad-failed interface)
-             (setf (network-interface/ip6-link-local interface) 0)
-             (format t "~&DJOS: network: IPv6: ~A is in use by another node, IPv6 is off~%" (ip-address-string link-local))
-             nil)
-            (t
-             (dotimes (try 2)
-               (unless (plusp (network-interface/ip6-router interface))
-                 (%ndp-router-solicit interface)
-                 (net-wait (lambda () (plusp (network-interface/ip6-router interface))) 1000 interface)))
-             (if (plusp (network-interface/ip6-router interface))
-                 (format t "~&DJOS: network: IPv6 link-local ~A, address ~A, router ~A, DNS ~A~%"
-                         (ip-address-string link-local) (ipv6-slot-string (network-interface/ip6-global interface))
-                         (ip-address-string (network-interface/ip6-router interface))
-                         (ipv6-slot-string (network-interface/ip6-dns interface)))
-                 (format t "~&DJOS: network: IPv6 link-local ~A, no router~%" (ip-address-string link-local)))
-             (and (plusp (network-interface/ip6-global interface)) (network-interface/ip6-global interface))))))))
+      (%ndp-router-solicit interface))))
+  (if (thread-create-possible?)
+      (make-thread #'ipv6-settle :name "IPv6" :arguments (list interface))
+      (ipv6-settle interface)))
+
+(defun ipv6-settle (interface)
+  "Ends INTERFACE's duplicate address detection after a second, turning IPv6 off if another node has its address; then,
+if no router has answered, asks once more and gives them another second."
+  (net-wait (lambda () (network-interface/ip6-dad-failed interface)) 1000 interface)
+  (cond ((network-interface/ip6-dad-failed interface)
+         (let ((address (network-interface/ip6-link-local interface)))
+           (setf (network-interface/ip6-link-local interface) 0
+                 (network-interface/ip6-global interface) 0)
+           (format t "~&DJOS: network: IPv6: ~A is in use by another node, IPv6 is off~%" (ip-address-string address))))
+        (t (setf (network-interface/ip6-optimistic interface) nil)
+           (unless (plusp (network-interface/ip6-router interface))
+             (%ndp-router-solicit interface)
+             (net-wait (lambda () (plusp (network-interface/ip6-router interface))) 1000 interface))))
+  (setf (network-interface/ip6-optimistic interface) nil
+        (network-interface/ip6-settling interface) nil))
+
+(defun ipv6-await-router (interface)
+  "Waits until a router has advertised itself to INTERFACE or IPV6-SETTLE has given up."
+  (net-wait (lambda () (or (plusp (network-interface/ip6-router interface))
+                           (not (network-interface/ip6-settling interface))))
+            3000 interface))
+
+(defun ipv6-report (interface)
+  "Prints INTERFACE's IPv6 configuration, if it has one."
+  (when (ipv6-configured? interface)
+    (let ((link-local (ip-address-string (network-interface/ip6-link-local interface))))
+      (if (plusp (network-interface/ip6-router interface))
+          (format t "~&DJOS: network: IPv6 link-local ~A, address ~A, router ~A, DNS ~A~%"
+                  link-local (ipv6-slot-string (network-interface/ip6-global interface))
+                  (ip-address-string (network-interface/ip6-router interface))
+                  (ipv6-slot-string (network-interface/ip6-dns interface)))
+          (format t "~&DJOS: network: IPv6 link-local ~A, no router~:[~; yet~]~%" link-local
+                  (network-interface/ip6-settling interface))))))

@@ -17,6 +17,69 @@ for one byte followed by K zero bytes, without initial or final inversion."
           (cons `(:data :byte ,@(mappend #'boot-word-bytes slice))
                 (next slice (1- remaining))))))))
 
+(defconstant +crc-fold-minimum+ (* 32 1024)
+  "The fewest bytes :CRC32 folds: below, its CPUID, which leaves a virtual machine, costs more than it saves.")
+
+(defun crc32-folding ()
+  "LAP in :CRC32, with its state in EAX: where the CPU has PCLMULQDQ, folds a long input 64 bytes at a time (Gopal et
+al., \"Fast CRC Computation for Generic Polynomials Using PCLMULQDQ Instruction\", Intel 2009) into 16 bytes with the
+same CRC, and goes on with those and the rest of the input by tables."
+  (let ((lanes '(:xmm0 :xmm1 :xmm2 :xmm3)))
+    (flet ((fold (lane next)
+             "LANE multiplied by the constants in XMM4, plus the 16 bytes that NEXT loads into XMM5."
+             `((movdqa :xmm5 ,lane)
+               (pclmulqdq ,lane :xmm4 #x00)
+               (pclmulqdq :xmm5 :xmm4 #x11)
+               (pxor ,lane :xmm5)
+               ,@next)))
+      `((cmp :rcx ,+crc-fold-minimum+)
+        (jb :crc-by-table)
+        (push :rax)
+        (push :rbx)
+        (push :rcx)
+        (mov :eax 1)
+        (xor :ecx :ecx)
+        (cpuid)
+        (mov :edx :ecx)
+        (pop :rcx)
+        (pop :rbx)
+        (pop :rax)
+        (test :edx 2)                    ; CPUID.1:ECX[1]: PCLMULQDQ
+        (je :crc-by-table)
+        ,@(mapcar (lambda (lane offset) `(movdqu ,lane (@ (+ :rsi ,offset)))) lanes '(0 16 32 48))
+        (movd :xmm5 :eax)
+        (pxor :xmm0 :xmm5)
+        (movdqu :xmm4 (@ :crc-fold-64))
+        (:label :crc-fold-next)
+        (add :rsi 64)
+        (sub :rcx 64)
+        (cmp :rcx 64)
+        (jb :crc-folded)
+        ,@(mappend (lambda (lane offset)
+                     (fold lane `((movdqu :xmm5 (@ (+ :rsi ,offset))) (pxor ,lane :xmm5))))
+                   lanes '(0 16 32 48))
+        (jmp :crc-fold-next)
+        (:label :crc-folded)
+        (movdqu :xmm4 (@ :crc-fold-16))
+        ,@(mappend (lambda (lane) (fold :xmm0 `((pxor :xmm0 ,lane)))) (rest lanes))
+        (push :rcx)
+        (push :rsi)
+        (sub :rsp 16)
+        (movdqu (@ :rsp) :xmm0)
+        (mov :rsi :rsp)
+        (mov :ecx 16)
+        (xor :eax :eax)
+        (call :crc-by-table)
+        (not :eax)
+        (add :rsp 16)
+        (pop :rsi)
+        (pop :rcx)
+        (jmp :crc-by-table)
+        (:align 8)
+        ;; x^(8n+64) and x^(8n) modulo the polynomial, bits reversed, for folding over n = 64 and n = 16 bytes
+        (:label :crc-fold-64) (:data :qword #x0154442BD4 #x01C6E41596)
+        (:label :crc-fold-16) (:data :qword #x01751997D0 #x00CCAA009E)))))
+
 (defun loader-routines ()
   "Boot services shared with the runtime."
   `((:label :bundle-crc-panic)
@@ -33,11 +96,15 @@ for one byte followed by K zero bytes, without initial or final inversion."
     (lea :rax (@ :window-font))
     (ret)
     (:label :window-font) (:data :byte ,@(coerce djos-font:*window-glyphs* 'list))
-    ;; RSI = bytes, RCX = count: the CRC-32 (reflected, polynomial #xEDB88320) in EAX
+    ;; RSI = bytes, RCX = count: the CRC-32 (reflected, polynomial #xEDB88320) in EAX.  Clobbers RCX, RDX, RSI, R8
+    ;; and XMM0-XMM5
     (:label :crc32)
+    (mov :eax #xFFFFFFFF)
+    ,@(crc32-folding)
+    ;; the same from the state in EAX (not inverted), by tables
+    (:label :crc-by-table)
     (push :r9)
     (lea :r8 (@ :crc-table))
-    (mov :eax #xFFFFFFFF)
     (:label :crc-eight)
     (cmp :rcx 8)
     (jb :crc-byte)
@@ -242,8 +309,8 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (mov :rax ,djos-constants:+nil-descriptor+)
       (ret)
       ;; (image-install address): installs the checked image whose bytes start at ADDRESS (a raw
-      ;; primitive, so no collection runs meanwhile).  The saved heap is copied to the free ends of
-      ;; generation 3's halves and its pointers relocated; a closure's entry inside a member's saved
+      ;; primitive, so no collection runs meanwhile).  The saved heap is put at the free ends of
+      ;; generation 3's halves (:IMAGE-PLACE) and, unless that is where it was, its pointers relocated; a closure's entry inside a member's saved
       ;; text moves with the member's load address; then static root slots 0-4 (the packages, so every
       ;; symbol) come from the image; a version 2 image (CLC's, D65) also sets slots 9, 10, 11 and 13 (the
       ;; array layout, the package registry, the error handler, the startup function).  Nothing is overwritten: the old
@@ -265,6 +332,7 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (lea :rax (@ (+ :rsi ,+image-header-bytes+)))
       (mov (@ ,(image-cell 10)) :rax)
       (mov :rbx ,*gc-state*)
+      ,@(image-generation-choice)
       (mov :rax (@ (+ :rbx ,(gc-entry +old-generation+ +gen-cons-free+))))
       (add :rax (@ ,(image-cell 1)))
       (mov :rcx (@ (+ :rbx ,(gc-entry +old-generation+ +gen-base+))))
@@ -288,27 +356,182 @@ for one byte followed by K zero bytes, without initial or final inversion."
       (mov :rax (@ (+ :rbx ,(gc-entry +old-generation+ +gen-vector-free+))))
       (sub :rax (@ ,(image-cell 2)))
       (mov (@ ,(image-cell 9)) :rax)
-      ;; copy the conses (frame 1) and the vectors (frame 2)
-      (:label :image-copy-start)
+      ;; the conses (frame 1) and the vectors (frame 2; 3 in an image of version 4, whose frame 6 has their
+      ;; first-object words)
       (mov :rsi (@ ,(image-cell 6)))
-      (mov :eax (@ (+ :rsi ,(- +lfb-length+ +lfb-header-bytes+))))
-      (add :rsi :rax)
-      (add :rsi ,+lfb-header-bytes+)
+      (mov :r10 (@ (+ :rsi 8)))
+      (next-image-frame)
+      (push :rsi)
       (mov :rdi (@ (+ :rbx ,(gc-entry +old-generation+ +gen-cons-free+))))
       (mov :rcx (@ ,(image-cell 1)))
-      (cld)
-      (rep (movs :byte))
-      (add :rsi ,+lfb-header-bytes+)
+      (call :image-place)
+      (pop :rsi)
+      (next-image-frame)
+      (mov :qword (@ ,(image-cell 5)) 0)
+      (cmp :r10 ,djos-constants:+image-in-place-version+)
+      (jb :image-vectors)
+      (next-image-frame)
+      (:label :image-vectors)
+      (push :rsi)
       (mov :rdi (@ (+ :rbx ,(gc-entry +old-generation+ +gen-vector-free+))))
       (mov :rcx (@ ,(image-cell 3)))
-      (rep (movs :byte))
-      (:label :image-copy-end)
+      (call :image-place)
+      (pop :rsi)
+      (cmp :r10 ,djos-constants:+image-in-place-version+)
+      (jb :image-placed)
+      (next-image-frame)
+      (next-image-frame)
+      (next-image-frame)
+      (mov (@ ,(image-cell 5)) :rsi)
+      (:label :image-placed)
       ,@(restricted-call 'relocate-image)
       (xor :eax :eax)
       (ret)
       (:label :image-install-full)
       (mov :eax 1)
-      (ret)))
+      (ret)
+      ,@(image-placement)))
+
+(lap:deflapmacro next-image-frame ()
+  "From the payload of an image's frame at RSI to the next one's.  Clobbers RAX."
+  `((mov :eax (@ (+ :rsi ,(- +lfb-length+ +lfb-header-bytes+))))
+    (lea :rsi (@ (+ :rsi :rax ,+lfb-header-bytes+)))))
+
+(defun image-generation-choice ()
+  "LAP for :IMAGE-INSTALL, with the GC state in RBX: a major collection swaps generation 3 with the spare, so half the
+images were saved from the spare's place.  While generation 3 is still empty, swap them so that the heap need not move."
+  (flet ((old (field) `(@ (+ :rbx ,(gc-entry +old-generation+ field))))
+         (spare (field) `(@ (+ :rbx ,(gc-entry +spare-generation+ field)))))
+    `((mov :rax ,(old +gen-base+))
+      (cmp :rax ,(old +gen-cons-free+))
+      (jne :image-generation-chosen)
+      (mov :rdx ,(old +gen-size+))
+      (shr :rdx 1)
+      (add :rax :rdx)
+      (cmp :rax ,(old +gen-vector-free+))
+      (jne :image-generation-chosen)
+      (mov :rax ,(spare +gen-base+))
+      (cmp :rax (@ ,(image-cell 0)))
+      (jne :image-generation-chosen)
+      (add :rax :rdx)
+      (cmp :rax (@ ,(image-cell 2)))
+      (jne :image-generation-chosen)
+      ,@(mappend (lambda (field)
+                   `((mov :rax ,(old field))
+                     (xchg ,(spare field) :rax)
+                     (mov ,(old field) :rax)))
+                 (list +gen-base+ +gen-cons-free+ +gen-vector-free+))
+      (:label :image-generation-chosen))))
+
+(defun no-execute-page (entry)
+  "LAP: make the page whose table entry's address is in the register ENTRY no-execute, where the CPU can.  Clobbers R11."
+  (let ((done (gensym "NX")))
+    `((mov :r11 ,(interrupt-field :nx))
+      (test :r11 :r11)
+      (je ,done)
+      (mov :r11 1)
+      (shl :r11 63)
+      (or (@ ,entry) :r11)
+      (:label ,done))))
+
+(defun image-placement ()
+  "D238.  :IMAGE-PLACE puts RCX staged bytes at RSI at the heap address RDI.  A heap page nothing has touched yet that
+they cover from its start gets the staged page for its frame, so that nobody reads or writes it now: a virtual
+machine's first touch of a page costs more than ten times its copy.  The rest is copied.  :CODE-MAP does the same to
+RCX bytes of code that :CODE-ALLOCATE gave out at RAX: their pages, and those of the writable alias, get the staged
+frames at RSI, which nobody may write at their own address any more."
+  `((:label :image-place)
+    (test :rcx :rcx)
+    (je :image-place-done)
+    (mov :r9 :rcx)
+    (mov :r8 :rdi)
+    (or :r8 ,+large-page-mask+)
+    (inc :r8)
+    (sub :r8 :rdi)
+    (cmp :r8 :rcx)
+    (jbe :image-place-span)
+    (mov :r8 :rcx)
+    (:label :image-place-span)
+    (mov :rax :rdi)
+    (or :rax :rsi)
+    (test :eax ,+large-page-mask+)
+    (jne :image-copy-start)
+    (mov :rcx :rdi)
+    (call :large-page-slot)
+    (test :rax :rax)
+    (je :image-copy-start)
+    ;; reserved (bit 11), and neither present nor claimed (bit 10)
+    (mov :rdx (@ :rax))
+    (mov :r11d :edx)
+    (and :r11d #xC01)
+    (cmp :r11d #x800)
+    (jne :image-copy-start)
+    (mov :r11 ,+pte-frame-mask+)
+    (not :r11)
+    (and :rdx :r11)
+    (and :rdx ,(lognot #x800))
+    (or :rdx :rsi)
+    (or :rdx 1)
+    (mov (@ :rax) :rdx)
+    (push :rdi)
+    ,@(clean-page-cards)
+    (pop :rdi)
+    (mov :rcx :rsi)
+    (call :identity-pde)
+    (test :rax :rax)
+    (je :image-place-mapped)
+    ,@(no-execute-page :rax)
+    (:label :image-place-mapped)
+    (add :rdi :r8)
+    (add :rsi :r8)
+    (jmp :image-copy-end)
+    (:label :image-copy-start)
+    (mov :rcx :r8)
+    (cld)
+    (rep (movs :byte))
+    (:label :image-copy-end)
+    (mov :rcx :r9)
+    (sub :rcx :r8)
+    (jmp :image-place)
+    (:label :image-place-done)
+    (ret)
+    (:label :code-map)
+    (call :klock)
+    (lea :r8 (@ (+ :rax :rcx)))
+    (mov :r9 :rax)
+    (and :r9 ,(- +large-page-bytes+))
+    (and :rsi ,(- +large-page-bytes+))
+    (:label :code-map-page)
+    (cmp :r9 :r8)
+    (jae :code-mapped)
+    ,@(mappend (lambda (offset)
+                 (let ((none (gensym "UNMAPPED")))
+                   `((mov :rcx ,offset)
+                     (add :rcx :r9)
+                     (call :identity-pde)
+                     (test :rax :rax)
+                     (je ,none)
+                     (mov :r11 ,+pte-frame-mask+)
+                     (not :r11)
+                     (and :r11 (@ :rax))
+                     (or :r11 :rsi)
+                     (mov (@ :rax) :r11)
+                     (:label ,none))))
+               (list 0 djos-constants:+code-alias-base+))
+    (mov :rcx :rsi)
+    (call :identity-pde)
+    (test :rax :rax)
+    (je :code-map-next)
+    (and :qword (@ :rax) -3)
+    ,@(no-execute-page :rax)
+    (:label :code-map-next)
+    (add :r9 ,+large-page-bytes+)
+    (add :rsi ,+large-page-bytes+)
+    (jmp :code-map-page)
+    (:label :code-mapped)
+    (call :tlb-shootdown)
+    (call :kunlock)
+    (ret)))
 
 (defun scheduler-policy ()
   "With the scheduler lock held, choose an unclaimed thread, the current
@@ -655,16 +878,39 @@ copying both halves of any full-width immediate without fixnum conversion."
             (%mem-set-word target (relocate-descriptor (%mem-ref-word source)))
             (progn (%mem-set32 target (%mem-ref32 source))
                    (%mem-set32 (%fx+ target 4) (%mem-ref32 (%fx+ source 4)))))))
+    (defun image-in-place? ()
+      "Test whether the heap halves and every saved code member are where they were when an image that
+carries its first-object words was saved."
+      (if (if (%fx= (%mem-ref-word ,(image-cell 5)) 0) nil
+              (if (%fx= (%mem-ref-word ,(image-cell 8)) 0) (%fx= (%mem-ref-word ,(image-cell 9)) 0) nil))
+          (cl:let next ((entry (%mem-ref-word ,(image-cell 10))) (left (%mem-ref-word ,(image-cell 4))))
+            (if (%fx= left 0) t
+                (if (%fx= (%mem-ref-word entry) (%mem-ref-word (%fx+ entry 24)))
+                    (next (%fx+ entry ,+image-member-bytes+) (%fx- left 1))
+                    nil)))
+          nil))
+    (defun restore-first-objects (start limit)
+      "Copy the image's first-object words, one for each card that begins in the vectors [START, LIMIT)."
+      (let ((table (%mem-ref-word ,(+ *gc-state* +gc-first-object-table+)))
+            (last (%fx-ash (%fx- limit 1) ,(- +card-shift+))))
+        (if (%fx< start limit)
+            (cl:let next ((card (%fx-ash (%fx+ start ,(1- +card-bytes+)) ,(- +card-shift+)))
+                          (word (%mem-ref-word ,(image-cell 5))))
+              (if (%fx< last card) nil
+                  (progn (%mem-set-word (%fx+ table (%fx-ash card 3)) (%mem-ref-word word))
+                         (next (%fx+ card 1) (%fx+ word 8))))))))
     (defun relocate-image ()
-      "Relocate the copied old-generation ranges described by image scratch, advance both
+      "Relocate the old-generation ranges described by image scratch unless they are in place, advance both
 allocation frontiers and restore only the static roots defined by the saved image version."
       (let* ((header (%mem-ref-word ,(image-cell 6)))
              (conses ,(+ *gc-state* (gc-entry +old-generation+ +gen-cons-free+)))
              (vectors ,(+ *gc-state* (gc-entry +old-generation+ +gen-vector-free+)))
              (cons-end (%fx+ (%mem-ref-word conses) (%mem-ref-word ,(image-cell 1))))
              (vector-end (%fx+ (%mem-ref-word vectors) (%mem-ref-word ,(image-cell 3)))))
-        (relocate-slots (%mem-ref-word conses) cons-end)
-        (relocate-objects (%mem-ref-word vectors) vector-end)
+        (if (image-in-place?)
+            (restore-first-objects (%mem-ref-word vectors) vector-end)
+            (progn (relocate-slots (%mem-ref-word conses) cons-end)
+                   (relocate-objects (%mem-ref-word vectors) vector-end)))
         (%mem-set-word conses cons-end)
         (%mem-set-word vectors vector-end)
         ,@(mapcar (lambda (k) `(restore-root header ,k)) '(0 1 2 3 4))
@@ -675,7 +921,8 @@ allocation frontiers and restore only the static roots defined by the saved imag
   "Part of kernel text, never parked. Each entry includes its arguments and
 all nested calls in its bound, within both the lock and interrupt reserves."
   (djos-clc:compile-unit-to-lap (append (scheduler-policy) (collection-policy) (heap-walkers)
-                                        (heap-verification) (heap-accounting) (image-relocation))
+                                        (heap-verification) (heap-accounting) (image-relocation)
+                                        (cpu-enumeration))
                                :name "KERNEL" :restricted-stack-bytes 1024))
 
 (lap:deflapmacro efi-call-checked (service failure)
@@ -748,29 +995,31 @@ the boot heap and arena excludes.  Leaves the length at [RSP+LENGTH] and the add
       (call file-close)
       (:label ,(l "none")))))
 
-(defun esp-stage-routine (&optional kernel-file)
-  "Before ExitBootServices (R13 = ImageHandle, R14 = boot services): reads \\warm.bundle from the volume
-the image was loaded from (EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL);
-leaves the length at [RSP+#x78] and the address at [RSP+#x80] (UEFI-READ-FILE; COLD.md 6.1: S1,
-staged in RAM).  With KERNEL-FILE it also reads the kernel's own file, \\EFI\\BOOT\\BOOTX64.EFI, to
-[RSP+#xA8] (length) and [RSP+#xB0] (address): an image saved by this kernel carries it (D68)."
+(defun boot-volume-file (prefix name-label length address none)
+  "LAP run before ExitBootServices (R13 = ImageHandle, R14 = boot services): reads the file named at NAME-LABEL from the
+volume the kernel was loaded from (EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL) as
+UEFI-READ-FILE does, and ends at the label NONE."
   `(;; HandleProtocol(ImageHandle, &LoadedImage, &image), then (image->DeviceHandle, &SimpleFs, &fs)
     (mov :rcx :r13)
     (lea :rdx (@ :loaded-image-guid))
     (lea :r8 (@ (+ :rsp #x68)))
-    (efi-call-checked bs-handle-protocol :esp-none)
+    (efi-call-checked bs-handle-protocol ,none)
     (mov :rax (@ (+ :rsp #x68)))
     (mov :rcx (@ (+ :rax 24)))
     (lea :rdx (@ :simple-fs-guid))
     (lea :r8 (@ (+ :rsp #x68)))
-    (efi-call-checked bs-handle-protocol :esp-none)
-    ,@(when kernel-file '((mov :rax (@ (+ :rsp #x68))) (mov (@ (+ :rsp #xF0)) :rax)))
-    ,@(uefi-read-file "esp-file" :warm-file-name #x78 #x80)
-    ,@(when kernel-file
-        `((mov :rax (@ (+ :rsp #xF0)))
-          (mov (@ (+ :rsp #x68)) :rax)
-          ,@(uefi-read-file "kernel-file" :kernel-file-name #xA8 #xB0)))
-    (:label :esp-none)))
+    (efi-call-checked bs-handle-protocol ,none)
+    ,@(uefi-read-file prefix name-label length address)
+    (:label ,none)))
+
+(defun kernel-file-routine ()
+  "Reads the kernel's own file, \\EFI\\BOOT\\BOOTX64.EFI, to [RSP+#xA8] (length) and [RSP+#xB0] (address): an image
+saved by this kernel carries it (D68)."
+  (boot-volume-file "kernel-file" :kernel-file-name #xA8 #xB0 :kernel-file-end))
+
+(defun esp-stage-routine ()
+  "Reads \\warm.bundle to [RSP+#x78] (length) and [RSP+#x80] (address) (COLD.md 6.1: S1, staged in RAM)."
+  (boot-volume-file "esp-file" :warm-file-name #x78 #x80 :esp-none))
 
 (defun image-search-routine ()
   "Before ExitBootServices (R14 = boot services), for a kernel with an IMAGE-FILE: looks for that file
@@ -799,6 +1048,12 @@ configuration table under :IMAGE-HANDOFF-GUID instead, and sets [RSP+#xD8] to -1
     (mov :rax (@ (+ :rsi 8)))
     (mov (@ (+ :rsp #xB8)) :rax)
     (mov :qword (@ (+ :rsp #xD8)) -1)
+    ;; a checkpoint's image comes from a kernel that also says whether it is checked
+    (mov :rax (@ (+ :rsp #xC0)))
+    (cmp :qword (@ (+ :rax 24)) ,djos-constants:+image-in-place-version+)
+    (jb :image-search-done)
+    (mov :rax (@ (+ :rsi 16)))
+    (mov (@ (+ :rsp #x8040)) :rax)
     (jmp :image-search-done)
     (:label :image-handoff-next)
     (add :rsi 24)
@@ -846,42 +1101,31 @@ above the memory map, not the still firmware-owned static space. Clobbers flags.
       (pop :rdx) (pop :rax))))
 
 (defconstant +sls-read-chunk-bytes+ (* 64 1024 1024)
-  "The largest single ReadBlocks request SLS-IMAGE-ROUTINE makes for a packed checkpoint (D168).")
+  "The largest single ReadBlocks request SLS-IMAGE-ROUTINE makes for a checkpoint (D168).")
 
 (defconstant +sls-low-staging-bytes+ (* 512 1024 1024)
-  "The most an expanded checkpoint and its packed stream may take together to be staged below 4 GiB when
+  "The most a checkpoint, and the packed stream of an old one, may take to be staged below 4 GiB when
 there is room above (D204).  A larger one can leave too little low RAM for the DMA pool and the arena's start.")
 
-(defun sls-packed-start ()
-  "LAP for SLS-IMAGE-ROUTINE: RAX = where the packed stream is staged, above the page-rounded
-expanded image at [RSP+#x88], from the descriptor at RBX.  Clobbers only RAX and flags."
-  `((mov :rax (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
-    (add :rax ,+hw-page-mask+)
-    (and :rax ,(- +hw-page-bytes+))
-    (add :rax (@ (+ :rsp #x88)))))
-
-(defun sls-staging-pages ()
-  "LAP for SLS-IMAGE-ROUTINE: R8 = the pages for the page-rounded expanded image plus the packed
-stream, from the descriptor at RBX."
-  `((mov :r8 (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
-    (add :r8 ,+hw-page-mask+)
-    (and :r8 ,(- +hw-page-bytes+))
-    (add :r8 (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
-    (add :r8 ,+hw-page-mask+)
+(defun sls-staging-pages (&optional (slack 0))
+  "LAP for SLS-IMAGE-ROUTINE: R8 = the pages to stage the checkpoint in, from their size in bytes at [RSP+#xE8], and SLACK
+bytes more."
+  `((mov :r8 (@ (+ :rsp #xE8)))
+    (add :r8 ,(+ slack +hw-page-mask+))
     (shr :r8 ,+hw-page-shift+)))
 
 (defun sls-large-staging ()
-  "LAP for SLS-IMAGE-ROUTINE, with the descriptor at RBX: when the image and its packed stream take more
+  "LAP for SLS-IMAGE-ROUTINE: when the image, with the packed stream of an old checkpoint, takes more
 than +SLS-LOW-STAGING-BYTES+, allocates their pages at the top of the highest free memory above 4 GiB and
 goes to :SLS-ALLOCATED, their address at [RSP+#x88].  Falls through for a small image, or without room there.
 The address must be named: EDK2 looks in its default bins below 4 GiB first even when asked for the highest
-pages (D204).  The memory map goes to [RSP+#x2400], above the sectors that hold the descriptor."
+pages (D204).  The memory map goes to [RSP+#x2600], above the sectors that hold the descriptor."
   `(,@(sls-staging-pages)
     (cmp :r8 ,(ash +sls-low-staging-bytes+ (- +hw-page-shift+)))
     (jbe :sls-allocate-low)
-    (mov :qword (@ (+ :rsp #x28)) ,(- #x7F00 #x2400))
+    (mov :qword (@ (+ :rsp #x28)) ,(- #x7F00 #x2600))
     (lea :rcx (@ (+ :rsp #x28)))
-    (lea :rdx (@ (+ :rsp #x2400)))
+    (lea :rdx (@ (+ :rsp #x2600)))
     (lea :r8 (@ (+ :rsp #x30)))
     (lea :r9 (@ (+ :rsp #x38)))
     (lea :rax (@ (+ :rsp #x40)))
@@ -891,7 +1135,7 @@ pages (D204).  The memory map goes to [RSP+#x2400], above the sectors that hold 
     ,@(sls-staging-pages)
     (shl :r8 ,+hw-page-shift+)
     (xor :edi :edi)
-    (lea :rsi (@ (+ :rsp #x2400)))
+    (lea :rsi (@ (+ :rsp #x2600)))
     (mov :r9 (@ (+ :rsp #x28)))
     (add :r9 :rsi)
     (:label :sls-map-loop)
@@ -911,8 +1155,11 @@ pages (D204).  The memory map goes to [RSP+#x2400], above the sectors that hold 
     (jbe :sls-map-end)
     (mov :rcx :rax)
     (:label :sls-map-end)
+    ;; on a large page, and ending on the region's last one, where HEAP-EXTENT looks
+    (and :rcx ,(- +large-page-bytes+))
     (sub :rcx :r8)
     (jb :sls-map-next)
+    (and :rcx ,(- +large-page-bytes+))
     (cmp :rcx :rdx)
     (jb :sls-map-next)
     (cmp :rcx :rdi)
@@ -934,12 +1181,107 @@ pages (D204).  The memory map goes to [RSP+#x2400], above the sectors that hold 
     (jmp :sls-allocated)
     (:label :sls-allocate-low)))
 
+(defconstant +sls-attempt-offset+ (* 512 (- djos-constants:+sls-attempt-sector+ djos-constants:+sls-resume-sector+))
+  "Where the attempt sector is in SLS-IMAGE-ROUTINE's buffer, from the descriptor.")
+
+(defconstant +sls-check-piece-bytes+ (ash 1 20) "The bytes SLS-NOTE-OR-CHECK reads and checks at a time.")
+
+(defun sls-note-or-check ()
+  "LAP in SLS-IMAGE-ROUTINE, before the read, for a bank that is resumed where it is read.  Checking all of that image
+means touching all of its memory, which takes most of a restore, so the runtime checks the bank after the prompt, and
+the attempt sector says until then that nobody has.  When it says so already, the last boot from this checkpoint neither
+got that far nor ended properly: the bank is checked first, in pieces that are all read to the start of the image's
+place, so that only their memory is touched.  Leaves 3 or 1 in [RSP+#x8050], what [RSP+#x8040] is to be."
+  `((cmp :qword (@ (+ :rsp #xE0)) 0)
+    (jne :sls-read)
+    (mov :rax ,djos-constants:+sls-attempt-magic+)
+    (mov :r10d (@ (+ :rbx 508)))
+    (cmp (@ (+ :rbx ,+sls-attempt-offset+)) :rax)
+    (jne :sls-attempt)
+    (cmp (@ (+ :rbx ,(+ +sls-attempt-offset+ 8))) :r10)
+    (je :sls-check-bank)
+    (:label :sls-attempt)
+    (mov (@ (+ :rbx ,+sls-attempt-offset+)) :rax)
+    (mov (@ (+ :rbx ,(+ +sls-attempt-offset+ 8))) :r10)
+    (mov :rcx (@ (+ :rsp #x68)))
+    (mov :rax (@ (+ :rcx 8)))
+    (mov :edx (@ :rax))
+    (mov :r8d ,djos-constants:+sls-attempt-sector+)
+    (mov :r9d 512)
+    (lea :rax (@ (+ :rbx ,+sls-attempt-offset+)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (efi-call-checked (@ (+ :rcx 32)) :sls-check-bank)   ; WriteBlocks
+    (mov :qword (@ (+ :rsp #x8050)) 3)
+    (jmp :sls-checked)
+    ;; RDI: the offset in the bank, RSI: the bytes left, [RSP+#x8050]: the CRC-32 so far
+    (:label :sls-check-bank)
+    (xor :edi :edi)
+    (mov :rsi (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
+    (mov :qword (@ (+ :rsp #x8050)) 0)
+    (:label :sls-check-piece)
+    (mov :r8 :rdi)
+    (shr :r8 9)
+    (add :r8 ,djos-constants:+sls-image-lba+)
+    (cmp :dword (@ (+ :rbx 8)) 0)
+    (je :sls-check-lba)
+    (add :r8 ,djos-constants:+sls-image-sectors+)
+    (:label :sls-check-lba)
+    (lea :r9 (@ (+ :rsi 511)))
+    (and :r9 -512)
+    (cmp :r9 ,+sls-check-piece-bytes+)
+    (jbe :sls-check-size)
+    (mov :r9d ,+sls-check-piece-bytes+)
+    (:label :sls-check-size)
+    (mov :rcx (@ (+ :rsp #x68)))
+    (mov :rax (@ (+ :rcx 8)))
+    (mov :edx (@ :rax))
+    (mov :rax (@ (+ :rsp #x88)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (efi-call-checked (@ (+ :rcx 24)) :sls-free)
+    (mov :rcx :rsi)
+    (cmp :rcx ,+sls-check-piece-bytes+)
+    (jbe :sls-check-count)
+    (mov :ecx ,+sls-check-piece-bytes+)
+    (:label :sls-check-count)
+    (add :rdi :rcx)
+    (sub :rsi :rcx)
+    (mov :rax (@ (+ :rsp #x8050)))
+    (push :rsi)
+    (mov :rsi (@ (+ :rsp #x90)))        ; the image's place, one push further
+    (cmp :rcx 4)
+    (jb :sls-check-tail)
+    ;; the CRC so far goes on in the first four bytes, as in %EXTEND-IMAGE-CRC
+    (mov :edx (@ :rsi))
+    (xor :edx :eax)
+    (mov (@ :rsi) :edx)
+    (call :crc32)
+    (jmp :sls-check-next)
+    (:label :sls-check-tail)
+    (not :eax)
+    (call :crc-by-table)
+    (:label :sls-check-next)
+    (pop :rsi)
+    (mov (@ (+ :rsp #x8050)) :rax)
+    (test :rsi :rsi)
+    (jne :sls-check-piece)
+    (cmp :eax (@ (+ :rbx 16)))
+    (jne :sls-free)
+    (mov :qword (@ (+ :rsp #x8050)) 1)
+    (:label :sls-checked)
+    ,@(boot-stamp :check-checkpoint)
+    (:label :sls-read)))
+
 (defun sls-image-routine ()
   "Stage a committed listener continuation through EFI_BLOCK_IO_PROTOCOL before ExitBootServices.
 Use the memory-map buffer as aligned scratch before GetMemoryMap. Never trust arbitrary disk
-offsets or lengths. A handed-off or explicitly staged filesystem image takes precedence."
+offsets or lengths. A handed-off or explicitly staged filesystem image takes precedence.  The image is read to where it
+stays (D238); one that an older system packed (D145) is read above that and unpacked.  Sets [RSP+#x8040] to 1 for an
+image whose CRC-32 it has checked, which covers every byte, or to 3 for one that the runtime is still to check.
+Firmware that knows what to boot may have started no other disk (OVMF with a boot order, fast boot): without a
+checkpoint, every controller is connected and the search made once more.  [RSP+#x8048] says that this has been done."
   `((cmp :qword (@ (+ :rsp #xB8)) 0)
     (jne :sls-done)
+    (:label :sls-search)
     (mov :ecx 2)
     (lea :rdx (@ :block-io-guid))
     (xor :r8d :r8d)
@@ -973,7 +1315,7 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (jb :sls-next)
     (mov :edx (@ :rax))
     (xor :r8d :r8d)
-    (mov :r9d ,(* 512 (1+ djos-constants:+sls-resume-sector+)))
+    (mov :r9d ,(* 512 (1+ djos-constants:+sls-attempt-sector+)))
     (lea :rbx (@ (+ :rsp #x1100)))
     (and :rbx -4096)
     (mov (@ (+ :rsp #x20)) :rbx)
@@ -996,11 +1338,9 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (cmp :eax (@ (+ :rbx 508)))
     (jne :sls-next)
     ;; D168: RBX (nonvolatile) holds the descriptor from here on: bank u32 +8, CRC u32 +16,
-    ;; codec u32 +24, expanded length u64 +32, stored length u64 +40.  Only LZ streams.
+    ;; codec u32 +24, expanded length u64 +32, stored length u64 +40
     (cmp :dword (@ (+ :rbx 8)) 1)
     (ja :sls-next)
-    (cmp :dword (@ (+ :rbx ,djos-constants:+sls-codec-offset+)) ,djos-constants:+sls-lz-codec+)
-    (jne :sls-next)
     (mov :r8 (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
     (cmp :r8 512)
     (jb :sls-next)
@@ -1013,11 +1353,28 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (mov :rcx ,djos-constants:+sls-bank-bytes+)
     (cmp :rax :rcx)
     (ja :sls-next)
-    ;; Pages for the page-rounded image plus the packed stream above it: above 4 GiB for a large
+    ;; [RSP+#xE0]: where in the pages the stored bytes go: at their start, or packed ones above the page-rounded
+    ;; image.  [RSP+#xE8]: the bytes of both
+    (mov :qword (@ (+ :rsp #xE0)) 0)
+    (cmp :dword (@ (+ :rbx ,djos-constants:+sls-codec-offset+)) ,djos-constants:+sls-raw-codec+)
+    (jne :sls-packed)
+    (cmp :rax :r8)
+    (jne :sls-next)
+    (jmp :sls-sized)
+    (:label :sls-packed)
+    (cmp :dword (@ (+ :rbx ,djos-constants:+sls-codec-offset+)) ,djos-constants:+sls-lz-codec+)
+    (jne :sls-next)
+    (add :r8 ,+hw-page-mask+)
+    (and :r8 ,(- +hw-page-bytes+))
+    (mov (@ (+ :rsp #xE0)) :r8)
+    (:label :sls-sized)
+    (add :rax (@ (+ :rsp #xE0)))
+    (mov (@ (+ :rsp #xE8)) :rax)
+    ;; The pages: above 4 GiB for a large
     ;; image if there is room, else below 4 GiB if the firmware has them, else anywhere under the
     ;; identity map (PAGE-TABLE-SETUP maps the image).
     ,@(sls-large-staging)
-    ,@(sls-staging-pages)
+    ,@(sls-staging-pages +large-page-mask+)
     (mov :eax #xFFFFFFFF)
     (mov (@ (+ :rsp #x88)) :rax)
     (mov :ecx 1)
@@ -1026,7 +1383,7 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (efi-call-checked bs-allocate-pages :sls-allocate-high)
     (jmp :sls-allocated)
     (:label :sls-allocate-high)
-    ,@(sls-staging-pages)
+    ,@(sls-staging-pages +large-page-mask+)
     (mov :rax ,(1- +high-map-limit+))
     (mov (@ (+ :rsp #x88)) :rax)
     (mov :ecx 1)
@@ -1034,18 +1391,23 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (lea :r9 (@ (+ :rsp #x88)))
     (efi-call-checked bs-allocate-pages :sls-next)
     (:label :sls-allocated)
-    ;; Read the packed stream in chunks of at most +SLS-READ-CHUNK-BYTES+ (firmware drivers
+    (mov :rax (@ (+ :rsp #x88)))         ; on a large page: :IMAGE-PLACE
+    (add :rax ,+large-page-mask+)
+    (and :rax ,(- +large-page-bytes+))
+    (mov (@ (+ :rsp #x88)) :rax)
+    ,@(boot-stamp :find-checkpoint)
+    ,@(sls-note-or-check)
+    ;; Read the stored bytes in chunks of at most +SLS-READ-CHUNK-BYTES+ (firmware drivers
     ;; need not take a multi-GiB request): RDI the next destination, RSI the bytes left.
-    ,@(sls-packed-start)
-    (mov :rdi :rax)
+    (mov :rdi (@ (+ :rsp #x88)))
+    (add :rdi (@ (+ :rsp #xE0)))
     (mov :rsi (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
     (add :rsi 511)
     (and :rsi -512)
-    ,@(boot-stamp :find-checkpoint)
     (:label :sls-read-chunk)
-    ,@(sls-packed-start)
     (mov :r8 :rdi)
-    (sub :r8 :rax)
+    (sub :r8 (@ (+ :rsp #x88)))
+    (sub :r8 (@ (+ :rsp #xE0)))
     (shr :r8 9)
     (add :r8 ,djos-constants:+sls-image-lba+)
     (cmp :dword (@ (+ :rbx 8)) 0)
@@ -1071,11 +1433,13 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (sub :rsi :rax)
     (jne :sls-read-chunk)
     ,@(boot-stamp :read-checkpoint)
+    (cmp :qword (@ (+ :rsp #xE0)) 0)
+    (je :sls-staged)
     ;; Unpack from the stream above the page-rounded destination.  The CRC covers the real bytes.
     (mov :rdi (@ (+ :rsp #x88)))
     (mov :rcx (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
-    ,@(sls-packed-start)
-    (mov :rsi :rax)
+    (mov :rsi :rdi)
+    (add :rsi (@ (+ :rsp #xE0)))
     (mov :r8 (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
     (add :r8 :rsi)
     (lea :r9 (@ (+ :rdi :rcx)))
@@ -1126,32 +1490,72 @@ offsets or lengths. A handed-off or explicitly staged filesystem image takes pre
     (mov :rsi (@ (+ :rsp #x88)))
     (mov :rcx (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
     (call :crc32)
-    ,@(boot-stamp :check-checkpoint)
     (cmp :eax (@ (+ :rbx 16)))
     (jne :sls-free)
+    (mov :qword (@ (+ :rsp #x8050)) 1)
+    (:label :sls-staged)
+    (mov :rax (@ (+ :rsp #x8050)))
+    (mov (@ (+ :rsp #x8040)) :rax)
     (mov :rax (@ (+ :rsp #x88)))
     (mov (@ (+ :rsp #xC0)) :rax)
     (mov :rax (@ (+ :rbx ,djos-constants:+sls-expanded-length-offset+)))
     (mov (@ (+ :rsp #xB8)) :rax)
-    ;; Above 4 GiB, give the packed stream's pages back: MAP-LISP-HEAP then finds free memory on both
+    ;; Above 4 GiB, give a packed stream's pages back: MAP-LISP-HEAP then finds free memory on both
     ;; sides of the image, in this kernel or in the image's own (D206).
     (mov :rax #x100000000)
     (cmp (@ (+ :rsp #x88)) :rax)
     (jb :sls-free)
-    ,@(sls-packed-start)
-    (mov :rcx :rax)
+    (cmp :qword (@ (+ :rsp #xE0)) 0)
+    (je :sls-free)
+    (mov :rcx (@ (+ :rsp #x88)))
+    (add :rcx (@ (+ :rsp #xE0)))
     (mov :rdx (@ (+ :rbx ,djos-constants:+sls-packed-length-offset+)))
     (add :rdx ,+hw-page-mask+)
     (shr :rdx ,+hw-page-shift+)
     (call bs-free-pages)
     (jmp :sls-free)
     (:label :sls-none)
+    (cmp :qword (@ (+ :rsp #x8048)) 0)
+    (jne :sls-searched)
+    (mov :rcx (@ (+ :rsp #xD0)))
+    (call bs-free-pool)
+    (:label :sls-not-found)
+    (cmp :qword (@ (+ :rsp #x8048)) 0)
+    (jne :sls-no-disks)
+    (mov :qword (@ (+ :rsp #x8048)) 1)
+    ;; LocateHandleBuffer(AllHandles, NULL, NULL, &count, &handles)
+    (xor :ecx :ecx)
+    (xor :edx :edx)
+    (xor :r8d :r8d)
+    (lea :r9 (@ (+ :rsp #xC8)))
+    (lea :rax (@ (+ :rsp #xD0)))
+    (mov (@ (+ :rsp #x20)) :rax)
+    (efi-call-checked bs-locate-handle-buffer :sls-no-disks)
+    (xor :esi :esi)
+    (:label :sls-connect)
+    (cmp :rsi (@ (+ :rsp #xC8)))
+    (jae :sls-connected)
+    ;; ConnectController(handle, NULL, NULL, recursive); most handles are no controllers, and it refuses them
+    (mov :rcx (@ (+ :rsp #xD0)))
+    (lea :rax (@ (* :rsi 8)))
+    (mov :rcx (@ (+ :rcx :rax)))
+    (xor :edx :edx)
+    (xor :r8d :r8d)
+    (mov :r9d 1)
+    (call bs-connect-controller)
+    (add :rsi 1)
+    (jmp :sls-connect)
+    (:label :sls-connected)
+    (mov :rcx (@ (+ :rsp #xD0)))
+    (call bs-free-pool)
+    (jmp :sls-search)
+    (:label :sls-searched)
     ,@(boot-stamp :find-checkpoint)
     (:label :sls-free)
     (mov :rcx (@ (+ :rsp #xD0)))
     (call bs-free-pool)
     (jmp :sls-done)
-    (:label :sls-not-found)
+    (:label :sls-no-disks)
     ,@(boot-stamp :find-checkpoint)
     (:label :sls-done)))
 
@@ -1178,9 +1582,10 @@ kernel's own file, and goes to :PE-CORE-FOUND: no warm bundle is staged and no v
 kernel it was saved under, its last frame (D68).  When that kernel is not this one (the CRC-32 and
 length of the kernel's own file at [RSP+#xA8]/[RSP+#xB0] differ), this kernel starts it from memory
 (LoadImage, StartImage on a stack of its own) and hands it the staged image through the configuration
-table (:IMAGE-HANDOFF-GUID, [RSP+#xE0]/[RSP+#xE8]); it does not come back.  A kernel that was handed
+table (:IMAGE-HANDOFF-GUID, [RSP+#xF0]-[RSP+#x100]); it does not come back.  A kernel that was handed
 the image ([RSP+#xD8] = -1) takes that frame as its own file.  If the image's kernel does not start,
-this kernel goes on, and genesis decides about the image.  Uses [RSP+#xE0]-[RSP+#xF8]."
+this kernel goes on, and genesis decides about the image.  Goes to :ESP-NONE, past the warm bundle's staging, when the
+image is sure to boot.  Uses [RSP+#xE0]-[RSP+#x100]."
   `((cmp :qword (@ (+ :rsp #xB8)) 0)
     (je :image-kernel-done)
     (mov :rsi (@ (+ :rsp #xC0)))
@@ -1230,7 +1635,7 @@ this kernel goes on, and genesis decides about the image.  Uses [RSP+#xE0]-[RSP+
     (mov (@ (+ :rsp #xB0)) :rax)
     (mov :rax (@ (+ :rsp #xE8)))
     (mov (@ (+ :rsp #xA8)) :rax)
-    (jmp :image-kernel-done)
+    (jmp :image-kernel-same)
     (:label :image-kernel-compare)
     (mov :rcx (@ (+ :rsp #xA8)))
     (test :rcx :rcx)
@@ -1240,10 +1645,12 @@ this kernel goes on, and genesis decides about the image.  Uses [RSP+#xE0]-[RSP+
     (mov :rsi (@ (+ :rsp #xB0)))
     (call :crc32)
     (cmp :rax (@ (+ :rsp #xF8)))
-    (je :image-kernel-done)
+    (je :image-kernel-same)
     (:label :image-kernel-start)
     (uart-message :image-kernel-starting)
-    ;; the image's address and length, for the configuration table
+    ;; the image's address and length and whether it is checked, for the configuration table
+    (mov :rax (@ (+ :rsp #x8040)))
+    (mov (@ (+ :rsp #x100)) :rax)
     (mov :rax (@ (+ :rsp #xC0)))
     (mov (@ (+ :rsp #xF0)) :rax)
     (mov :rax (@ (+ :rsp #xB8)))
@@ -1285,12 +1692,21 @@ this kernel goes on, and genesis decides about the image.  Uses [RSP+#xE0]-[RSP+
     (call bs-install-configuration-table)
     (:label :image-kernel-failed)
     (uart-message :image-kernel-failure)
+    (jmp :image-kernel-done)
+    ;; Nothing can keep genesis from booting a checked image under its own kernel, so no bundle is staged for it; nor for
+    ;; one that another kernel handed over, or in this kernel's own file, where no bundle is expected
+    (:label :image-kernel-same)
+    (cmp :qword (@ (+ :rsp #x8040)) 0)
+    (jne :esp-none)
+    (cmp :qword (@ (+ :rsp #xD8)) -1)
+    (je :esp-none)
     (:label :image-kernel-done)))
 
 (defun boot-info-setup ()
   "Right after ExitBootServices, in every build: writes the boot information block (*BOOT-INFO*) from
 the warm bundle's length and address at [RSP+#x78] and [RSP+#x80] and the image's at [RSP+#xB8] and
-[RSP+#xC0], with the CRC-32 of each."
+[RSP+#xC0], with the CRC-32 of the bundle.  Flags bit 2 says that genesis need not check the image's CRC-32s, bit 3 that
+the runtime is to check the bank (D238)."
   `((mov :rdi ,*boot-info*)
     (mov :rax ,*boot-info-magic*)
     (mov (@ :rdi) :rax)
@@ -1324,15 +1740,11 @@ the warm bundle's length and address at [RSP+#x78] and [RSP+#x80] and the image'
     (mov :rax (@ ,(+ *boot-info* 24)))
     (serial-decimal :warm-staged-bytes)
     (:label :boot-info-image)
-    (mov :rcx (@ ,(+ *boot-info* 64)))
-    (test :rcx :rcx)
+    (cmp :qword (@ ,(+ *boot-info* 64)) 0)
     (je :boot-info-done)
-    (mov :rsi (@ ,(+ *boot-info* 56)))
-    (call :crc32)
-    ,@(boot-stamp :image-crc)
-    (mov :rdi ,*boot-info*)
-    (mov (@ (+ :rdi 72)) :rax)
-    (or :qword (@ (+ :rdi 40)) 2)
+    (mov :rax (@ (+ :rsp #x8040)))
+    (lea :rax (@ (+ (* :rax 4) 2)))
+    (or (@ ,(+ *boot-info* 40)) :rax)
     (serial-message :image-staged)
     (mov :rax (@ ,(+ *boot-info* 64)))
     (serial-decimal :warm-staged-bytes)

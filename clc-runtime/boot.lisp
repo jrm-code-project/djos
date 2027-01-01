@@ -255,6 +255,22 @@ Cons and intern pop two values: car and cdr, or symbol and package names."
       (%mem-set8 last byte)
       (uart-byte byte))))
 
+(defun serial-flush (held)
+  "Send COM1 the HELD bytes of the console block's :UART-LINE, and return 0, how many it holds then."
+  (%uart-send (+ (console-block) #.(djos-constants:console-offset :uart-line)) held)
+  0)
+
+(defun serial-hold (byte held)
+  "Put BYTE, after a CR if it is a bare LF, behind the HELD bytes of :UART-LINE, and return how many it holds then: none if
+they had to be sent.  Everything held must be sent (SERIAL-FLUSH) before another thread may write."
+  (let* ((block (console-block)) (line (+ block #.(djos-constants:console-offset :uart-line)))
+         (last (+ block #.(djos-constants:console-offset :last-output))))
+    (if (and (= byte 10) (not (= (%mem-ref8 last) 13)))
+        (progn (%mem-set8 (+ line held) 13) (setq held (+ held 1))))
+    (%mem-set8 (+ line held) byte)
+    (%mem-set8 last byte)
+    (if (< (+ held 2) #.djos-constants:+uart-line-bytes+) (+ held 1) (serial-flush (+ held 1)))))
+
 (defun bootstrap-write-char (character)
   "Emit one diagnostic byte without allocating, even during image installation."
   (let ((byte (logand (char-code character) 255)) (flags (console-flags)))
@@ -262,11 +278,17 @@ Cons and intern pop two values: car and cdr, or symbol and package names."
   character)
 
 (defun bootstrap-write-string (s)
-  "Emit simple string S through the bootstrap character writer and return S."
-  (let ((n (%string-length s)) (i 0))
+  "Emit simple string S as BOOTSTRAP-WRITE-CHAR does its characters, but many at once, and return S."
+  (let ((n (%string-length s)) (i 0) (held 0) (flags (console-flags)))
     (tagbody
      next
-       (if (%fx< i n) (progn (bootstrap-write-char (schar s i)) (setq i (%fx+ i 1)) (go next))))
+       (if (%fx< i n)
+           (progn (if (= (logand flags 9) 9)
+                      (setq held (serial-hold (logand (char-code (schar s i)) 255) held))
+                      (bootstrap-write-char (schar s i)))
+                  (setq i (%fx+ i 1))
+                  (go next))))
+    (serial-flush held)
     s))
 
 ;;; ---- the error handler of the runtime routines (until the condition system replaces it)

@@ -195,11 +195,11 @@ graphics output protocol.  Leaves the image handle in R13, boot services in R14 
     (:global :efi-main)
     (:label :efi-main)
     (cli)
-    (sub :rsp #x8048)
+    (sub :rsp #x8058)
     (mov :r13 :rcx)                    ; ImageHandle
     (mov :r15 :rdx)                    ; EFI_SYSTEM_TABLE
     ,@(boot-stamp :entry)
-    ,@(mapcar (lambda (offset) `(mov :qword (@ (+ :rsp ,offset)) 0)) (integer-range #x8008 #x8040 8))
+    ,@(mapcar (lambda (offset) `(mov :qword (@ (+ :rsp ,offset)) 0)) (integer-range #x8008 #x8050 8))
     (call :serial-init)
     (uart-message :banner)
     (mov :r14 (@ (+ :r15 #x60)))       ; EFI_BOOT_SERVICES
@@ -212,6 +212,7 @@ graphics output protocol.  Leaves the image handle in R13, boot services in R14 
     (:alias bs-load-image (@ (+ :r14 #xC8)))
     (:alias bs-start-image (@ (+ :r14 #xD0)))
     (:alias bs-exit-boot-services (@ (+ :r14 #xE8)))
+    (:alias bs-connect-controller (@ (+ :r14 #x108)))
     (:alias bs-locate-handle-buffer (@ (+ :r14 #x138)))
     (:alias bs-locate-protocol (@ (+ :r14 #x140)))
     ;; EFI_SIMPLE_FILE_SYSTEM_PROTOCOL and EFI_FILE_PROTOCOL take This in RCX.
@@ -455,8 +456,48 @@ region, R15 = the boot heap's start, [RSP+#x98] its limit and [RSP+#x90] the AP 
     (add :r15 ,+hw-page-mask+)
     (and :r15 ,(- +hw-page-bytes+))))
 
+(defun clean-page-cards ()
+  "LAP: mark the cards of the 2 MiB heap page at RDI clean.  Clobbers RAX, RCX and RDI."
+  `((shr :rdi ,+card-shift+)
+    (mov :rax ,(djos-constants:biased-card-table-base djos-constants:+card-table-base+
+                                                      djos-constants:+dynamic-space-start+))
+    (add :rdi :rax)
+    (mov :rax ,(* djos-constants:+card-clean+ #x0101010101010101))
+    (mov :ecx ,(/ +large-page-bytes+ +card-bytes+ 8))
+    (cld)
+    (rep (stos :qword))))
+
+(defun bootstrap-pages-setup ()
+  "LAP: clean the cards of the pages where the halves of generations 0 and 1 begin, which the bootstrap thread allocates
+in, and mark the pages with bit 10 for :HEAP-RESERVE.  Every other page's cards are cleaned at its first touch (D238): a
+large machine's card table has tens of MiB."
+  `((lea :rsi (@ (+ :rbx ,+gc-table+)))
+    (mov :r9d 2)
+    (:label :bootstrap-generation)
+    (mov :r8 (@ (+ :rsi ,+gen-cons-free+)))
+    (call :bootstrap-page)
+    (add :r8 ,+large-page-bytes+)
+    (call :bootstrap-page)
+    (mov :r8 (@ (+ :rsi ,+gen-vector-free+)))
+    (call :bootstrap-page)
+    (add :r8 ,+large-page-bytes+)
+    (call :bootstrap-page)
+    (add :rsi ,+gen-bytes+)
+    (dec :r9d)
+    (jne :bootstrap-generation)
+    (jmp :bootstrap-pages-done)
+    (:label :bootstrap-page)
+    (mov :rdi :r8)
+    (and :rdi ,(- +large-page-bytes+))
+    ,@(clean-page-cards)
+    (mov :rcx :r8)
+    (call :identity-pde)
+    (or :qword (@ :rax) #x400)
+    (ret)
+    (:label :bootstrap-pages-done)))
+
 (defun arena-setup (console large-pool nursery-base)
-  "Bound the arena to [R13, R14), build the page tables, map the Lisp heap and clean the card table.  A LARGE-POOL of DMA
+  "Bound the arena to [R13, R14), build the page tables and map the Lisp heap.  A LARGE-POOL of DMA
 memory lies between static space and NURSERY-BASE."
   `(,@(when console (console-setup))
     ;; arena = [ARENA_BASE, end of its region, at most 4 GiB): R13 = allocation pointer, R14 = limit
@@ -477,14 +518,7 @@ memory lies between static space and NURSERY-BASE."
           (mov :qword ,(console :dma-next) ,djos-constants:+arena-base+)
           (mov :qword ,(console :dma-limit) ,nursery-base)))
     ,@(page-table-setup)
-    ,@(map-lisp-heap nursery-base)
-    (mov :rcx :r14)
-    (sub :rcx :r13)
-    (shr :rcx ,djos-constants:+card-shift+)   ; bytes = cards
-    (mov :rdi ,djos-constants:+card-table-base+)
-    (shr :rcx 3)
-    (mov :rax ,(* djos-constants:+card-clean+ #x0101010101010101))
-    ,@(djos-sysraw:intrinsic-template :fill-words)))
+    ,@(map-lisp-heap nursery-base)))
 
 (defun static-objects-setup ()
   "Write NIL, T and the static roots."
@@ -554,6 +588,7 @@ memory lies between static space and NURSERY-BASE."
                    (mov :qword (@ (+ :rbx ,(gc-entry generation +gen-collections+))) 0)
                    (add :rcx :rdx)))
                '(0 1 2 3 4) '(1 2 2 1 1))
+    ,@(bootstrap-pages-setup)
     (mov :r14 (@ (+ :rbx ,(gc-entry +nursery+ +gen-vector-free+))))   ; cons limit = middle of the nursery
    ))
 

@@ -99,13 +99,15 @@ time any Lisp code does."
 ;;; u32 data length, the name, the data, and zeros to a multiple of 8 bytes
 
 (defun initrd-files ()
-  "The files of the staged initrd: a list of (name address length)."
+  "The files of the initrd: a list of (name address length).  The boot of an image stages none (D238); it is read from
+the boot volume then."
   (multiple-value-bind (base length) (staged-bundle)
-    (unless base (error "No initrd was staged from the boot volume."))
+    (if base
+        (unless (= (%memory-crc32 base length) (%mem-ref32 (+ (boot-info-address) 32)))
+          (error "The initrd fails its CRC-32."))
+        (multiple-value-setq (base length) (and (fboundp 'volume-bundle) (funcall 'volume-bundle))))
+    (unless base (error "No initrd was staged from the boot volume, and no mounted volume holds one."))
     (unless (string= (%memory-string base 8) "DJOSINRD") (error "The staged bundle is not an initrd."))
-    (let ((info (boot-info-address)))
-      (unless (= (%memory-crc32 base length) (%mem-ref32 (+ info 32)))
-        (error "The initrd fails its CRC-32.")))
     (let ((count (%mem-ref32 (+ base 12))) (p (+ base 16)) (files '()))
       (dotimes (i count (nreverse files))
         (let* ((name-length (%mem-ref32 p)) (data-length (%mem-ref32 (+ p 4)))
@@ -421,6 +423,18 @@ with its own code: DMA pages are no-execute."
     (when (zerop a) (error "The DMA pool has no room for the hypercall page."))
     (logand (+ a #.djos-constants:+hw-page-mask+) (lognot #.djos-constants:+hw-page-mask+))))
 
+(defun code-physical-address (address)
+  "The physical address behind ADDRESS in code memory.  Its 2 MiB page need not have the frame at the same offset as
+others do: a restored checkpoint's code has the frames it was read to (D238)."
+  (let ((table (%lap () (:rax :raw) (mov :rax :cr3))))
+    (flet ((entry (shift)
+             (logand (%word (+ (logandc2 table #.djos-constants:+hw-page-mask+) (* 8 (ldb (byte 9 shift) address))))
+                     #.djos-constants:+pte-frame-mask+)))
+      (setq table (entry #.djos-constants:+pml4-shift+))
+      (setq table (entry #.djos-constants:+pdpt-shift+))
+      (+ (logandc2 (entry 21) #.djos-constants:+large-page-mask+)
+         (logand address #.djos-constants:+large-page-mask+)))))
+
 (defun hyperv? ()
   "True on a Microsoft hypervisor with the SynIC and hypercall MSRs."
   (and (logbitp 31 (%cpuid 1 0 2))
@@ -442,7 +456,8 @@ page is enabled."
     (setq *hv-siefp* siefp)
     (%wrmsr (hv-msr 1) 0 0)
     (%wrmsr (hv-msr 0) #xC4000000 1)                 ; open source, OS type #x44 ("D")
-    (%wrmsr (hv-msr 1) 0 (logior *hv-hypercall* 1))
+    (let ((physical (code-physical-address *hv-hypercall*)))
+      (%wrmsr (hv-msr 1) (ash physical -32) (logior (logand physical #xFFFFFFFF) 1)))
     (%wrmsr (hv-msr 128) 0 0)                        ; SCONTROL off while set up
     (%wrmsr (hv-msr 131) 0 (logior *hv-simp* 1))    ; SIMP
     (%wrmsr (hv-msr 130) 0 (logior siefp 1))         ; SIEFP
@@ -837,7 +852,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (when (and boot-setup (fboundp boot-setup))
       (boot-step "Quicklisp setup" boot-setup)
       (%mem-set64 #.(djos-constants:boot-stamp-address :quicklisp) (read-tsc))))
-  (boot-step "network" (lambda () (unless (network-status) (network-start))))
+  (boot-step "network" (lambda () (unless (network-status) (network-start :wait nil))))
   ;; the host's USB device that the launcher asked for (usbip.lisp, D211)
   (boot-step "USB" 'usbip-boot-attach)
   (setq *listener-frame* (cons (%frame-pointer) (%thread-block-address)))
@@ -913,9 +928,9 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*keystate*) (*scancode-prefix* . 0) (*kernel-input-event-queue*) (*input-bytes*)
     (*scrollback*) (*scrollback-next* . 0) (*scrollback-count* . 0) (*console-view* . 0)
     (*console-redirected*) (*console-changed*) (*w-desktop*)
-    (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*) (*listener-colored*)
+    (*console-cursor-waits*) (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*) (*listener-colored*)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
-    (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*intx-vectors*)
+    (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*pci-functions* . :unknown) (*bank-check*) (*volume-bundle*) (*fw-cfg-buffer* . 0) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*) (*environment*)
     (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*store-base*) (*store*) (*sls*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
     (*console-tty*) (*page-cache*) (*page-cache-count* . 0) (*page-cache-hits* . 0) (*fill-space*)
@@ -1047,6 +1062,35 @@ what the restoring system has allocated by then (D207)."
       (error "The heap is too full for a checkpoint: ~D MiB live in one half, and at most ~D MiB can be restored with this much memory.  The previous checkpoint is unchanged.  Free some data, or start the machine with more memory."
              (ceiling used 1048576) (floor limit 1048576)))))
 
+(defun in-place-frames (conses cons-bytes vectors vector-bytes header-bytes units)
+  "What an image of version 4 (D238) has besides one of version 3, as a list: its header's size with the zeros that put
+the conses at their address modulo 2 MiB when the image starts at a multiple of it, the sizes of the paddings that do
+the same for the vectors and the code, and the (address size) of the code of all UNITS and of the vectors' first-object words.
+Each of the three begins on a large page that nothing before it is on: the rest of the page a heap half ends on is free
+heap once it is mapped, and the start of the code's first page is free code memory."
+  (flet ((gap (position address)
+           (- (+ (round-up position #.djos-constants:+large-page-bytes+) (logand address #.djos-constants:+large-page-mask+))
+              position)))
+    (let* ((frame #.djos-constants:+lfb-header-bytes+)
+           ;; code is given out downwards from the end of a large page, where the first unit's ends
+           (code (fold-left (lambda (low unit) (min low (first unit))) (first (first units)) units))
+           (code-bytes (- (round-up (+ (first (first units)) (second (first units))) #.djos-constants:+large-page-bytes+) code))
+           (header (+ header-bytes (gap (+ frame header-bytes frame) conses)))
+           (cons-end (+ frame header frame cons-bytes))
+           (vector-padding (gap (+ cons-end frame frame) vectors))
+           (vector-end (+ cons-end frame vector-padding frame vector-bytes))
+           (code-padding (gap (+ vector-end frame frame) code))
+           (table (%word #.(+ (djos-constants:static-address :gc-state) 16)))
+           (card (ceiling vectors #.(ash 1 djos-constants:+card-shift+)))
+           (cards (max 0 (- (ceiling (+ vectors vector-bytes) #.(ash 1 djos-constants:+card-shift+)) card))))
+      (list header vector-padding code-padding (list code code-bytes) (list (+ table (* 8 card)) (* 8 cards))))))
+
+(defun write-padding (emit index size)
+  "EMIT frame INDEX of an image: SIZE zeros."
+  (let ((zeros (zero-octets size)))
+    (funcall emit (frame-header index size (crc32 zeros)))
+    (funcall emit zeros)))
+
 (defun %write-image (pathname snapshot executable)
   "With SNAPSHOT leased, write to PATHNAME: a header, a frame per heap half, then the object of
 each unit.  When the kernel read its own EFI
@@ -1054,20 +1098,23 @@ file at boot (boot information version 3, +80 and +88), the image is of version 
 its last frame, so the image boots under the kernel it was saved with (D68); otherwise version 2.
 With EXECUTABLE the file is that kernel's PE file with the image as its last section
 (EXECUTABLE-KERNEL, D100), bootable by itself. PATHNAME may also be a checkpoint sink; the heap must then fit when this machine
-restores it (CHECK-CHECKPOINT-HEAP). Return the length."
+restores it (CHECK-CHECKPOINT-HEAP), and with a kernel the image is of version 4 (+IMAGE-IN-PLACE-VERSION+, D238). Return the
+length."
   (let* ((heap (%memory-bytes snapshot #.djos-constants:+snapshot-header-bytes+))
          (units (image-units))
          (static (static-space-base))
          (boot (%word (+ static #.(djos-constants:static-offset :boot-member-count))))
          (members (+ boot (length units)))
          (extra (+ #.djos-constants:+image-header-bytes+ (* #.djos-constants:+image-member-bytes+ members)))
-         (header (zero-octets (+ extra 16)))
          (info (boot-info-address))
          (kernel (if (>= (%word (+ info 8)) 3) (%word (+ info 80)) 0))
-         (kernel-length (if (zerop kernel) 0 (%word (+ info 88)))))
+         (kernel-length (if (zerop kernel) 0 (%word (+ info 88))))
+         (in-place (and (functionp pathname) units (plusp kernel-length)
+                        (in-place-frames (u64 heap 0) (u64 heap 8) (u64 heap 16) (u64 heap 24) (+ extra 40) units)))
+         (header (zero-octets (if in-place (first in-place) (+ extra 16)))))
     (when (functionp pathname) (check-checkpoint-heap (max (u64 heap 8) (u64 heap 24))))
     (dotimes (i 8) (setf (aref header i) (char-code (char "DJOSCORE" i))))
-    (put-u64 header 8 (if (zerop kernel-length) 2 3))
+    (put-u64 header 8 (cond (in-place #.djos-constants:+image-in-place-version+) ((zerop kernel-length) 2) (t 3)))
     (put-u64 header 16 boot)
     (put-u64 header 24 members)
     ;; the heap's extents and the static root slots, as the snapshot recorded them
@@ -1094,7 +1141,15 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
     (put-u64 header extra (%word (+ static #.(djos-constants:static-offset :tls-next))))
     (put-u64 header (+ extra 8)
               (%word (+ static #.(+ (djos-constants:static-offset :gc-state) djos-constants:+gc-count-offset+))))
+    (when in-place
+      (destructuring-bind (address size) (fourth in-place)
+        (put-u64 header (+ extra 16) address)
+        (put-u64 header (+ extra 24) size))
+      (put-u64 header (+ extra 32) (%word #.(djos-constants:static-address :export-thunks))))
     (let* ((length (+ #.(* 3 djos-constants:+lfb-header-bytes+) (length header) (u64 heap 8) (u64 heap 24)
+                       (let ((sum 0))
+                         (dolist (frame (rest in-place) sum)
+                           (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (if (consp frame) (second frame) frame)))))
                        (let ((sum 0)) (dolist (unit units sum) (setq sum (+ sum #.djos-constants:+lfb-header-bytes+ (fourth unit)))))
                        (if (zerop kernel-length) 0 (+ #.djos-constants:+lfb-header-bytes+ kernel-length)))))
       (multiple-value-bind (prefix padding)
@@ -1113,13 +1168,23 @@ restores it (CHECK-CHECKPOINT-HEAP). Return the length."
                            (funcall emit (frame-header index size (%mem-ref32 (+ snapshot crc-offset))))
                            (funcall emit :snapshot (u64 heap offset) size))))
                   (write-half 1 0 160)
-                  (write-half 2 16 168))
-                (let ((index 3))
+                  (when in-place (write-padding emit 2 (second in-place)))
+                  (write-half (if in-place 3 2) 16 168))
+                (when in-place
+                  (write-padding emit 4 (third in-place))
+                  (let ((index #.djos-constants:+image-in-place-code-frame+))
+                    (dolist (range (nthcdr 3 in-place))
+                      (destructuring-bind (address size) range
+                        (funcall emit (frame-header index size (%kernel-crc32 address size)))
+                        (funcall emit nil address size))
+                      (incf index))))
+                (let* ((first (if in-place #.djos-constants:+image-in-place-unit-frame+ #.djos-constants:+image-unit-frame+))
+                       (index first))
                   (dolist (unit units)
                     (destructuring-bind (code size object length) unit
                       (declare (ignore code size))
                       (let ((entry (+ #.djos-constants:+image-header-bytes+
-                                      (* #.djos-constants:+image-member-bytes+ (+ boot (- index 3))))))
+                                      (* #.djos-constants:+image-member-bytes+ (+ boot (- index first))))))
                         (funcall emit (frame-header index length (little-endian-u32 header (+ entry 16)))))
                       (funcall emit nil object length)
                       (incf index)))

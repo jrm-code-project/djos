@@ -249,6 +249,14 @@ pointer in RSI and byte count in RCX to GENERIC-CRC32, returning its unsigned re
         '(pop :r8) '(pop :rsi) '(pop :rdx))
   (pa-end) (single ctx))
 
+(defprim djos-system::%uart-send (2) (args ctx)
+  "Send COM1 the COUNT bytes at ADDRESS, which is outside the heap, and return NIL."
+  (cg-args args)
+  (emit '(push :rdx) '(push :rsi)
+        '(sar :rax 1) '(sar :rcx 1) '(mov :rsi :rax) '(call :generic-uart-send)
+        '(pop :rsi) '(pop :rdx) `(mov :eax ,+nil+))
+  (single ctx))
+
 (defprim djos-system::%octets-crc32 (3) (args ctx)
   "Compute the kernel CRC-32 over octets from START inclusive to END exclusive. The caller checks
 0 <= START <= END <= length. Keep the interior data pointer pseudo-atomic throughout the call."
@@ -547,6 +555,16 @@ supplies a saved address and byte count within one 2 MiB leaf. NIL means lease l
           '(pop :rsi) '(pop :rdi) '(pop :rdx)))
   (pa-end)
   (single ctx))
+
+(defprim djos-system::%code-map (3) (args ctx)
+  "Map code memory that %CODE-ALLOCATE has just returned, its address and byte count, onto the frames that hold a copy of
+its contents at the third argument, an address that is the same modulo 2 MiB (D238)."
+  (cg-args args) (pa-begin)
+  (emit '(push :rdx) '(push :rdi) '(push :rsi)
+        '(sar :rax 1) '(sar :rcx 1) '(sar :r9 1) '(mov :rsi :r9) '(call :generic-code-map)
+        '(pop :rsi) '(pop :rdi) '(pop :rdx))
+  (emit `(mov :rax ,djos-constants:+nil-descriptor+))
+  (pa-end) (single ctx))
 
 (defprim djos-system::%image-install (1) (args ctx)
   "Install a checked image from the address of frame zero. The kernel relocates the heap into

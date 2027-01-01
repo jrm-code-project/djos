@@ -303,11 +303,42 @@
     (jne :delay-guess-wait)
     (ret)))
 
+(defun cpu-enumeration ()
+  "Count the machine's CPUs in the ACPI tables, where the firmware left them."
+  `((defun low-table (address)
+      "Return ADDRESS if a table there is in the first 4 GiB, which are identity-mapped, or else 0."
+      (if (%fx< address #x100000000) address 0))
+    (defun enabled-cpus (entry end)
+      "Count the enabled local APICs (type 0) and x2APICs (type 9) of the MADT entries in [ENTRY, END)."
+      (cl:let next ((entry entry) (count 0))
+        (let ((size (if (%fx< entry end) (%mem-ref8 (%fx+ entry 1)) 0)))
+          (if (%fx= size 0) count
+              (next (%fx+ entry size)
+                    (let ((type (%mem-ref8 entry)))
+                      (if (%fx= type 0) (%fx+ count (%fx-and (%mem-ref32 (%fx+ entry 4)) 1))
+                          (if (%fx= type 9) (%fx+ count (%fx-and (%mem-ref32 (%fx+ entry 8)) 1)) count))))))))
+    (defun machine-cpus ()
+      "Return the number of CPUs that the MADT says can run, or 0 without one."
+      (let* ((rsdp (low-table (%mem-ref-word ,(+ *boot-info* 48))))
+             (wide? (if (%fx= rsdp 0) nil (if (%fx< (%mem-ref8 (%fx+ rsdp 15)) 2) nil t)))
+             (size (if wide? 8 4))
+             (root (if (%fx= rsdp 0) 0
+                       (low-table (if wide? (%mem-ref-word (%fx+ rsdp 24)) (%mem-ref32 (%fx+ rsdp 16)))))))
+        (if (%fx= root 0) 0
+            (let ((end (%fx+ root (%mem-ref32 (%fx+ root 4)))))
+              (cl:let next ((slot (%fx+ root 36)))
+                (if (%fx< slot end)
+                    (let ((table (low-table (if wide? (%mem-ref-word slot) (%mem-ref32 slot)))))
+                      (if (if (%fx= table 0) nil (%fx= (%mem-ref32 table) #x43495041)) ; "APIC"
+                          (enabled-cpus (%fx+ table 44) (%fx+ table (%mem-ref32 (%fx+ table 4))))
+                          (next (%fx+ slot size))))
+                    0))))))))
+
 (defun smp-start-routine ()
   "SMP-START: start the other CPUs with INIT and SIPI."
   `(;; SMP-START (OS.md 3.1), on the BSP after :INTERRUPT-SETUP: copies the trampoline to its page
     ;; below 1 MiB, sends INIT and two SIPIs to every other CPU and waits until each AP that took a
-    ;; per-CPU block is online.  Deviation: the APs are not enumerated from the ACPI MADT; the
+    ;; per-CPU block is online: all that the ACPI MADT lists, or after 50 ms those that came.  The
     ;; broadcast reaches every enabled one.  Clobbers RAX, RBX, RCX, RDX, RSI, RDI, R8.
     (:label :smp-start)
     (cmp :qword ,(interrupt-field :lapic-mode) 0)
@@ -346,8 +377,17 @@
     (mov (@ (+ :rbx #x4D)) :rax)
     (mov :eax #xC4500)                   ; INIT, level assert, all but self
     (call :broadcast-ipi)
+    ;; the 10 ms that INIT takes on a real CPU; a hypervisor's is done at once
+    (push :rbx)
+    (mov :eax 1)
+    (xor :ecx :ecx)
+    (cpuid)
+    (pop :rbx)
+    (test :ecx #x80000000)
+    (jne :smp-initialized)
     (mov :eax 10000)
     (call :delay-us)
+    (:label :smp-initialized)
     ,@(let ((startup `((mov :rax :rbx)
                        (shr :rax ,+hw-page-shift+)
                        (or :eax #xC4600) ; STARTUP at the trampoline's page, all but self
@@ -355,8 +395,20 @@
                        (mov :eax 200)
                        (call :delay-us))))
         (append startup startup))       ; sent twice
-    (mov :eax 50000)
+    ,@(restricted-call 'machine-cpus)
+    (shr :rdx 1)
+    (mov :rsi :rdx)
+    (mov :r8d 500)                       ; 50 ms
+    (:label :smp-arrivals)
+    (test :rsi :rsi)
+    (je :smp-arrival-delay)              ; no MADT: whoever comes in that time
+    (cmp :rsi ,(interrupt-field :cpus-online))
+    (jbe :smp-online)
+    (:label :smp-arrival-delay)
+    (mov :eax 100)
     (call :delay-us)
+    (sub :r8d 1)
+    (jne :smp-arrivals)
     (mov :r8d 1000)
     (:label :smp-wait)
     (mov :rax ,(interrupt-field :cpu-next))

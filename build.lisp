@@ -7,7 +7,8 @@
 ;;; (.img, QEMU) and as VHDX (Hyper-V generation 2): djos-genesis, the listener disk that
 ;; RUN-QEMU.PS1 / RUN-QEMU.SH and RUN-HYPERV.PS1 boot, with ASDF, UIOP and the Quicklisp client
 ;; loaded before the listener starts; djos-genesis-selfhost, the self-host check
-;;; (RUN-HYPERV.PS1 -SelfHost).  LAP is expected in ../lap/ next to this directory, as for
+;;; (RUN-HYPERV.PS1 -SelfHost); and djos-loader.elf, which starts a boot disk in QEMU without UEFI
+;;; firmware (RUN-QEMU.PS1 -FastBoot, D239).  LAP is expected in ../lap/ next to this directory, as for
 ;;; RUN-TESTS.LISP.
 
 ;; Building the disks needs more than SBCL's default 1 GiB heap, whose size is fixed at
@@ -44,6 +45,8 @@
 (when (member "--release" (uiop:command-line-arguments) :test #'string=)
   (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST")
            (merge-pathnames "build/release/" cl-user::*djos-directory*) :name "djos-boot" :quicklisp t)
+  (funcall (find-symbol "BUILD-DIRECT-LOADER!" "DJOS-KERNEL")
+           (merge-pathnames "build/release/djos-loader.elf" cl-user::*djos-directory*))
   (uiop:quit 0))
 ;; ASDF, UIOP and the Quicklisp client are loaded before the listener starts (cross-compiled; the
 ;; client is downloaded into build/quicklisp/ the first time)
@@ -51,6 +54,8 @@
     (funcall (find-symbol "BUILD-GENESIS-DISK!" "DJOS-CLC-TEST") (merge-pathnames "build/genesis/" cl-user::*djos-directory*)
              :quicklisp t)
   (format t "~&Built ~A~%      ~A~%" (namestring image) (namestring vhdx)))
+(format t "~&Built ~A~%" (namestring (funcall (find-symbol "BUILD-DIRECT-LOADER!" "DJOS-KERNEL")
+                                             (merge-pathnames "build/genesis/djos-loader.elf" cl-user::*djos-directory*))))
 ;; the self-host disk: boots with no input and compiles the compiler twice to the same bytes;
 ;; .\run-hyperv.ps1 -SelfHost boots it
 (multiple-value-bind (image vhdx)

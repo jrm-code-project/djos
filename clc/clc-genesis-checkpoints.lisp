@@ -82,12 +82,12 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                       (let ((expanded (output-number (format nil "~%EXPANDED") log))
                             (stored (output-number (format nil "~%STORED") log))
                             (limit djos-constants:+sls-bank-bytes+))
-                        (format t "~&Checkpoint: ~D bytes compressed to ~D bytes, staged at ~X~%" expanded stored
+                        (format t "~&Checkpoint: ~D bytes, staged at ~X~%" stored
                                 (output-number (format nil "~%STAGED") log))
                         ;; Below 4 GiB unless HIGH, a large checkpoint (D204).
                         (is (eq high
                                 (>= (or (output-number (format nil "~%STAGED") log) 0) (ash 1 32))))
-                        (is (eql djos-constants:+sls-lz-codec+ (output-number (format nil "~%CODEC") log)))
+                        (is (eql djos-constants:+sls-raw-codec+ (output-number (format nil "~%CODEC") log)))
                         (is (eql (if (eq restored :small) 0 1) (output-number (format nil "~%ACTIVE") log)))
                         (is (search (format nil "BANKS ~D ~D ~D ~D" #x100000000 (* 320 2048)
                                             (+ (* 320 2048) 8388608) (/ (+ 32768 (* 8960 1024 1024)) 512))
@@ -96,7 +96,7 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
                         (is (and expanded (if (eq restored :small)
                                               (<= expanded (* 192 1024 1024))
                                               (> expanded (* 512 1024 1024)))))
-                        (is (and stored expanded (< 0 stored expanded) (<= stored limit)))))
+                        (is (and stored (eql stored expanded) (<= stored limit)))))
                     (is (search "DJOS: boot timings" log))
                     (is (< 0 (or (first-prompt-seconds log) 0) 600) "once a boot, also after a restore")
                     (is (search (if restored "RESTORE-STACK " "VOLUME-MODULES ") log))
@@ -127,6 +127,97 @@ revision set to V1, EFI ignores the checkpoint and MOUNT-SLS refuses the disk."
            (session 45971 `(,refresh "(discard-checkpoint!)" "(quit)") "latest 101 73 91 T" :restored :large
                     :machine "q35,max-ram-below-4g=1536M" :high t)
            (session 45967 '("(quit)") "DJOS listener:" :machine "q35,max-ram-below-4g=1536M"))
+      (delete-file-patiently file))))
+
+(defun damage-bank (file offset)
+  "Overwrite 64 KiB of bank A on the SLS disk FILE from byte OFFSET."
+  (uiop:run-program (list (uiop:native-namestring (merge-pathnames #+win32 "qemu-io.exe" #-win32 "qemu-io" *qemu*)) "-f" "vhdx" "-c"
+                          (format nil "write -P 170 ~D 65536" (+ (* 512 djos-constants:+sls-image-lba+) offset))
+                          (uiop:native-namestring file))
+                    :output t :error-output t))
+
+(test checkpoint-in-place
+  "A checkpoint restored with the same memory has its heap and code mapped where they were, and collects (D238).  Its
+bank is checked after the prompt: that clears the note the kernel made, and a damaged bank is discarded.  A bank whose
+check never ended is checked before it is resumed, and not resumed if it is damaged; not when the system ended
+properly.  Firmware with a boot order and stored
+variables starts only the boot disk: the kernel must find the store all the same."
+  (let* ((directory (merge-pathnames "djos-sls-in-place/" (uiop:temporary-directory)))
+         (disk (build-genesis-disk! directory))
+         (file (merge-pathnames "arena.vhdx" directory))
+         (variables (merge-pathnames "vars.fd" directory))
+         (more-arguments '())
+         (in-place "heap moved by 0 (conses) and 0 (vectors) bytes, code by 0")
+         (finish "(when djos-system::*bank-check* (join-thread djos-system::*bank-check*))")
+         (note (format nil "(format t \"~~&NOTE ~~A~~%\" (/= 0 (djos-system::u64 (block-read (djos-system::page-store/device djos-system::*sls*) ~D 1) 0)))"
+                       djos-constants:+sls-attempt-sector+))
+         (set-note (format nil "(let ((d (djos-system::page-store/device djos-system::*sls*)) (o (djos-system::zero-octets 512))) (djos-system::put-u64 o 0 ~D) (djos-system::put-u64 o 8 (djos-system::little-endian-u32 (block-read d ~D 1) 508)) (block-write d ~D o) (block-flush d))"
+                                 djos-constants:+sls-attempt-magic+ djos-constants:+sls-resume-sector+ djos-constants:+sls-attempt-sector+)))
+    (write-sls-disk file (ash 10 30))
+    (unwind-protect
+         (flet ((session (port &rest lines)
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 60 :memory 6144
+                                    :qemu-arguments (append (virtio-disk-arguments file :format "vhdx") more-arguments))))
+           ;; enough data for damage to it to leave the runtime alone
+           (has (session 45987 "(defvar *data* (make-array (* 64 1024 1024) :element-type '(unsigned-byte 8) :initial-element 73))"
+                         "(defun twice (x) (* 2 x))" "(compile 'twice)" "(checkpoint!)" "(checkpoint!)" "(checkpoint!)" "(quit)")
+                "DJOS: listener done")
+           (has (session 45989 finish note "(format t \"~&HEAP ~A ~A~%\" (progn (djos-system::%gc 3) (djos-system::gc-verify)) (twice (count 73 *data*)))"
+                         "(quit)")
+                in-place "DJOS: checkpoint restored" "NOTE NIL" "HEAP 0 134217728")
+           (uiop:copy-file (merge-pathnames "share/edk2-i386-vars.fd" *qemu*) variables)
+           (setq more-arguments (list "-global" "ide-hd.bootindex=0" "-drive"
+                                      (format nil "if=pflash,format=raw,file=~A" (uiop:native-namestring variables))))
+           (dotimes (i 2)               ; the second time the variables are there
+             (has (session (+ 46001 (* 2 i)) "(boot-timings)" finish "(quit)") in-place "DJOS: checkpoint restored"))
+           (setq more-arguments '())
+           ;; most likely ends before the check does: no matter, the next boot need not check first
+           (has (session 46005 "(quit)") in-place "DJOS: checkpoint restored" "DJOS: listener done")
+           (has (session 46007 "(format t \"~&CHECK ~A~%\" (and djos-system::*bank-check* t))" "(quit)") "CHECK T")
+           ;; the note without an end: the kernel checks the bank, finds it good, and resumes it
+           (has (session 46009 finish set-note note "(reboot)") "NOTE T")
+           (has (session 46011 "(format t \"~&CHECK ~A~%\" (and djos-system::*bank-check* t))" note "(quit)")
+                in-place "DJOS: checkpoint restored" "CHECK NIL" "NOTE NIL")
+           (damage-bank file (* 48 1024 1024))
+           (has (session 45991 finish "(sleep 30)" "(quit)")
+                in-place "DJOS: checkpoint restored" "DJOS: the checkpoint is damaged on its disk")
+           (let ((log (session 45993 "(checkpoint!)" "(quit)")))
+             (has log "DJOS listener:")
+             (lacks log "DJOS: checkpoint restored"))
+           ;; as a boot leaves it that stopped before the check ended
+           (has (session 45995 finish set-note note "(reboot)")
+                "NOTE T")
+           (damage-bank file (* 8 1024 1024))
+           (let ((log (session 45997 "(quit)")))
+             (has log "DJOS listener:")
+             (lacks log "DJOS: checkpoint restored")))
+      (delete-file-patiently file))))
+
+(test direct-loader
+  "QEMU starts the kernel of a boot disk without UEFI firmware (D239).  A checkpoint too large to be staged below 4 GiB is
+saved and mapped again there, and real firmware restores it too.  Without a boot disk the loader says so and powers off."
+  (let* ((directory (merge-pathnames "djos-direct-loader/" (uiop:temporary-directory)))
+         (disk (build-genesis-disk! directory))
+         (loader (djos-kernel:build-direct-loader! (merge-pathnames "loader.elf" directory)))
+         (file (merge-pathnames "arena.vhdx" directory))
+         (check "(format t \"~&HEAP ~A ~A~%\" (progn (djos-system::%gc 3) (djos-system::gc-verify)) (count 73 *data*))"))
+    (write-sls-disk file (ash 10 30))
+    (unwind-protect
+         (flet ((session (port *direct-loader* &rest lines)
+                  (listener-session disk lines :port (djos-kernel::qemu-port port) :timeout 120 :memory 12288
+                                    :format "raw,if=virtio" :expect-power-off t
+                                    :qemu-arguments (virtio-disk-arguments file :format "vhdx"))))
+           (has (session 46013 loader "(defvar *data* (make-array (* 448 1024 1024) :element-type '(unsigned-byte 8) :initial-element 73))"
+                         "(checkpoint!)" "(quit)")
+                "DJOS listener:" "DJOS: listener done")
+           (has (session 46015 loader "(when djos-system::*bank-check* (join-thread djos-system::*bank-check*))" check "(quit)")
+                "heap moved by 0 (conses) and 0 (vectors) bytes, code by 0" "DJOS: checkpoint restored" "HEAP 0 469762048")
+           (has (session 46017 nil check "(quit)") "DJOS: checkpoint restored" "HEAP 0 469762048")
+           (has (let ((*direct-loader* loader))
+                  (listener-session (write-octets-file (merge-pathnames "blank.img" directory)
+                                                       (make-array (ash 1 20) :element-type '(unsigned-byte 8) :initial-element 0))
+                                    '() :port (djos-kernel::qemu-port 46019) :timeout 30 :expect-power-off t))
+                "DJOS loader: no disk has a kernel"))
       (delete-file-patiently file))))
 
 (defun peer-listener (port)

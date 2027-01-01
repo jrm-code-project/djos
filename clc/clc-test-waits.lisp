@@ -398,7 +398,7 @@ error."
           (format t "~&STAT-NULL ~S ~S~%" program (found?)))))
     ;; the store's disk fails: the machine still unmounts and powers off
     (progn
-      (setf (symbol-function 'djos-system::sync-store!) (lambda (&key evict) (declare (ignore evict)) (error "the disk is gone"))
+      (setf (symbol-function 'djos-system::store-shutdown!) (lambda () (error "the disk is gone"))
             (symbol-function 'djos-system::unmount) (lambda (&optional point) (declare (ignore point)) (format t "~&UNMOUNTING~%")))
       (djos-system::hv-util-power-off :shutdown)))
   "Guest forms for ANSWERS: calls of system functions whose answers were wrong, the last one ending the guest.")

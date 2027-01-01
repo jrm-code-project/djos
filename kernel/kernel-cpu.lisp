@@ -284,7 +284,7 @@ frame :STEP-ENTRY made.")
 
 (defun heap-fault-check ()
   "Commit a reserved 2 MiB leaf on first supervisor data access. The backing
-frame belongs to this PDE alone. Bit 11 is the reservation, bit 10 claims
+frame belongs to this PDE alone, and its cards are cleaned with it. Bit 11 is the reservation, bit 10 claims
 zeroing without taking KLOCK (which the interrupted code may hold). RAX is
 CR2; the region stub has already saved RAX, RCX and RDX."
   `((test :byte (@ (+ :rsp 24)) #xFD)
@@ -349,6 +349,9 @@ CR2; the region stub has already saved RAX, RCX and RDX."
     (xor :eax :eax)
     (cld)
     (rep (stos :qword))
+    (mov :rdi :cr2)
+    (and :rdi ,(- +large-page-bytes+))
+    ,@(clean-page-cards)
     (mov (@ :rsi) :rdx)
     (lock (add :qword (@ ,(static-address :heap-faults)) 1))
     (:label :heap-retry)

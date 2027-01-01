@@ -1175,14 +1175,16 @@ and the last of the way back."
     (:label :pool-nx-done)
     (flush-tlb :rax)
     (:label :interrupt-setup-no-nx)
-    ;; The bootstrap GC predates the IDT. Keep its touched leaves, and turn
+    ;; The bootstrap GC predates the IDT. Keep the leaves it may use (BOOTSTRAP-PAGES-SETUP), and turn
     ;; the rest into first-touch reservations before starting other CPUs.
     (mov :rcx ,djos-constants:+dynamic-space-start+)
     (:label :heap-reserve)
     (cmp :rcx (@ ,(static-address :dynamic-end)))
     (jae :heap-reserved)
     (call :identity-pde)
-    (test :byte (@ :rax) #x20)
+    (mov :rdx (@ :rax))
+    (and :qword (@ :rax) ,(lognot #x400))
+    (test :edx #x400)
     (jne :heap-reserve-next)
     (and :qword (@ :rax) -2)
     (or :qword (@ :rax) #x800)
@@ -1284,9 +1286,14 @@ and the last of the way back."
     (serial-message :interrupt-none)
     (ret)))
 
+(defconstant +pit-hz+ 1193182 "The rate of the 8254's clock.")
+(defconstant +calibration-ms+ 10
+  "How long the APIC timer and the TSC are measured against the PIT.  Its end is seen at most one port read late, some
+20 us in a virtual machine: 0.2%, and nothing but durations depends on the rates.")
+
 (defun timer-calibration-routine ()
   "TIMER-CALIBRATE: the rates of the APIC timer and the TSC, from Hyper-V's MSRs or against PIT channel 2."
-  `(;; :LAPIC-PER-MS, :TSC-PER-MS and :SOURCE (HAL.md 7.2): 50 ms of PIT channel 2 (one-shot, gated
+  `(;; :LAPIC-PER-MS, :TSC-PER-MS and :SOURCE (HAL.md 7.2): 10 ms of PIT channel 2 (one-shot, gated
     ;; by port #x61); without a PIT, Hyper-V's frequency MSRs; with neither, a guess.  The PIT comes
     ;; first because the MSRs describe Hyper-V's own APIC: QEMU on the Windows Hypervisor Platform
     ;; reports them too, but emulates an APIC timer that counts four times as fast.
@@ -1306,10 +1313,10 @@ and the last of the way back."
     (mov :dx #x43)                       ; channel 2, low then high byte, mode 0
     (mov :al #xB0)
     (out :dx :al)
-    (mov :dx #x42)                       ; 59659 PIT clocks (1193182 Hz) = 50 ms
-    (mov :al #x0B)
+    (mov :dx #x42)
+    (mov :al ,(ldb (byte 8 0) (round (* +pit-hz+ +calibration-ms+) 1000)))
     (out :dx :al)
-    (mov :al #xE9)
+    (mov :al ,(ldb (byte 8 8) (round (* +pit-hz+ +calibration-ms+) 1000)))
     (out :dx :al)
     (mov :dx #x61)
     (in :al :dx)
@@ -1336,13 +1343,13 @@ and the last of the way back."
     (read-tsc)
     (sub :rax :rbx)
     (xor :edx :edx)
-    (mov :ecx 50)
+    (mov :ecx ,+calibration-ms+)
     (div :rcx)
     (mov ,(interrupt-field :tsc-per-ms) :rax)
     (mov :eax #xFFFFFFFF)
     (sub :eax :r8d)
     (xor :edx :edx)
-    (mov :ecx 50)
+    (mov :ecx ,+calibration-ms+)
     (div :rcx)
     (mov ,(interrupt-field :lapic-per-ms) :rax)
     (mov :ecx #x380)                     ; stopped

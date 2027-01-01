@@ -5,6 +5,46 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A direct loader for QEMU (D239) (2026-12-31).
+  - `run-qemu.ps1 -Headless` with a data disk and a store, from starting the script to the prompt of a 372 MB checkpoint, in turns,
+    seven of each on a busy machine: 1.88 to 1.99 s with `-FastBoot`, median 1.95; 3.04 to 3.44 s without, median 3.07. From QEMU's
+    serial port being there: medians 1.04 and 2.17 s. Each ended with `(quit)`.
+  - Test `direct-loader`: a cold boot, a checkpoint of over 512 MB saved and mapped again under the loader, the same one restored
+    under OVMF, and a guest without a boot disk, which says so and powers off.
+  - By hand: a checkpoint saved under OVMF (relocated, 4.0 s from QEMU's start), one whose kernel is older than the boot disk's, a read-only disk, a USB
+    keyboard, 2 to 16 GB, and `run-qemu.sh --fast-boot`. The screen is the same 1280x800. 1 GB is too little for the listener disk under
+    either. QEMU under WHPX cannot restart a guest that resets, under either; the run scripts end it (`-no-reboot`).
+  - The source rules, `constants`, `direct-loader`, `checkpoint-in-place`, `sls-listener-checkpoint`, `kernel-probes` and
+    `runtime-build-fixed-point` passed (490 checks). The full suite's last run was before this loader. `build.lisp` and `release.ps1`
+    write and copy the loader's file, but have not been run since.
+- A checkpoint mapped where it was read (D238) (2026-12-31).
+  - From the EFI entry to the prompt with a 320 MB heap image, 16 GB, 6 CPUs, WHPX: 0.334, 0.334, 0.333 and 0.342 s in four restores;
+    7.93 and 7.95 s before. A cold boot took 3.8 s, 6.64 s before. Beside another virtual machine and a video player, that build
+    and the final one both take 0.47 to 0.51 s, in turns of three restores.
+  - `(checkpoint!)` of 372 MB takes 3.1 to 3.5 s on a store like those of `tools/format-sls.lisp`, with VHDX blocks of 32 MiB. On
+    the tests' disks, with blocks of 1 MiB, the first save to each bank takes 9 to 17 s, since QEMU needs some 18 ms to add a block.
+  - The boot after `(quit)` right at the prompt takes 0.53 to 0.57 s on a busy machine, as any other; 4.5 to 4.7 s before a proper
+    end cleared the note. The boot after a reset at the prompt, which checks the bank first: 0.93 s, 4.4 s when the image was
+    checked where it lies.
+  - From the start of QEMU to the prompt with the disks of `run-qemu.ps1`, medians of four: 1.73 s, and 2.18 s with the script as
+    it was and the same kernel. Then `cache=unsafe` for the boot disk took off another 0.11 s, and no PS/2 controller, without a
+    window, 0.22 s (medians of six, on a busy machine). No volume is left dirty or mounted read-only, and `NvVars` is on the boot disk only.
+  - Where the time before the kernel goes, headless with 16 GB: QEMU is ready after 0.6 s (0.2 s with 1 GB, 0.4 to 0.5 s with 8 GB; under
+    TCG 0.14 s with 1 GB or 8), then OVMF takes 1.2 to 1.3 s. A test kernel that `qboot.rom` starts runs 0.72 s after the launch. The
+    kernel given with `-kernel` skips most of OVMF's boot manager and runs 0.16 s earlier, but then the boot disk no longer decides
+    what boots, so the run scripts do not do it.
+  - Text to COM1: 14 us a character in bursts of 16, 70 us one by one; a line of 80 characters from FORMAT 1.9 ms, 4.5 ms before.
+  - By hand, on scratch disks: an LZ checkpoint of the older system (about 5 s), 8 GB instead of 16 (2.0 to 2.5 s), a damaged bank
+    (discarded, and the machine restarted), a damaged bank with the note still set (not resumed), and a checkpoint of a restored system.
+  - The first full suite found that `initrd-files` had nothing to read after a restore (`sls-listener-checkpoint`); it reads the boot
+    volume now. `tcp-connections` got no answer from a web server, and `kernel-lock-contention` measured 1.13 million cycles a
+    shootdown over four of them, the limit being a million; both passed alone and in the next full suite.
+  - The full suite with `--selfhost` passed (5,864 checks) before the note was cleared at a proper end and the check moved before the
+    read. With those, one check of 5,873 failed: `answers` made `sync-store!` fail, which a Hyper-V shutdown no longer calls itself. The
+    test makes `store-shutdown!` fail now, which saves the store before it clears the note. The full
+    suite with `--selfhost` passes on that final code: 5,873 checks.
+  - `run-qemu.sh` was booted to its prompt once with the last options.
+  - Not run: Hyper-V, real hardware.
 - `XDG_CONFIG_HOME` is `/config` when the host's configuration directory is mounted (D233) (2026-12-30).
   - `host-configuration-directory` boots with such a disk: `getenv` and its SETF, a file found in `/config/` and one only in
     `/data/.config/`, and ASDF starting although the disk has a registry of the host's directories.

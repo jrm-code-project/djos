@@ -246,6 +246,16 @@ bytes after the start of sector FIRST, and return OUT.  They go there from the d
         (setf (block-device/reads d) (+ (block-device/reads d) sectors))))
     out))
 
+(defun call-with-block-input (device first count function)
+  "Read COUNT sectors of DEVICE from sector FIRST, no more than one request takes, and call FUNCTION with the address of
+the device's buffer, which holds them until FUNCTION returns.  Return its value."
+  (check-sectors device first count)
+  (call-with-io-mutex (block-device/mutex device)
+    (lambda ()
+      (block-request device 0 first (* count +block-sector-bytes+))
+      (setf (block-device/reads device) (+ (block-device/reads device) count))
+      (funcall function (block-device/buffer device)))))
+
 (defun block-read (device first count)
   "The COUNT sectors of DEVICE (a BLOCK-DEVICE, or its index in BLOCK-DEVICES) from sector FIRST, as
 an octet vector."

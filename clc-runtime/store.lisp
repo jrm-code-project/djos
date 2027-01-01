@@ -515,14 +515,18 @@ intervals retain the original slot-zero addresses and overlap checks."
     (error "Invalid persistent pointer or slot"))
   (%word-set address value))
 
+(defvar *bank-check* nil "The thread that checks the bank this system was restored from, if one does.")
+
 (defun store-shutdown! ()
-  "Checkpoint and mark the store closed cleanly. Called by the listener's end; the store stays mounted."
-  (cond (*store*
-         (store-checkpoint!)
-         (call-with-masked-mutex *store-lock*
-           (lambda () (%store-write-header *store* 0)))
-         t)
-        (*sls* (sync-store!))))
+  "Checkpoint and mark the store closed cleanly. Called when the system ends properly; the store stays mounted.  A
+checkpoint whose bank is still being checked (D238) did not stop this boot, so the next need not check it first."
+  (prog1 (cond (*store*
+                (store-checkpoint!)
+                (call-with-masked-mutex *store-lock*
+                  (lambda () (%store-write-header *store* 0)))
+                t)
+               (*sls* (sync-store!)))
+    (when (and *sls* *bank-check* (thread-alive? *bank-check*)) (clear-bank-note! (page-store/device *sls*)))))
 
 (defun listener-word-index (base address)
   "Index of a saved stack word after the thread's TLS cells."
@@ -633,94 +637,15 @@ the fast kernel routine with its fixed seed. Handle a short final tail bytewise.
           (if (= i count) (logxor c #xFFFFFFFF)
               (next (1+ i) (logxor (svref table (logand (logxor c (%mem-ref8 (+ chunk i))) 255)) (ash c -8))))))))
 
-(defun %pack-checkpoint (source destination count table)
-  "Encode a DMA chunk of at most 65536 bytes. DESTINATION must have room for
-COUNT + ceiling(COUNT/128) bytes disjoint from SOURCE. TABLE is 16384 scratch u32 offsets;
-even stale candidates must match four bytes inside the current chunk."
-  (%lap ((:rsi source :raw) (:rdi destination :raw) (:r9 count :raw) (:r10 table))
-      (:rax :raw)
-    (mov :r8 :rsi)
-    (add :r9 :rsi)
-    (add :r10 #.(- 16 djos-constants:+other-lowtag+))
-    (mov :r11 :rdi)
-    (xor :ecx :ecx)                  ; open literal run header, or zero
-    (:label :next)
-    (cmp :rsi :r9)
-    (jae :done)
-    (lea :rax (@ (+ :rsi 4)))
-    (cmp :rax :r9)
-    (ja :literal)
-    (mov :eax (@ :rsi))
-    (mov :ebx #x9E3779B1)
-    (imul :eax :ebx)
-    (shr :eax 18)
-    (shl :eax 2)
-    (add :rax :r10)
-    (mov :edx (@ :rax))
-    (mov :rbx :rsi)
-    (sub :rbx :r8)
-    (mov (@ :rax) :ebx)
-    (cmp :edx :ebx)
-    (jae :literal)
-    (add :rdx :r8)
-    (mov :eax (@ :rdx))
-    (cmp :eax (@ :rsi))
-    (jne :literal)
-    (mov :rax :rsi)
-    (sub :rax :rdx)
-    (mov (@ (+ :rdi 1)) :al)
-    (shr :eax 8)
-    (mov (@ (+ :rdi 2)) :al)
-    (mov :ecx 4)
-    (:label :extend)
-    (lea :rax (@ (+ :rsi :rcx)))
-    (cmp :rax :r9)
-    (jae :match)
-    (mov :bl (@ (+ :rdx :rcx)))
-    (cmp :bl (@ :rax))
-    (jne :match)
-    (inc :ecx)
-    (cmp :ecx 131)
-    (jb :extend)
-    (:label :match)
-    (add :rsi :rcx)
-    (add :ecx 124)                   ; high bit plus length minus four
-    (mov (@ :rdi) :cl)
-    (add :rdi 3)
-    (xor :ecx :ecx)
-    (jmp :next)
-    (:label :literal)
-    (test :rcx :rcx)
-    (jne :append)
-    (mov :rcx :rdi)
-    (inc :rdi)
-    (:label :append)
-    (mov :al (@ :rsi))
-    (inc :rsi)
-    (mov (@ :rdi) :al)
-    (mov :rax :rdi)
-    (sub :rax :rcx)
-    (dec :eax)
-    (mov (@ :rcx) :al)
-    (inc :rdi)
-    (cmp :eax 127)
-    (jb :next)
-    (xor :ecx :ecx)
-    (jmp :next)
-    (:label :done)
-    (mov :rax :rdi)
-    (sub :rax :r11)))
-
 (defun write-listener-checkpoint! (disk length producer)
-  "Stream an LZ image to the inactive bank, flush, and switch the UEFI resume descriptor."
+  "Stream an image of LENGTH bytes to the inactive bank as it is, flush, and switch the UEFI resume descriptor.  It is not
+packed (D238): the kernel reads it faster than it could unpack it, to where it stays."
   (let* ((sector #.djos-constants:+sls-resume-sector+)
          (old (block-read disk sector 1)) (record (zero-octets 512))
          (bank (if (and (= (u64 old 0) #.djos-constants:+sls-resume-magic+)
                         (zerop (little-endian-u32 old 8))) 1 0))
          (lba (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+)))
-         (limit #.(* 512 djos-constants:+sls-image-sectors+))
-         (table (%make-octets 65536))
-         (written 0) (stored 0) (crc 0))
+         (written 0) (crc 0))
     (when (> length #.djos-constants:+sls-image-limit+)
       (error "Listener image of ~D bytes exceeds the EFI staging limit of ~D bytes"
              length #.djos-constants:+sls-image-limit+))
@@ -729,35 +654,19 @@ even stale candidates must match four bytes inside the current chunk."
     (put-u64 record #.djos-constants:+sls-expanded-length-offset+ length)
     (call-with-block-output disk
       (lambda (buffer capacity consume)
-        ;; Keep the whole match history intact. Reserve another sector each for
-        ;; pending output and literal headers (a match saves at least one byte).
-        (let ((size (min 65536 (* 512 (floor (- capacity 1024) 1024)))))
-          (unless (plusp size) (error "Checkpoint buffer too small"))
-          (funcall producer (+ buffer (- capacity size)) size consume)))
+        (funcall producer buffer (logandc2 capacity 511) consume))
       (lambda (chunk count)
         (unless (and (plusp count) (<= (+ written count) length)
                      (or (zerop (mod count 512)) (= (+ written count) length)))
           (error "Invalid checkpoint chunk"))
         (setq crc (%extend-image-crc crc chunk count))
         (incf written count)
-        (let* ((base (block-device/buffer disk))
-               (pending (mod stored 512))
-               (n (%pack-checkpoint chunk (+ base pending) count table))
-               (used (+ pending n))
-               (flush (if (= written length) (round-up used 512) (- used (mod used 512)))))
-          (incf stored n)
-          (when (> stored limit)
-            (error "Listener image of ~D bytes still exceeds ~D bytes after packing" length limit))
-          (when (> flush used) (%mem-zero (+ base used) (- flush used)))
-          (when (plusp flush)
-            (incf lba (%block-write-buffer! disk lba 0 flush))
-            (when (< flush used)
-              (%lap ((:rdi base :raw) (:rsi (+ base flush) :raw) (:rcx (- used flush) :raw))
-                  nil (rep (movs :byte))))))))
-    (unless (and (= written length) (plusp stored)) (error "Incomplete checkpoint"))
+        ;; the producer has zeroed the last sector's rest
+        (incf lba (%block-write-buffer! disk lba 0 (round-up count 512)))))
+    (unless (= written length) (error "Incomplete checkpoint"))
     (put-u32 record 16 crc)
-    (put-u64 record #.djos-constants:+sls-packed-length-offset+ stored)
-    (put-u32 record #.djos-constants:+sls-codec-offset+ #.djos-constants:+sls-lz-codec+)
+    (put-u64 record #.djos-constants:+sls-packed-length-offset+ length)
+    (put-u32 record #.djos-constants:+sls-codec-offset+ #.djos-constants:+sls-raw-codec+)
     (put-u32 record 508 (crc32 record 0 508))
     (block-flush disk)
     (block-write disk sector record)
@@ -778,11 +687,50 @@ checkpoint's :ACTIVE bank (0 or 1), :EXPANDED and :STORED byte counts, or :ACTIV
           :expanded (and valid (u64 record #.djos-constants:+sls-expanded-length-offset+))
           :stored (and valid (u64 record #.djos-constants:+sls-packed-length-offset+)))))
 
+(defun clear-bank-note! (disk)
+  "Clear the kernel's note on DISK that nobody has checked the bank it resumed (D238)."
+  (block-write disk #.djos-constants:+sls-attempt-sector+ (zero-octets 512)))
+
+(defun bank-crc (disk bank length)
+  "The CRC-32 of the first LENGTH bytes of checkpoint BANK on DISK."
+  (let ((piece (floor (block-device/max-bytes disk) 512))
+        (first (+ #.djos-constants:+sls-image-lba+ (* bank #.djos-constants:+sls-image-sectors+))))
+    (let next ((done 0) (crc 0))
+      (if (>= done length) crc
+          (let ((bytes (min (* piece 512) (- length done))))
+            (next (+ done bytes)
+                  (call-with-block-input disk (+ first (floor done 512)) (ceiling bytes 512)
+                    (lambda (buffer) (%extend-image-crc crc buffer bytes)))))))))
+
+(defun check-resumed-bank! (disk)
+  "Check the bank on DISK that this system was restored from, unread by the kernel until now (D238).  If it is good, say
+so to the kernel of the next boot; if not, discard the checkpoint and restart the machine without it, since the heap is
+a copy of the bank."
+  (let ((record (block-read disk #.djos-constants:+sls-resume-sector+ 1)))
+    (cond ((= (bank-crc disk (little-endian-u32 record 8) (u64 record #.djos-constants:+sls-packed-length-offset+))
+              (little-endian-u32 record 16))
+           (clear-bank-note! disk))
+          (t (discard-checkpoint!)
+             (format t "~&DJOS: the checkpoint is damaged on its disk: it is discarded, and the system starts again without it~%")
+             (finish-output)
+             (reboot)))))
+
+(defun start-bank-check ()
+  "Check the bank in a thread of its own if the kernel resumed it without (boot information flags bit 3).  If the kernel
+did check it, note that for the next boot, which need not."
+  (let ((disk (page-store/device *sls*)))
+    (if (logtest 8 (%word (+ (boot-info-address) 40)))
+        (setq *bank-check* (make-thread (lambda () (reporting-errors "checkpoint check" (check-resumed-bank! disk)))
+                                        :name "Checkpoint check"))
+        (clear-bank-note! disk))))
+
 (defun save-listener-checkpoint! ()
   "Capture the caller's continuation. Return NIL after publication and T on the restored stack."
   (unless (and *sls* *listener-frame* (= (cdr *listener-frame*) (%thread-block-address))
                (< (%frame-pointer) (car *listener-frame*)))
     (error "CHECKPOINT! requires a listener evaluation and an arena disk"))
+  ;; the new checkpoint may go to a bank that is still being checked, and its descriptor replaces that one's
+  (when *bank-check* (join-thread *bank-check*))
   (dolist (hook *save-hooks*) (funcall hook))
   (setq *listener-continuation* (capture-listener (%frame-pointer)))
   (unwind-protect
@@ -799,6 +747,7 @@ checkpoint's :ACTIVE bank (0 or 1), :EXPANDED and :STORED byte counts, or :ACTIV
     (%mem-set64 #.(djos-constants:boot-stamp-address :restore-stack) (read-tsc))
     (bootstrap-write-string "DJOS: checkpoint restored")
     (bootstrap-write-char #\Newline)
+    (start-bank-check)
     t))
 
 (defun discard-checkpoint! ()

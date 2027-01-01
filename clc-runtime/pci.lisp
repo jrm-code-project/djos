@@ -26,19 +26,91 @@ doubleword boundary and setting the enable bit."
   "Extract the configuration byte at OFFSET from its enclosing PCI doubleword."
   (ldb (byte 8 (* 8 (logand offset 3))) (pci-read32 bus device function offset)))
 
+;;; ---- QEMU's fw_cfg device: files the machine's launcher and QEMU itself leave for the guest
+
+(defconstant +fw-cfg-buffer-bytes+ 4096 "Size of *FW-CFG-BUFFER*.")
+
+(defvar *fw-cfg-buffer* 0 "DMA memory for fw_cfg: the 16-byte command, then the octets read; 0 before the first read.")
+
+(defun byte-swap32 (n)
+  "The 32-bit integer N with its four octets in the opposite order."
+  (be32 (let ((v (zero-octets 4))) (put-u32 v 0 n) v) 0))
+
+(defun fw-cfg-read (key count)
+  "The first COUNT octets of fw_cfg item KEY, by its DMA interface: one VM exit for a buffer, where port #x511 takes one
+for each octet."
+  (when (zerop *fw-cfg-buffer*) (setq *fw-cfg-buffer* (dma-allocate +fw-cfg-buffer-bytes+)))
+  (let ((result (zero-octets count)) (buffer *fw-cfg-buffer*))
+    (let next ((start 0))
+      (if (>= start count)
+          result
+          (let ((n (min (- count start) (- +fw-cfg-buffer-bytes+ 16))))
+            ;; control (2: read; 8: select the item in the high half first), length, address, all big-endian
+            (%mem-set32 buffer (byte-swap32 (if (zerop start) (logior (ash key 16) 10) 2)))
+            (%mem-set32 (+ buffer 4) (byte-swap32 n))
+            (%mem-set32 (+ buffer 8) (byte-swap32 (ash buffer -32)))
+            (%mem-set32 (+ buffer 12) (byte-swap32 (logand (+ buffer 16) #xFFFFFFFF)))
+            (mfence)
+            (%io-out32 #x514 (byte-swap32 (ash buffer -32)))
+            (%io-out32 #x518 (byte-swap32 (logand buffer #xFFFFFFFF)))     ; starts the transfer
+            (do () ((zerop (logandc2 (%mem-ref32 buffer) (byte-swap32 1)))))
+            (unless (zerop (%mem-ref32 buffer)) (error "QEMU cannot read its fw_cfg item ~D" key))
+            (replace result (%memory-bytes (+ buffer 16) n) :start1 start)
+            (next (+ start n)))))))
+
+(defun qemu-host-bridge? ()
+  "Whether the host bridge is QEMU's own, so that ports #x510 to #x51B are its fw_cfg device: elsewhere they may be another
+device's."
+  (= (pci-read32 0 0 0 #x2C) #x11001AF4))
+
+(defun qemu-file (name)
+  "The octets of QEMU's fw_cfg file NAME, or NIL without such a file or without QEMU."
+  (when (and (qemu-host-bridge?)
+             (progn (%io-out16 #x510 1) (logbitp 1 (%io-in8 #x511))))       ; the DMA interface (QEMU 2.5)
+    (let* ((count (be32 (fw-cfg-read #x19 4) 0))                            ; the directory of files
+           (directory (fw-cfg-read #x19 (+ 4 (* 64 count)))))
+      (let next ((entry 4))
+        (cond ((>= entry (length directory)) nil)
+              ((string= name (octets-text directory (+ entry 8) 56))
+               (fw-cfg-read (be16 directory (+ entry 4)) (be32 directory entry)))
+              (t (next (+ entry 64))))))))
+
+;;; ---- finding the functions
+
+(defvar *pci-functions* :unknown "What PCI-FUNCTIONS found in this boot, or :UNKNOWN before the first call.")
+
+(defun one-pci-root? ()
+  "Whether every bus is known to be bus 0 or behind a bridge.  Reading an absent device's register costs a VM exit, 26 us,
+so a virtual machine's 8,192 empty places take 0.2 s.  QEMU says how many more root buses it has; Hyper-V has none.
+Other machines can have more, which only ACPI's AML would tell."
+  (if (qemu-host-bridge?)
+      (let ((extra (qemu-file "etc/extra-pci-roots"))) (or (null extra) (zerop (u64 extra 0))))
+      (and (boundp '*hypervisor-type*) (eq (symbol-value '*hypervisor-type*) :hyper-v))))
+
+(defun find-pci-functions ()
+  "Look at every bus, or at bus 0 and those behind bridges if that is all there can be: PCI-FUNCTIONS' list."
+  (let ((all? (not (one-pci-root?))) (buses '(0)) (found '()))
+    (flet ((look (bus device function)
+             "Note the function, and the bus behind it if it is a bridge; its header type, or NIL if it is absent."
+             (let ((id (pci-read32 bus device function 0)))
+               (unless (= (logand id #xFFFF) #xFFFF)
+                 (push (list bus device function id) found)
+                 (let ((type (pci-read8 bus device function 14)))
+                   (when (= (logand type #x7F) 1) (push (pci-read8 bus device function #x19) buses))
+                   type)))))
+      ;; a bus behind a bridge has a higher number than the bridge's own
+      (dotimes (bus 256 (nreverse found))
+        (when (or all? (member bus buses))
+          (dotimes (device 32)
+            (let ((type (look bus device 0)))
+              (when (and type (logbitp 7 type))      ; multi-function
+                (do ((function 1 (+ function 1))) ((>= function 8))
+                  (look bus device function))))))))))
+
 (defun pci-functions ()
-  "The PCI functions present: a list of (bus device function vendor-and-device-id)."
-  (let ((found '()))
-    (dotimes (bus 256 (nreverse found))
-      (dotimes (device 32)
-        (let ((id (pci-read32 bus device 0 0)))
-          (unless (= (logand id #xFFFF) #xFFFF)
-            (push (list bus device 0 id) found)
-            (when (logbitp 7 (pci-read8 bus device 0 14))      ; multi-function
-              (do ((function 1 (+ function 1))) ((>= function 8))
-                (let ((id (pci-read32 bus device function 0)))
-                  (unless (= (logand id #xFFFF) #xFFFF)
-                    (push (list bus device function id) found)))))))))))
+  "The PCI functions present: a list of (bus device function vendor-and-device-id), not to be changed."
+  (when (eq *pci-functions* :unknown) (setq *pci-functions* (find-pci-functions)))
+  *pci-functions*)
 
 (defun pci-functions-of-class (class)
   "Those of PCI-FUNCTIONS whose class, subclass and programming interface are the three octets of CLASS."

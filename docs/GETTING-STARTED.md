@@ -65,6 +65,7 @@ This writes the three disks of section 1 under `build/genesis/`:
 | `build/genesis/djos-genesis.img`, `.vhdx` | The listener disk |
 | `build/genesis/djos-genesis.img`, `.vhdx` | The listener disk, with ASDF and Quicklisp |
 | `build/genesis/djos-genesis-selfhost.img`, `.vhdx` | The self-host disk |
+| `build/genesis/djos-loader.elf` | The loader for `run-qemu.ps1 -FastBoot` |
 
 The first build downloads the Quicklisp client named by `quicklisp.sexp` into
 `build/quicklisp/` and the pinned Alpine minirootfs into `build/alpine/`, so
@@ -146,8 +147,8 @@ DJOS: genesis: initrd of N bytes, M files
 DJOS: fasloaded /boot/lists.fasl, ...
 ...
 DJOS: block: virtio-blk at ..., N sectors (... MiB), MSI-X vector ...
-DJOS: block: AHCI at 0:31.2 port 0 (QEMU HARDDISK), N sectors (... MiB), MSI vector ...
-DJOS: mounted AHCI at 0:31.2 port 0 (QEMU HARDDISK) ("DJOS", ... MiB) at /boot-volume/, read-only: asked
+DJOS: block: virtio-blk at 0:2.0, N sectors (... MiB), MSI-X vector ...
+DJOS: mounted virtio-blk at 0:2.0 ("DJOS", ... MiB) at /boot-volume/, read-only: asked
 DJOS: boot volume at /boot-volume/
 DJOS: fasloaded /boot-volume/boot/lfs.fasl, ...
 ...
@@ -253,6 +254,7 @@ Options of `run-qemu.ps1`:
 | `-Headless` | No window; COM1 in this terminal only |
 | `-Name NAME` | Set the QEMU guest name shown in the window |
 | `-Quicklisp` | Accepted, a no-op: the listener disk has Quicklisp (section 4.4) |
+| `-FastBoot` | Start the boot disk's kernel without UEFI firmware, by `build/genesis/djos-loader.elf`: the prompt is there about a second sooner (D239). A checkpoint saved without this option restores more slowly with it, and the other way round, until it is saved again. Not with `-Image` or `-FirmwareVars` |
 | `-NoDataDisk` | Boot without the data disk |
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
 | `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
@@ -268,11 +270,11 @@ Options of `run-qemu.ps1`:
 | `-CaptureCard` | Give DJOS this PC's Elgato 4K X capture card (section 4.8) |
 | `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them (section 4.8) |
 | `-Accel NAME` | QEMU accelerator: `whpx` (the default) or `tcg` (section 4.2) |
-| `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files |
+| `-Qemu PATH`, `-Firmware PATH`, `-FirmwareVars PATH` | Other QEMU or OVMF files. With `-FirmwareVars`, OVMF keeps its variables in a copy of that file beside the data disk, which takes about 0.3 s longer to start, and otherwise in a file `NvVars` on the boot disk |
 
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
-`run-qemu.sh` takes `--build`, `--headless`, `--quicklisp`, `--data-disk PATH`,
+`run-qemu.sh` takes `--build`, `--headless`, `--fast-boot`, `--quicklisp`, `--data-disk PATH`,
 `--no-data-disk`, `--memory-disk PATH`, `--http-port N` and `--config-directory
 PATH` (as `-ConfigDirectory`, but without a default on Linux and macOS, where
 `~/.config` can be large and hold more than keys). Set `CPUS=N` for more than
@@ -490,7 +492,7 @@ when it starts and unmounts it at `(quit)` (DECISIONS.md D50). The disk is the o
 ```
 
 - Paths outside a mount point are on the volume in memory, which is gone at the next boot.
-- Under QEMU the boot disk is a block device too, on the q35 machine's AHCI controller, so
+- Under QEMU the boot disk is a block device too, the first virtio-blk one, so
   the boot finds its ESP there and mounts it read-only at `/boot-volume/`: the rest of the
   runtime and the compiler load from it (DECISIONS.md D98).
 - `(disks)` lists the block devices, their partitions and what is mounted. `(mount 0)`

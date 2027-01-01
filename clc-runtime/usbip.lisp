@@ -56,11 +56,6 @@ transfers that nobody has claimed yet."
             (when (zerop count) (error "USB/IP: the host ended the connection."))
             (next (+ i count)))))))
 
-(defun usbip-text (bytes start length)
-  "The text in the LENGTH bytes of BYTES from START, up to its first zero."
-  (let ((end (or (position 0 bytes :start start :end (+ start length)) (+ start length))))
-    (map 'string #'code-char (subseq bytes start end))))
-
 (defun usbip-request (connection code &optional (body #()))
   "Sends the request CODE with BODY, octets, before a device is imported; the status of the host's reply."
   (let ((request (zero-octets (+ 8 (length body)))))
@@ -79,7 +74,7 @@ transfers that nobody has claimed yet."
 
 (defun usbip-describe-shared (record)
   "The plist for a device from RECORD, the 312 bytes a host describes it with."
-  (list :bus-id (usbip-text record 256 32)
+  (list :bus-id (octets-text record 256 32)
         :id (logior (ash (be32 record 288) 16) (be32 record 292))
         :speed (case (be32 record 296) (1 :low) (2 :full) (3 :high) (t :super))
         :vendor (be16 record 300) :product (be16 record 302) :class (aref record 306)))
@@ -382,21 +377,9 @@ many there were."
 ;;; ---- the devices a launcher asks for (run-qemu.ps1 -Facecam, -CaptureCard)
 
 (defun qemu-setting (name)
-  "The text that QEMU's option -fw_cfg name=NAME,string=TEXT gave this machine, or NIL.  Its ports are touched only
-where the host bridge is QEMU's own: elsewhere they may be another device's."
-  (flet ((select (key) (%io-out16 #x510 key))
-         (octets (n)
-           (let ((v (make-array n :element-type '(unsigned-byte 8))))
-             (dotimes (i n v) (setf (aref v i) (%io-in8 #x511))))))
-    (when (= (pci-read32 0 0 0 #x2C) #x11001AF4)
-      (select #x19)                                                       ; the directory of files
-      (let next ((left (be32 (octets 4) 0)))
-        (when (plusp left)
-          (let ((entry (octets 64)))
-            (cond ((string= name (usbip-text entry 8 56))
-                   (select (be16 entry 4))
-                   (map 'string #'code-char (octets (be32 entry 0))))
-                  (t (next (- left 1))))))))))
+  "The text that QEMU's option -fw_cfg name=NAME,string=TEXT gave this machine, or NIL."
+  (let ((octets (qemu-file name)))
+    (and octets (map 'string #'code-char octets))))
 
 (defun usbip-attach-all (names &key (host (usbip-default-host)) (port +usbip-port+))
   "Attaches the USB devices NAMES, a string like \"0fd9:0094 0fd9:009b\", as USBIP-ATTACH does.  One that cannot be

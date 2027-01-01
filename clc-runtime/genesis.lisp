@@ -285,7 +285,7 @@ and loads the initrd."
     (if (%genesis-bytes= info "DJOSBOOT") nil (genesis-fail "no boot information block"))
     (let ((flags (%genesis-word (%fx+ info 40)))
           (scratch (%genesis-allocate 16)))
-      (if (if (%fx= (logand flags 2) 0) nil (genesis-staged-image? info))
+      (if (if (%fx= (logand flags 2) 0) nil (genesis-staged-image? info (%fx= (logand flags 4) 0)))
           (%genesis-restore (%genesis-word (%fx+ info 56)) (%genesis-word (%fx+ info 64)) scratch)
           (progn
             (if (%fx= (logand flags 1) 0) (genesis-fail "no initrd was staged"))
@@ -296,28 +296,30 @@ and loads the initrd."
                   (genesis-fail "the staged bundle fails its CRC-32"))
               (%genesis-set-word #.(djos-constants:boot-stamp-address :check-bundle) (read-tsc))
               (if (if (%genesis-bytes= base "LFB1") (%genesis-bytes= (%fx+ base #.djos-constants:+lfb-header-bytes+) "DJOSCORE") nil)
-                  (%genesis-restore base length scratch)
+                  (progn (genesis-check-image base length) (%genesis-restore base length scratch))
                   (%genesis-load-initrd base length scratch))))))))
 
-(defun genesis-staged-image? (info)
-  "Test the optional image in boot INFO and report why it cannot be used if invalid."
-  ;; true if the image the kernel staged from a volume (boot information +56 address, +64 length,
-  ;; +72 CRC-32) can boot; otherwise says why not
-  (let* ((base (%genesis-word (%fx+ info 56)))
-         (length (%genesis-word (%fx+ info 64)))
-         (crc (%kernel-crc32 base length))
-         (problem (progn
-                    (%genesis-set-word #.(djos-constants:boot-stamp-address :verify-image-crc) (read-tsc))
-                    (if (%fx= crc (%mem-ref32 (%fx+ info 72)))
-                      (genesis-image-problem base length)
-                      "it fails its CRC-32"))))
-    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-staged-image) (read-tsc))
+(defun genesis-staged-image? (info check-crcs?)
+  "Whether the image that boot INFO describes (+56 address, +64 length) can boot; says why if not.  With CHECK-CRCS? its
+frames' CRC-32s count too; otherwise the kernel has checked all its bytes already (flags bit 2, D238)."
+  (let ((problem (genesis-image-problem (%genesis-word (%fx+ info 56)) (%genesis-word (%fx+ info 64)) check-crcs?)))
+    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-image-frames) (read-tsc))
     (if problem
         (progn (bootstrap-write-string "DJOS: genesis: not booting the image staged from a volume: ")
                (bootstrap-write-string problem)
                (bootstrap-write-char #\Newline)
                nil)
         t)))
+
+(defun genesis-check-image (base length)
+  "Halt, saying why, unless the image staged in place of the bundle at BASE, LENGTH bytes, can boot."
+  (let ((problem (genesis-image-problem base length t)))
+    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-image-frames) (read-tsc))
+    (if problem
+        (progn (bootstrap-write-string "DJOS: genesis: the image cannot boot: ")
+               (bootstrap-write-string problem)
+               (bootstrap-write-char #\Newline)
+               (%halt)))))
 
 (defun %genesis-load-initrd (base length scratch)
   "Walk the staged initrd in order, recording and running its FASLs; return the module count."
@@ -361,16 +363,61 @@ and loads the initrd."
     modules))
 
 ;;; ---- booting an image (D65, SAVE-RESTORE.md 9): LFB1 frames; frame 0 the header (D37's layout,
-;;; magic "DJOSCORE", version 2 or 3), frames 1 and 2 the heap's conses and vectors, then the COFF object
+;;; magic "DJOSCORE", version 2 to 4), frames 1 and 2 the heap's conses and vectors, then the COFF object
 ;;; of each unit the saving system had linked into its DMA pool, in link order.  The header's members
 ;;; are the boot members (the genesis unit, in the kernel) and then those units: text address, text
 ;;; bytes, CRC-32 of the COFF object, load address.  After them: the TLS counter and the collection
 ;;; count when the image was saved.  A version 3 image ends with one more frame, the EFI file of the
-;;; kernel it was saved under (D68).
+;;; kernel it was saved under (D68).  So does one of version 4, a checkpoint's (D238), which has more frames before the
+;;; units (+IMAGE-IN-PLACE-VERSION+), and after the collection count the address and size of the code that it has linked
+;;; and the address of the kernel's export thunks.
 
-(defun genesis-image-problem (base length)
-  "NIL if the image at BASE, LENGTH bytes, can boot under this kernel: every frame whole, in order and
-matching its CRC-32, version 2 or 3, as many frames as its header has units (and with version 3
+(defun genesis-unit-frame (version)
+  "The index of the first unit's frame in an image of VERSION."
+  (if (%fx= version #.djos-constants:+image-in-place-version+)
+      #.djos-constants:+image-in-place-unit-frame+
+      #.djos-constants:+image-unit-frame+))
+
+(defun %genesis-skip-frames (p count)
+  "The address COUNT whole frames after the frame at P."
+  (if (%fx= count 0) p
+      (%genesis-skip-frames (%fx+ (%fx+ p #.djos-constants:+lfb-header-bytes+) (%mem-ref32 (%fx+ p #.djos-constants:+lfb-length+)))
+                            (%fx- count 1))))
+
+(defun genesis-boot-members-in-place? (table boot)
+  "Whether the BOOT members at the start of the image's member TABLE have their code where it was."
+  (if (%fx= boot 0) t
+      (if (%fx= (%genesis-word table) (%genesis-word (%fx+ table 24)))
+          (genesis-boot-members-in-place? (%fx+ table #.djos-constants:+image-member-bytes+) (%fx- boot 1))
+          nil)))
+
+(defun genesis-code-in-place? (base table boot extra)
+  "Map the linked code of the version 4 image at BASE where it was saved from, if that memory is free and the kernel's
+entries and the BOOT members, which it calls, are where they were too; return whether it is.  EXTRA is the address of the words
+after the member TABLE."
+  (let* ((code (%genesis-word (%fx+ extra 16)))
+         (bytes (%genesis-word (%fx+ extra 24)))
+         (low (%fx- code #.djos-constants:+immobile-space-start+))
+         (console #.(djos-constants:static-address :console))
+         (top (logand (%genesis-word (%fx+ console #.(djos-constants:console-offset :dma-limit)))
+                      #.(- djos-constants:+large-page-bytes+)))
+         (staged (%fx+ (%genesis-skip-frames base #.djos-constants:+image-in-place-code-frame+)
+                       #.djos-constants:+lfb-header-bytes+)))
+    (if (if (%fx= (%genesis-word (%fx+ extra 32)) (%genesis-word #.(djos-constants:static-address :export-thunks)))
+            (if (genesis-boot-members-in-place? table boot)
+                (if (%fx= (%genesis-word (%fx+ console #.(djos-constants:console-offset :code-next))) 0)
+                    (if (%fx= (%fx+ low bytes) top)
+                        (if (%fx< (%genesis-word (%fx+ console #.(djos-constants:console-offset :dma-next)))
+                                  (logand low #.(- djos-constants:+large-page-bytes+)))
+                            (%fx= (logand (%fx- staged low) #.djos-constants:+large-page-mask+) 0))))))
+        (progn (%genesis-code-allocate bytes)
+               (%code-map code bytes staged)
+               t)
+        nil)))
+
+(defun genesis-image-problem (base length check-crcs?)
+  "NIL if the image at BASE, LENGTH bytes, can boot under this kernel: every frame whole, in order and, with CHECK-CRCS?,
+matching its CRC-32, version 2, 3 or 4, as many frames as its header has units (and from version 3
 its kernel's EFI file last, D68), and the same boot members as
 this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise why not, a string."
   (let ((end (%fx+ base length)) (header (%fx+ base #.djos-constants:+lfb-header-bytes+)) (frames 0) (p base) (problem nil))
@@ -385,7 +432,10 @@ this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise 
                  (if (%fx< end (%fx+ (%fx+ p #.djos-constants:+lfb-header-bytes+) size))
                      (setq problem "it is truncated")
                      (if (%fx= (%mem-ref32 (%fx+ p #.djos-constants:+lfb-index+)) frames)
-                         (if (%fx= (%kernel-crc32 (%fx+ p #.djos-constants:+lfb-header-bytes+) size) (%mem-ref32 (%fx+ p #.djos-constants:+lfb-crc+)))
+                         (if (if check-crcs?
+                                 (%fx= (%kernel-crc32 (%fx+ p #.djos-constants:+lfb-header-bytes+) size)
+                                       (%mem-ref32 (%fx+ p #.djos-constants:+lfb-crc+)))
+                                 t)
                              (progn (setq p (%fx+ (%fx+ p #.djos-constants:+lfb-header-bytes+) size))
                                     (setq frames (%fx+ frames 1)))
                              (setq problem "a frame fails its CRC-32"))
@@ -399,9 +449,10 @@ this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise 
               (members (%genesis-word (%fx+ header 24)))
               (i 0))
           (let ((version (%genesis-word (%fx+ header 8))))
-            (if (if (%fx= version 2) t (%fx= version 3)) nil (setq problem "it is not of version 2 or 3"))
+            (if (if (%fx< version 2) t (%fx< #.djos-constants:+image-in-place-version+ version))
+                (setq problem "it is not of version 2, 3 or 4"))
             (if problem nil
-                (if (%fx= frames (%fx+ (%fx+ 3 (%fx- members boot)) (if (%fx= version 3) 1 0)))
+                (if (%fx= frames (%fx+ (%fx+ (genesis-unit-frame version) (%fx- members boot)) (if (%fx= version 2) 0 1)))
                     nil
                     (setq problem "its frames do not match its header"))))
           (if problem nil
@@ -425,22 +476,18 @@ this kernel's (the genesis unit: its object's CRC-32 and text size).  Otherwise 
           problem))))
 
 (defun %genesis-restore (base length scratch)
-  "Boots the image at BASE: links the code of its units into the DMA pool again, has the kernel install
+  "Boots the image at BASE, LENGTH bytes, which GENESIS-IMAGE-PROBLEM has found good: links the code of its units into the DMA pool again, has the kernel install
 its heap (relocated: by each heap half's move, and by each member's for pointers into its code), takes
 up its TLS counter and makes the collection count larger than any the image saw (address-hashed tables
 rehash), then calls its startup function, static root slot 13, and returns its value."
-  (let ((header (%fx+ base #.djos-constants:+lfb-header-bytes+)) (p base) (problem (genesis-image-problem base length)))
-    (%genesis-set-word #.(djos-constants:boot-stamp-address :check-image-frames) (read-tsc))
-    (if problem
-        (progn (bootstrap-write-string "DJOS: genesis: the image cannot boot: ")
-               (bootstrap-write-string problem)
-               (bootstrap-write-char #\Newline)
-               (%halt)))
+  (let ((header (%fx+ base #.djos-constants:+lfb-header-bytes+)) (p base))
     (let* ((static (static-space-base))
            (boot (%genesis-word (%fx+ header 16)))
            (members (%genesis-word (%fx+ header 24)))
            (table (%fx+ header #.djos-constants:+image-header-bytes+))
            (extra (%fx+ table (%fx* #.djos-constants:+image-member-bytes+ members)))
+           (version (%genesis-word (%fx+ header 8)))
+           (linked? nil)
            (i 0))
       ;; the boot members (checked by GENESIS-IMAGE-PROBLEM): their load address is where the kernel
       ;; put their text this time
@@ -455,22 +502,22 @@ rehash), then calls its startup function, static root slot 13, and returns its v
                (%genesis-set-word (%fx+ entry 24) text)
                (setq i (%fx+ i 1))
                (go member))))
-      ;; the units, linked again in order; where each one's code is now is its load address
-      (setq p base)
-      (tagbody
-       skip
-         (if (%fx< i (%fx+ boot 3))
-             (progn (setq p (%fx+ (%fx+ p #.djos-constants:+lfb-header-bytes+)
-                                  (%mem-ref32 (%fx+ p #.djos-constants:+lfb-length+))))
-                    (setq i (%fx+ i 1))
-                    (go skip))))
+      ;; the units in order, linked again unless the image has their linked code for this very place; where each one's
+      ;; code is now is its load address
+      (setq linked? (if (%fx= version #.djos-constants:+image-in-place-version+)
+                        (genesis-code-in-place? base table boot extra)
+                        nil))
+      (setq p (%genesis-skip-frames base (genesis-unit-frame version)))
       (setq i boot)
       (tagbody
        unit
          (if (%fx< i members)
              (let* ((size (%mem-ref32 (%fx+ p #.djos-constants:+lfb-length+)))
                     (entry (%fx+ table (%fx* #.djos-constants:+image-member-bytes+ i))))
-               (%genesis-link-unit (%fx+ p #.djos-constants:+lfb-header-bytes+) size scratch)
+               (if linked?
+                   (genesis-record-unit (%genesis-word entry) (%genesis-word (%fx+ entry 8))
+                                        (%fx+ p #.djos-constants:+lfb-header-bytes+) size)
+                   (%genesis-link-unit (%fx+ p #.djos-constants:+lfb-header-bytes+) size scratch))
                (let* ((units (%static-ref #.(djos-constants:static-root :unit-table)))
                       (record (%fx+ units (%fx* #.djos-constants:+unit-record-bytes+ (%genesis-word units)))))
                  (if (%fx= (%genesis-word (%fx+ record 8)) (%genesis-word (%fx+ entry 8)))

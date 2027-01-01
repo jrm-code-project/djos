@@ -79,6 +79,8 @@ NIC, ARP cache, pending replies, UDP queues, TCP registry and listeners, not TCP
   (ip6-dns 0)                           ; the first recursive DNS server a router advertised, or 0
   (ip6-neighbors (make-hash-table) :read-only t)     ; IPv6 address -> MAC address (the neighbor cache)
   (ip6-dad-failed nil)                  ; true when another node answered our duplicate address detection
+  (ip6-optimistic nil)                  ; true while that detection runs and the addresses are used already (RFC 4429)
+  (ip6-settling nil)                    ; true until it has ended and a router has answered or had time to
   (arp (make-hash-table) :read-only t)               ; IPv4 address -> MAC address
   (echo-replies '())                    ; (identifier sequence time) of echo replies not yet claimed
   (ip-id 0)
@@ -113,11 +115,12 @@ saying why there is none."
           ((fboundp 'netvsc-start) (or (funcall 'netvsc-start) "no network device"))
           (t "no network device"))))
 
-(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10) (ipv6 t))
+(defun network-start (&key address (netmask "255.255.255.0") gateway dns (dhcp-timeout 10) (ipv6 t) (wait t))
   "Finds the first network device (virtio-net, Intel's e1000, or Hyper-V's NetVSC) and starts it.  With ADDRESS
 (and NETMASK, GATEWAY and DNS, dotted-quad strings or integers) the IPv4 configuration is static;
 without, DHCP provides it.  Unless IPV6 is NIL the interface also gets an IPv6 link-local address
-and, from a router's advertisement, a global one (IPV6-START, net6.lisp).  Returns the interface's
+and, from a router's advertisement, a global one (IPV6-START, net6.lisp).  Unless WAIT is NIL it waits up to two
+seconds for that advertisement if DHCP was faster.  Returns the interface's
 IPv4 address as a string (its IPv6 address when it has no IPv4 one), or NIL when there is no
 device or no address could be configured within DHCP-TIMEOUT seconds."
   (let ((nic (nic-start)))
@@ -134,10 +137,14 @@ device or no address could be configured within DHCP-TIMEOUT seconds."
                    (network-interface/gateway interface) (if gateway (ip-designator gateway) 0)
                    (network-interface/dns interface) (if dns (ip-designator dns) 0)))
             ((not (dhcp interface dhcp-timeout))
+             (when ipv6 (ipv6-await-router interface))
              (cond ((plusp (network-interface/ip6-global interface))
                     (write-line "DJOS: network: no answer from DHCP: IPv6 only"))
                    (t (write-line "DJOS: network: no answer from DHCP")
                       (return-from network-start nil)))))
+      (when ipv6
+        (when wait (ipv6-await-router interface))
+        (ipv6-report interface))
       (when (plusp (network-interface/address interface))
         (format t "~&DJOS: network: address ~A~A, netmask ~A, gateway ~A, DNS ~A~%"
                 (ip-address-string (network-interface/address interface)) (if address "" " (DHCP)")

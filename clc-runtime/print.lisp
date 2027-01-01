@@ -176,11 +176,11 @@
 (defun write-decimal (n stream)
   "Emit N in decimal without radix markers regardless of the printer base."
   (let ((s (integer-to-string n 10)))
-    (dotimes (i (length s)) (stream-write-char stream (char s i)))))
+    (write-string s stream)))
 
 (defun write-raw (string stream)
   "Send the characters of STRING directly to STREAM without escaping them."
-  (dotimes (i (length string)) (stream-write-char stream (char string i))))
+  (write-string string stream))
 
 ;;; ---- dispatch
 
@@ -376,7 +376,7 @@
             (when (or (char= c #\") (char= c #\\)) (stream-write-char stream #\\))
             (stream-write-char stream c)))
         (stream-write-char stream #\"))
-      (dotimes (i (length s)) (stream-write-char stream (char s i)))))
+      (write-string s stream)))
 
 ;;; ---- symbols
 

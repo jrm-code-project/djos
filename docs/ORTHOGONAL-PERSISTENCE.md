@@ -115,12 +115,12 @@ checkpoint to get this command.
 
 | Stages | What they measure |
 | --- | --- |
-| `STAGE-INITRD`, `FIND-FILE-IMAGE`, `FIND-CHECKPOINT`, `READ-CHECKPOINT` | EFI bundle staging, file-image search, store discovery and the actual checkpoint read |
-| `CHECK-CHECKPOINT`, `IMAGE-CRC`, `VERIFY-IMAGE-CRC` | Checking the bank, computing the boot-info checksum and verifying it in genesis |
-| `CHECK-STAGED-IMAGE`, `CHECK-IMAGE-FRAMES` | Image and frame checks at selection and again at restore |
+| `FIND-FILE-IMAGE`, `FIND-CHECKPOINT`, `READ-CHECKPOINT`, `STAGE-INITRD` | File-image search, store discovery, the actual checkpoint read, and EFI bundle staging, which a restore skips |
+| `CHECK-CHECKPOINT` | Before the read: noting that the bank is resumed unchecked, or checking it when the last boot neither got to it nor ended properly (D238) |
+| `CHECK-IMAGE-FRAMES` | Whether the image can boot under this kernel; the CRC-32s of an image from a file too |
 | `BUNDLE-CRC`, `CHECK-BUNDLE`, `INITRD-MODULES` | Computing the bundle checksum, verifying it and loading initial modules on the cold path |
 | `FIND-BOOT-VOLUME`, `VOLUME-MODULES` | Locating the FAT volume, then reading, checking, linking and running the remaining warm modules |
-| `RELINK-UNITS`, `INSTALL-HEAP`, `RESET-BOOT-STATE` | Relinking saved code, installing and relocating the heap, resetting machine state and running init hooks |
+| `RELINK-UNITS`, `INSTALL-HEAP`, `RESET-BOOT-STATE` | Mapping the saved code and heap, or relinking the one and copying and relocating the other, resetting machine state and running init hooks |
 | `LISTENER-START` through `LISTENER-READY`, `RESTORE-STACK` | Device setup, mounts and Quicklisp, then transfer to the saved evaluation if present |
 
 This is a [Lisp image](SAVE-RESTORE.md) plus one listener stack, not a
@@ -142,8 +142,8 @@ The writer runs the save hooks, snapshots the heap and code, writes the
 inactive 4 GiB bank (disk offset 320 MiB or 4416 MiB, D168), then flushes
 before publishing and flushing sector 8. This sector contains `DJOSRSM2`,
 the u32 bank index at offset 8, the u32 CRC-32 of the original image at 16,
-the u32 codec at 24 (1, LZ), the u64 original byte length at 32, the u64
-compressed length at 40, and the CRC-32 of the first 508 bytes at offset
+the u32 codec at 24 (2, the image as it is; 1, LZ, before D238), the u64 original byte length at 32, the u64
+stored length at 40, and the CRC-32 of the first 508 bytes at offset
 508. These banks lie above the redo log and below the first possible
 mapped page (window address 9 GiB, disk offset 8960 MiB plus the 32 KiB
 superblock). `(checkpoint-banks)` reports the geometry and the published
@@ -151,11 +151,22 @@ bank. A torn descriptor
 or invalid image CRC skips recovery rather than selecting an older bank.
 The checksums detect damage, not forgery.
 
-`checkpoint!` automatically compresses every listener image with LZ
-(D149). On the next boot, EFI decompresses the image and verifies its
-original CRC before resuming the evaluation. The original image must be
-at most 4 GiB and the compressed bytes must fit in a 4 GiB bank. EFI
-stages up to 512 MiB of them below 4 GiB when it can, and more above 4 GiB
+`checkpoint!` writes the image as it is (D238), at most 4 GiB. On the
+next boot EFI reads it to where it stays, and its heap and code are mapped
+there, so the prompt does not wait for anybody to look at all of it. The
+bank is checked in the background right after the prompt, from the disk. If
+it is damaged, the checkpoint is discarded and the machine restarts without
+it. Until that check has ended, sector 9 says that nobody has checked the
+bank, and a boot that finds the note there checks the bank before it
+resumes. That happens only when the boot before crashed or was cut off in its first seconds:
+ending the system properly clears the note. With other memory than at the
+save, the heap is copied and relocated, which also takes longer.
+
+Checkpoints that an older system compressed with LZ (D149) are still
+restored, by the kernel in them, as slowly as before. Save a new one.
+
+EFI
+stages up to 512 MiB of an image below 4 GiB when it can, and more above 4 GiB
 when there is room (D204), always under the 512 GiB identity map, and reads the bank in 64 MiB requests. If either limit is
 exceeded, the last published checkpoint remains active.
 

@@ -9,8 +9,9 @@
   (:use "COMMON-LISP")
   (:shadowing-import-from "DJOS-LET" "LET")
   (:import-from "DJOS-LET" "FOLD-LEFT" "FOLD-RIGHT")
-  (:import-from "DJOS-SYSTEM" "%FX+" "%FX-" "%FX<" "%FX=" "%FX-ASH" "%FX-AND"
-                "%MEM-REF8" "%MEM-REF32" "%MEM-REF-WORD" "%MEM-SET8" "%MEM-SET32" "%MEM-SET-WORD" "%MEM-U64<")
+  (:import-from "DJOS-SYSTEM" "%FX+" "%FX-" "%FX*" "%FX<" "%FX=" "%FX-ASH" "%FX-AND"
+                "%MEM-REF8" "%MEM-REF16" "%MEM-REF32" "%MEM-REF-WORD"
+                "%MEM-SET8" "%MEM-SET16" "%MEM-SET32" "%MEM-SET-WORD" "%MEM-U64<")
   (:import-from "DJOS-KERNEL-SYS" "MAP-PAGE-TABLE-LEVELS" "ENSURE-PAGE-DIRECTORY-ENTRY"
                 "SAVE-FRAME-REGISTERS" "RESTORE-FRAME-REGISTERS")
   (:import-from "DJOS-CONSTANTS" "STATIC-ADDRESS" "STATIC-ROOT-ADDRESS"
@@ -26,7 +27,7 @@
                 "+DEVICE-VECTOR-START+" "+DEVICE-VECTOR-END+" "+PTE-FRAME-MASK+"
                 "+THREAD-BLOCK-BYTES+" "+THREAD-RUNNING+" "+THREAD-BLOCKED+" "+THREAD-DEAD+" "+USER-FXSAVE-BYTES+" "+USER-XSAVE-BYTES+" "+XSAVE-HEADER-OFFSET+" "+AVX-STATE-OFFSET+" "+AVX-STATE-BYTES+" "+XSTATE-AVX+" "+XSTATE-AVX-512+" "+USER-AREA-BYTES+" "+VALUES-OFFSET+" "+VALUES-SLOTS+" "+TLS-START+" "+TLS-SLOTS+"
                 "*KEYBOARD-LAYOUTS*")
-  (:export "KERNEL-PROGRAM" "BUILD-KERNEL!"
+  (:export "KERNEL-PROGRAM" "BUILD-KERNEL!" "BUILD-DIRECT-LOADER!"
            "*QEMU-ACCELERATOR*" "QEMU-ACCELERATOR-ARGUMENTS"))
 
 (in-package "DJOS-KERNEL")
@@ -128,6 +129,8 @@ separately before drawing glyphs.")
   "The address of FIELD of the console block."
   (+ *console* (console-offset field)))
 
+(defconstant +uart-fifo-bytes+ 16 "What the transmitter FIFO of a 16550A holds.")
+
 (defun serial-routines (&optional console)
   "Boot and emergency COM1 output. :UART-PUTS works before the console block exists."
   `((:def com1 #x3F8)
@@ -167,13 +170,50 @@ separately before drawing glyphs.")
     (ret)
     ;; RSI = address of a NUL-terminated string, written to the UART only
     (:label :uart-puts)
-    (mov :al (@ :rsi))
-    (test :al :al)
-    (je :uart-puts-done)
-    (call :uart-putc)
-    (inc :rsi)
-    (jmp :uart-puts)
-    (:label :uart-puts-done)
+    (or :rcx -1)
+    (:label :uart-puts-length)
+    (add :rcx 1)
+    (cmp :byte (@ (+ :rsi :rcx)) 0)
+    (jne :uart-puts-length)
+    ;; UART-SEND (export GENERIC-UART-SEND): RCX bytes at RSI, which ends behind them; clobbers RAX, RCX and RDX.  In a
+    ;; virtual machine each access to a port takes some 20 us, so a transmitter with a FIFO gets as much as that holds after
+    ;; one look at it, and in one instruction (D238).  The wait is bounded as :UART-PUTC's is.
+    (:label :uart-send)
+    (push :r8)
+    (cld)
+    (:label :uart-send-next)
+    (test :rcx :rcx)
+    (je :uart-send-done)
+    (mov :r8d 100000)
+    (:label :uart-send-wait)
+    (mov :dx uart-line-status)
+    ,@(djos-sysraw:intrinsic-template :inb)
+    (test :al #x20)
+    (jne :uart-send-ready)
+    (sub :r8d 1)
+    (jne :uart-send-wait)
+    (:label :uart-send-ready)
+    (mov :dx uart-fifo-control)          ; read, it is the interrupt identification: bits 6 and 7 say that the FIFO works
+    ,@(djos-sysraw:intrinsic-template :inb)
+    (and :eax #xC0)
+    (cmp :eax #xC0)
+    (mov :eax 1)
+    (jne :uart-send-count)
+    (mov :eax ,+uart-fifo-bytes+)
+    (:label :uart-send-count)
+    (cmp :rax :rcx)
+    (jbe :uart-send-burst)
+    (mov :rax :rcx)
+    (:label :uart-send-burst)
+    (sub :rcx :rax)
+    (mov :r8 :rcx)
+    (mov :rcx :rax)
+    (mov :dx uart-data)
+    (:data :byte #xF3 #x6E)              ; rep outsb
+    (mov :rcx :r8)
+    (jmp :uart-send-next)
+    (:label :uart-send-done)
+    (pop :r8)
     (ret)
     ;; AL = character, kept; clobbers CL and DX
     ;; The wait for an empty transmitter is bounded (about a tenth of a second of port reads), so a
@@ -196,16 +236,17 @@ separately before drawing glyphs.")
     (mov :al :cl)
     ,@(djos-sysraw:intrinsic-template :outb)
     (ret)
-    ;; RSI = address of NUL-terminated string
+    ;; RSI = address of a NUL-terminated string that has a CR before each LF
     (:label :serial-puts)
-    (:label :serial-puts-loop)
-    (mov :al (@ :rsi))
-    (test :al :al)
-    (je :serial-puts-done)
-    (call :serial-putc)
-    (inc :rsi)
-    (jmp :serial-puts-loop)
-    (:label :serial-puts-done)
+    ,@(when console
+        `((test :byte ,(console :flags) ,+console-uart+)
+          (je :serial-skip)
+          (cmp :byte (@ :rsi) 0)
+          (je :serial-skip)))
+    (call :uart-puts)
+    ,@(when console
+        `((mov :al (@ (- :rsi 1)))
+          (mov ,(console :last-output) :al)))
     (ret)
     ;; RAX = non-negative integer, printed in decimal
     (:label :serial-put-decimal)

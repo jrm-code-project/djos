@@ -187,8 +187,8 @@ Step 5, as built (SMP):
 - **AP bring-up** (OS.md 3.1). The BSP finds the highest conventional page below 1 MiB in the UEFI
   memory map, copies a hand-encoded trampoline there, and patches it with the BSP's CR4, CR3, EFER
   and CR0 and the address of `:ap-entry`. LAP has no 16-bit mode. The trampoline goes from real
-  mode straight to long mode. It then broadcasts INIT, waits 10 ms, and sends two SIPIs.
-  - **Deviation** (kept by D51, which checks it): the APs are not enumerated from the ACPI MADT, because a broadcast to all but
+  mode straight to long mode. It then broadcasts INIT, waits 10 ms (not under a hypervisor, D238), and sends two SIPIs.
+  - **Deviation** (kept by D51, which checks it): the APs are not started one by one from the ACPI MADT, because a broadcast to all but
     self reaches every enabled CPU. An AP takes the next block with LOCK XADD and halts if none is
     left.
   - Each AP then:
@@ -196,7 +196,7 @@ Step 5, as built (SMP):
     - enables its local APIC in the BSP's mode (xAPIC or x2APIC);
     - starts its timer at the BSP's calibration;
     - becomes its idle thread (`sti; hlt` in a loop).
-  - The BSP waits until every AP that took a block is online and prints `DJOS: N CPUs online`.
+  - The BSP waits until as many CPUs as the MADT lists are online (D238), or after 50 ms every AP that took a block, and prints `DJOS: N CPUs online`.
 - **Scheduling.** There is one ring of threads under a raw spinlock (`:sched-lock`, taken with IF
   clear), with no run queues or priorities.
   - **Picking a thread.** A CPU whose slice runs out takes the next running thread that no CPU

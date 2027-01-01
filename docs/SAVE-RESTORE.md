@@ -788,7 +788,7 @@ have one, the self-host disk does not) also looks for that file before ExitBootS
    4 GiB, as it reads `\warm.bundle`. An LFS volume has no firmware driver, so an image must be on
    FAT32.
 3. It records the image in the boot information block (version 3): address at +56, length at +64,
-   CRC-32 at +72, flag bit 1. It prints `DJOS: image staged, N bytes`.
+   flag bit 1. It prints `DJOS: image staged, N bytes`.
 
 Before that, a version 3 image whose kernel is not this one is handed to its own kernel (section
 9.6).

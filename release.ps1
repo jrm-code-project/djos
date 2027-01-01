@@ -62,6 +62,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "building the boot disks failed ($LASTEXITCODE)" }
 } finally { $env:DJOS_KEYBOARD = $oldKeyboard }
 foreach ($type in 'img', 'vhdx') { Copy-Item "$root\build\release\djos-boot.$type" "$bundle\build\genesis\djos-genesis.$type" }
+Copy-Item "$root\build\release\djos-loader.elf" "$bundle\build\genesis"
 
 Write-Host 'Empty data disk (1 GiB, FAT32)...'
 New-EmptyDataDisk "$bundle\data\djos-data.vhdx"

@@ -196,6 +196,9 @@ is left."
       (store (1+ x) 32))
     (store x cell)))
 
+(defvar *console-cursor-waits* nil
+  "True while CONSOLE-STRING gives the grid characters, between which no cursor is drawn.  Under the kernel lock.")
+
 (defun %console-grid-character (code &optional wrap-back)
   "Process the character CODE on the text grid, updating the shadow, scrolling and drawing the cursor.  A
 wide character takes two cells, and goes to the next row if only one is left."
@@ -241,7 +244,7 @@ wide character takes two cells, and goes to the next row if only one is left."
       (when (>= x cols) (next-row))
       (%word-set col x)
       (%word-set row y)
-      (%console-cell x y (cell x y) t))))
+      (unless *console-cursor-waits* (%console-cell x y (cell x y) t)))))
 
 (defun utf-8-second-byte? (lead-bits left byte)
   "Whether BYTE may follow a lead byte with the payload LEAD-BITS that announced LEFT more: false for
@@ -314,3 +317,23 @@ COM1 gets BYTE as it is; the grid gets characters, and returns to the live scree
       (when (logtest flags 2)
         (unless (zerop *console-view*) (%console-show 0))
         (%console-grid-utf-8 byte wrap-back)))))
+
+(defconstant +console-string-piece+ 32 "How many characters CONSOLE-STRING writes without letting go of the kernel lock.")
+
+(defun console-string (string start end)
+  "Write the characters of STRING from START below END as CONSOLE-BYTE would their UTF-8 bytes, but COM1 gets many at once,
+and the cursor is drawn once a piece (D238)."
+  (do ((from start (+ from +console-string-piece+))) ((>= from end))
+    (let ((to (min end (+ from +console-string-piece+))))
+      (%with-kernel-lock
+        (let ((flags (console-flags)) (held 0))
+          (when (logtest flags 1)
+            (do ((i from (+ i 1))) ((= i to))
+              (call-with-utf-8 (lambda (byte) (setq held (serial-hold byte held))) (char string i)))
+            (serial-flush held))
+          (when (logtest flags 2)
+            (unless (zerop *console-view*) (%console-show 0))
+            (setq *console-cursor-waits* t)
+            (do ((i from (+ i 1))) ((= i to))
+              (when (= i (1- to)) (setq *console-cursor-waits* nil))
+              (call-with-utf-8 (lambda (byte) (%console-grid-utf-8 byte nil)) (char string i)))))))))

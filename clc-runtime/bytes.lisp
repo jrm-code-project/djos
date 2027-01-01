@@ -83,6 +83,11 @@ ended it."
   "The big-endian 32-bit unsigned integer at I of V."
   (+ (ash (be16 v i) 16) (be16 v (+ i 2))))
 
+(defun octets-text (bytes start length)
+  "The text in the LENGTH bytes of BYTES from START, up to its first zero."
+  (let ((end (or (position 0 bytes :start start :end (+ start length)) (+ start length))))
+    (map 'string #'code-char (subseq bytes start end))))
+
 (defun be48 (v i)
   "The big-endian 48-bit unsigned integer at I of V."
   (+ (ash (be16 v i) 32) (be32 v (+ i 2))))

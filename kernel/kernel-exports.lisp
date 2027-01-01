@@ -37,10 +37,12 @@ label unique.  Keeps every other register."
     ("GENERIC-MAP-MMIO" :map-mmio)
     ("GENERIC-ABORT" :trap-recover)
     ("GENERIC-CRC32" :crc32)
+    ("GENERIC-UART-SEND" :uart-send)
     ("GENERIC-IMAGE-SNAPSHOT" :image-snapshot)
     ("GENERIC-IMAGE-READ" :image-read)
     ("GENERIC-IMAGE-RELEASE" :image-release)
     ("GENERIC-IMAGE-INSTALL" :image-install)
+    ("GENERIC-CODE-MAP" :code-map)
     ("GENERIC-CONSOLE-FONT" :console-font-address)
     ("GENERIC-WINDOW-FONT" :window-font-address)
     ("GENERIC-RUNLIGHT" :runlight-set)
@@ -91,7 +93,7 @@ saved by this kernel carries (0 if unknown).")
 
 (defun image-cell (k)
   "Scratch word K of the image routines: 0/1 saved cons base/bytes, 2/3 saved vector base/bytes,
-4 member count, 6 header payload, 8/9 cons/vector deltas, 10 member entries."
+4 member count, 5 the first-object words or 0, 6 header payload, 8/9 cons/vector deltas, 10 member entries."
   (+ *image-scratch* (* 8 k)))
 
 ;;; Boot linker (D125). The same builder runs on SBCL and on DJOS.

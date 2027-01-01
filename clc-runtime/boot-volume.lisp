@@ -64,6 +64,28 @@ a file is missing or damaged it says so and loads no more."
              (%mem-set64 #.(djos-constants:boot-stamp-address :volume-modules) (read-tsc))
              loaded))))
 
+;;; ---- the initrd, when the boot did not stage it (D238)
+
+(defvar *volume-bundle* nil "The address and length of the initrd VOLUME-BUNDLE has read, a cons, or NIL.")
+
+(defun read-bundle (key length)
+  "Copy the file KEY of LENGTH bytes to the DMA pool, where it stays until the next boot, and return its address."
+  (let ((address (dma-allocate (round-up length 8))) (chunk (ash 1 20)))
+    (do ((offset 0 (+ offset chunk))) ((>= offset length) address)
+      (let* ((count (min chunk (- length offset))) (bytes (file-read-range key offset count)))
+        (unless (and bytes (= (length bytes) count)) (error "~A ends before its ~D bytes." key length))
+        (%octets-to-memory (or (%octet-data bytes) bytes) 0 (+ address offset) (ceiling count 4))))))
+
+(defun volume-bundle ()
+  "The address and length of the initrd on the mounted FAT32 volume that holds one, read once a boot, or NIL."
+  (unless *volume-bundle*
+    (dolist (v *volumes*)
+      (let* ((key (concatenate 'string (fat-volume/mount-point v) "warm.bundle")) (length (file-size key)))
+        (when length
+          (setq *volume-bundle* (cons (read-bundle key length) length))
+          (return)))))
+  (values (car *volume-bundle*) (cdr *volume-bundle*)))
+
 ;;; ---- the console's font from the boot volume (D188)
 
 (defun console-font-octets (bytes &optional (magic "DJOSFNT2"))

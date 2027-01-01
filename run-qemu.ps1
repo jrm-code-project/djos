@@ -5,6 +5,9 @@
 #   .\run-qemu.ps1              build the disks if missing, then boot the listener disk in a window
 #   .\run-qemu.ps1 -Build       rebuild first
 #   .\run-qemu.ps1 -Headless    no window: the console is the serial port in this terminal
+#   .\run-qemu.ps1 -FastBoot    start the boot disk's kernel without UEFI firmware, by QEMU's qboot and
+#                               build\genesis\djos-loader.elf: the prompt is there more than a second sooner.
+#                               A checkpoint restores fastest when it was saved with the same choice (D239)
 #   .\run-qemu.ps1 -Quicklisp   accepted, a no-op: the listener disk has ASDF, UIOP and the Quicklisp
 #                               client loaded before the listener starts:
 #                               (ql:use-volume "/data/"), then
@@ -54,6 +57,7 @@
 param(
     [switch]$Build,
     [switch]$Headless,
+    [switch]$FastBoot,
     [switch]$Genesis,
     [switch]$Quicklisp,
     [switch]$Image,
@@ -70,7 +74,7 @@ param(
     [ValidateRange(0, 65535)][int]$SerialPort = 0,
     [string]$Qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$Firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd',
-    [string]$FirmwareVars = 'C:\Program Files\qemu\share\edk2-i386-vars.fd',
+    [string]$FirmwareVars,
     [string]$Accel = $(if ($env:DJOS_QEMU_ACCEL) { $env:DJOS_QEMU_ACCEL } else { 'whpx' }),
     [string]$LinuxDisk,
     [string]$ConfigDirectory = (Join-Path $env:LOCALAPPDATA 'config'),
@@ -84,26 +88,36 @@ $LendUsb = @($LendUsb -split ',' | Where-Object { $_ })   # pwsh -File passes a 
 $Cpus = [Math]::Max(6, $Cpus)
 $disk = Join-Path $PSScriptRoot $(if ($Image) { 'build\image\djos-image.img' } else { 'build\genesis\djos-genesis.img' })
 
+$loader = Join-Path $PSScriptRoot 'build\genesis\djos-loader.elf'
+if ($FastBoot -and ($Image -or $FirmwareVars)) { throw '-FastBoot goes with neither -Image nor -FirmwareVars' }
+
 if ($Image) {
     if ($Build -or -not (Test-Path $disk)) {
         # the image comes from the data disk, so it must not be in use
         sbcl --dynamic-space-size 8192 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'make-image-disk.lisp')
         if ($LASTEXITCODE -ne 0) { throw "building the image disk failed ($LASTEXITCODE)" }
     }
-} elseif ($Build -or -not (Test-Path $disk)) {
+} elseif ($Build -or -not (Test-Path $disk) -or ($FastBoot -and -not (Test-Path $loader))) {
     sbcl --dynamic-space-size 8192 --noinform --non-interactive --load (Join-Path $PSScriptRoot 'build.lisp')
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 }
-foreach ($file in @($Qemu, $Firmware)) {
+foreach ($file in @($Qemu; if (-not $FastBoot) { $Firmware })) {
     if (-not (Test-Path $file)) { throw "not found: $file (pass -Qemu / -Firmware)" }
 }
 
 $arguments = @(
-    '-machine', 'q35', '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
-    '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
-    '-drive', "file=$disk,format=raw",
+    # without a window nobody types on a PS/2 keyboard, which the firmware takes 0.2 s to start
+    '-machine', "q35,sata=off$(if ($Headless) { ',i8042=off' })", '-m', "$MemoryMB", '-smp', "$Cpus", '-no-reboot', '-rtc', 'base=localtime',
+    # The first virtio disk, before the data disk: the firmware keeps its variables in a file NvVars on the first volume it
+    # finds.  With a flash chip for them (-FirmwareVars), or a SATA controller to look through, it takes longer (D238).
+    # It writes that file some twenty times: cache=unsafe leaves out the host's flushes, for a disk that can be built again
+    '-drive', "file=$disk,format=raw,if=none,id=boot,cache=unsafe",
+    '-device', "virtio-blk-pci,drive=boot,disable-legacy=on$(if (-not $FastBoot) { ',bootindex=0' })",
     '-accel', $Accel, '-cpu', 'max'     # the PC's own features (AVX, D226), not QEMU's plain default CPU
 )
+# QEMU has qboot.rom among its own files, and gives -kernel the boot index 0
+$arguments += if ($FastBoot) { @('-bios', 'qboot.rom', '-kernel', $loader) }
+              else { @('-drive', "if=pflash,format=raw,readonly=on,file=$Firmware") }
 # QEMU does not wait for a client: what COM1 prints before one connects is lost to it
 $console = if ($SerialPort -gt 0) { "socket,id=console,host=127.0.0.1,port=$SerialPort,server=on,wait=off,nodelay=on" }
            else { 'stdio,id=console,signal=off' }
@@ -127,12 +141,13 @@ if (-not $NoDataDisk) {
         if ($LASTEXITCODE -ne 0) { throw "creating the data disk failed ($LASTEXITCODE)" }
     }
     Assert-Detached $DataDisk
-    # Without a variable store OVMF would keep its variables in a file NvVars on the data volume
-    $vars = [IO.Path]::ChangeExtension($DataDisk, $null).TrimEnd('.') + '-ovmf-vars.fd'
-    if (-not (Test-Path $vars)) { Copy-Item $FirmwareVars $vars }
+    if ($FirmwareVars) {
+        $vars = [IO.Path]::ChangeExtension($DataDisk, $null).TrimEnd('.') + '-ovmf-vars.fd'
+        if (-not (Test-Path $vars)) { Copy-Item $FirmwareVars $vars }
+        $arguments += @('-drive', "if=pflash,format=raw,file=$vars")
+    }
     $format = if ($DataDisk -like '*.vhdx') { 'vhdx' } else { 'raw' }
     $arguments += @(
-        '-drive', "if=pflash,format=raw,file=$vars",
         '-drive', "file=$DataDisk,format=$format,if=none,id=data",
         '-device', 'virtio-blk-pci,drive=data,disable-legacy=on'
     )
@@ -158,9 +173,10 @@ if ($StoreDisk) {
     $arguments += @('-drive', "file=$($StoreDisk.Replace(',', ',,')),format=vhdx,if=none,id=store",
                     '-device', 'virtio-blk-pci,drive=store,disable-legacy=on')
 } else { Write-Warning 'No store disk: (checkpoint!) has nowhere to save to.' }
-# a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44)
+# a virtio-net NIC on QEMU's user network, for (network-start) and (ping "10.0.2.2") (D44);
+# without its boot ROM, which the firmware would only load
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
-$arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on')
+$arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on,romfile=')
 # the listener attaches the devices this setting names, from the host (10.0.2.2) (D211, D213)
 $usb = @(if ($Facecam) { '0fd9:0094' }; if ($CaptureCard) { '0fd9:009b' })
 if ($usb) {

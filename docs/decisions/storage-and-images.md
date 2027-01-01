@@ -1167,3 +1167,85 @@ for each character.
 **Limits.** `open` for output still reads the whole file and stores it at `close`: adding one vector to the 130 MB file of
 10,622 took 7.8 s, with the store locked against queries. The store therefore writes with `file-write-range` in DJOS, 0.05 s.
 The sum of a section is single precision. Streams on files and on base strings still read strings by character.
+
+## D238. A checkpoint is mapped where it was read (D65, D144, D145, D168, D206, D234)
+
+**Problem.** Boot to the prompt of a checkpoint of 320 MB took 7.9 s from the EFI entry, more than a cold boot. Almost all of
+that was memory being touched, not computing. On the Windows Hypervisor Platform a guest's first touch of a 4 KiB page costs
+10 us and more, and `-mem-prealloc` does not help. The image was unpacked, checked five times, copied and relocated, so most
+of its pages were touched twice. Fixed waits took the rest: PCI scans of 256 buses for each of five drivers, a second for
+IPv6's duplicate address detection, and 110 ms for the timer and the other CPUs.
+
+**Decision.** Nothing looks at all of a checkpoint before the prompt.
+
+- *The bank holds the image as it is* (codec 2). Banks have 4 GiB anyway, and EFI reads faster than the kernel unpacked. EFI
+  reads it to a 2 MiB boundary, where it stays.
+- *An image of version 4* pads its frames so that both heap halves and the linked code lie at their own addresses modulo
+  2 MiB, each on large pages of its own. It also has the linked code and the vectors' first-object words.
+- `:image-place` gives an untouched heap page the staged page for its frame, instead of copying. `:code-map` does that for code
+  and its writable alias. Then nothing is relocated or linked. The generation table swaps generation 3 with the spare when
+  the heap was saved from there.
+- *The bank is checked after the prompt*, by a thread that reads it from the disk again: the heap in memory changes at once.
+  The kernel first writes a note to sector 9, which the thread clears, and so does a proper end of the system before that. A boot that finds the note checks the bank first,
+  so a damaged checkpoint that stops the system is resumed once, not for ever. It reads the bank in pieces of 1 MiB, all to the
+  same memory, before the image: checking the image where it lies would touch all its memory for the first time. A damaged one is discarded, and the machine restarts.
+- *The warm bundle is staged only when it is needed*, after the checkpoint has been looked for. In a restored system
+  `initrd-files` reads it from the mounted boot volume when it is first called, so that newer modules can still be loaded.
+- *Text goes to COM1 in bursts.* An access to a port leaves the virtual machine and takes some 20 us, and each character took
+  two or more. `:uart-send` looks at the transmitter once for the 16 characters its FIFO holds and sends them with one `rep outsb`:
+  14 us a character instead of 70. The kernel's messages, genesis and strings on the console stream use it.
+- *The run scripts for QEMU* attach the boot disk as the first virtio disk and leave out the SATA controller, the network
+  card's boot ROM and the flash chip for the firmware's variables, which the firmware then keeps on the boot disk. That is about half
+  a second less before the kernel starts. The firmware writes them there some twenty times in a boot, so the disk has
+  `cache=unsafe`: a crash of the host can damage it, and `-Build` makes a new one. The disks that hold data are attached as
+  before. Without a window there is no PS/2 controller, which the firmware takes 0.2 s to start.
+- *A store that the firmware has not started is started.* Firmware that knows what to boot may connect no other disk (OVMF
+  with a boot order and stored variables does so). The kernel then found no checkpoint and booted without a word about it. Now it connects
+  all controllers when it finds none, and looks once more.
+- *A heap page's cards are cleaned at its first touch*, not all of them at boot.
+- The PCI functions are found once a boot, on the buses there are. IPv6 uses its address while it is still being checked
+  (optimistic DAD, RFC 4429). The timer is measured for 10 ms, and the other CPUs are waited for until all that the MADT
+  lists are there.
+
+**Alternatives.**
+- *Checking in parallel on all CPUs*: touching divides evenly among them, but still took hundreds of milliseconds.
+- *Checking each page at its first touch*: 5 ms and more a page of 2 MiB, for data that lies scattered.
+- *Reading pages from the disk when they are touched*: the read takes 140 ms for 370 MB, which is little to save.
+
+**Limits.**
+- For under a second after the prompt the system runs on data that nobody has checked. Before that, a damaged
+  checkpoint was never resumed.
+- The heap is mapped only if it and the code lie where they were saved: the same memory size and kernel, and a heap above
+  4 GiB. Otherwise it is copied and relocated: 2.0 s for the same checkpoint with 8 GiB instead of 16.
+- Physical memory is no longer the code address minus a constant for code that was mapped; `code-physical-address` asks the
+  page tables. The frames that mapped heap pages had reserved stay unused.
+- A boot without a checkpoint takes 0.13 s longer, for connecting all controllers.
+- A bank takes three times the disk space of a compressed one, and nothing writes compressed ones any more, so no test
+  covers unpacking.
+
+## D239. A direct loader for QEMU (D238)
+
+**Problem.** After D238 most of the time from starting QEMU to a checkpoint's prompt is OVMF's, 1.2 to 1.3 s. It looks for
+devices and boot options that DJOS does not need.
+
+**Decision.** `run-qemu.ps1 -FastBoot` and `run-qemu.sh --fast-boot` start `build/genesis/djos-loader.elf`
+(`kernel/direct-loader.lisp`, 26 KB) by QEMU's small firmware `qboot.rom` instead of OVMF. It is off unless asked for.
+
+- *The kernel is the same*, and so is the boot disk: the loader reads `\EFI\BOOT\BOOTX64.EFI` from the first disk that has it, as
+  firmware does, and gives it a system table. So the disk still decides what boots, and a checkpoint of an older kernel
+  starts that kernel.
+- *It has only the boot services the kernel uses*: memory, block devices (virtio-blk), FAT32 files, the graphics
+  mode, the ACPI tables QEMU made, `LoadImage`, `StartImage` and `ResetSystem`. Anything else in its table is 0. A kernel that
+  needs another service needs it here too.
+- *It assigns the PCI BARs of bus 0*, which `qboot` leaves to the kernel it starts, and our kernel to the firmware.
+- All but the entry and the calling convention is restricted CLC.
+
+**Alternatives.**
+- *`-kernel BOOTX64.EFI` under OVMF* saves 0.16 s, and the boot disk no longer decides what boots.
+- *A PVH entry in the kernel itself* would save reading it, but then it needs all of this inside, on every machine.
+
+**Limits.**
+- QEMU's q35 machine only, with virtio-blk disks on bus 0, eight at most. Not with the image-only disk (`-Image`), which is untested.
+- The memory map is not OVMF's, so a checkpoint saved under one is copied and relocated under the other (some 3 s). Saving it again under
+  the one in use makes it fast.
+- Real hardware and Hyper-V have their own firmware; nothing changes there.

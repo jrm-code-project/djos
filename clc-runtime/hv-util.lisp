@@ -45,7 +45,7 @@ restarts (:RESTART) through the firmware.  Does not return, unless a test hook t
   (if *hv-shutdown-hook*
       (funcall *hv-shutdown-hook* kind)
       (progn
-        (when (fboundp 'sync-store!) (boot-step "store" 'sync-store!))
+        (when (fboundp 'store-shutdown!) (boot-step "store" 'store-shutdown!))
         (boot-step "unmounting" 'unmount)
         (%reset-system (if (eq kind :restart) 0 2)))))
 

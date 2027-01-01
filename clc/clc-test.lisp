@@ -306,6 +306,8 @@ into COMMON-LISP-USER that serve the target."
       #+win32 "C:/Program Files/qemu/share/edk2-x86_64-code.fd"
       #-win32 "/usr/share/OVMF/OVMF_CODE.fd")
   "UEFI firmware image attached as read-only flash so QEMU can boot the test kernel from the ESP.")
+(defvar *direct-loader* nil
+  "The file of the direct loader (D239) that starts guests instead of *FIRMWARE*, or NIL; it sees only virtio-blk disks.")
 (defvar *boot-count* 0
   "Per-process sequence number appended to timestamps to distinguish serial logs of rapid boots.")
 (defvar *boot-serial* nil "The serial output file of the boot BOOT-BUNDLE is running, for POLL functions.")
@@ -449,8 +451,10 @@ given, once it has claimed its memory or ended."
                    ;; -cpu max: the launchers' CPU, unless ARGUMENTS name another (the last one counts)
                    (list* "-machine" machine "-m" (princ-to-string memory) "-display" "none" "-no-reboot" "-nic" "none"
                           "-cpu" "max"
-                          "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)
-                          (append (and serial-port
+                          (append (if *direct-loader*
+                                      (list "-bios" "qboot.rom" "-kernel" (uiop:native-namestring *direct-loader*))
+                                      (list "-drive" (format nil "if=pflash,format=raw,readonly=on,file=~A" *firmware*)))
+                                  (and serial-port
                                        (list "-serial" (format nil "tcp:127.0.0.1:~D,server=on,wait=on" serial-port)))
                                   arguments (djos-kernel:qemu-accelerator-arguments)))
                    :wait nil :output nil :error messages :if-error-exists :supersede)))
@@ -467,7 +471,7 @@ given, once it has claimed its memory or ended."
         (values process socket)))))
 
 (defun start-qemu (memory arguments &key (machine "q35") serial-port)
-  "Start a headless guest of MEMORY MiB on MACHINE with the firmware, no default NIC, ARGUMENTS and the
+  "Start a headless guest of MEMORY MiB on MACHINE with the firmware or *DIRECT-LOADER*, no default NIC, ARGUMENTS and the
 accelerator, once the host has the memory. With SERIAL-PORT, COM1 is that localhost port and the
 second value a socket connected to it before the guest runs; a serial port in ARGUMENTS must not make
 QEMU wait. If QEMU gives up at once, wait again when something else took the memory first, else signal

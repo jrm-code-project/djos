@@ -21,4 +21,5 @@
                  (:file "kernel-boot" :depends-on ("kernel-image"))
                  (:file "kernel-collector" :depends-on ("kernel-image"))
                  (:file "kernel-allocation" :depends-on ("kernel-image"))
-                 (:file "kernel-program" :depends-on ("kernel-boot" "kernel-collector" "kernel-allocation"))))))
+                 (:file "kernel-program" :depends-on ("kernel-boot" "kernel-collector" "kernel-allocation"))
+                 (:file "direct-loader" :depends-on ("kernel-program"))))))

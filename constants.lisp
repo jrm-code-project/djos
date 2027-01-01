@@ -25,7 +25,8 @@
            "+ENTRY-PML4-SLOT+" "+VKBD-RING-PAGES+" "+VKBD-DATA-BYTES+"
            "+LFB-MAGIC+" "+LFB-LENGTH+" "+LFB-INDEX+" "+LFB-CRC+" "+LFB-HEADER-BYTES+"
            "+SNAPSHOT-ROOT-COUNT+" "+SNAPSHOT-HEADER-BYTES+" "+IMAGE-HEADER-BYTES+" "+IMAGE-MEMBER-BYTES+"
-           "+BOOT-MEMBER-BYTES+" "+UNIT-RECORD-BYTES+" "+INITIAL-UNIT-TABLE-BYTES+"
+           "+BOOT-MEMBER-BYTES+" "+IMAGE-IN-PLACE-VERSION+" "+IMAGE-UNIT-FRAME+"
+           "+IMAGE-IN-PLACE-CODE-FRAME+" "+IMAGE-IN-PLACE-UNIT-FRAME+" "+UNIT-RECORD-BYTES+" "+INITIAL-UNIT-TABLE-BYTES+"
            "+SECTOR-BYTES+" "+FAT32-MINIMUM-CLUSTERS+" "+FAT32-MASK+" "+FAT32-EOC-MIN+" "+FAT32-EOC+"
            "+FAT-RESERVED-SECTORS+" "+FAT-COUNT+"
            "+FAT-DIRENT-BYTES+" "+FAT-NAME-BYTES+" "+FAT-ATTR-OFFSET+" "+FAT-DELETED+"
@@ -42,7 +43,7 @@
            "+SLS-SB-CR3+" "+SLS-SB-STATIC+" "+SLS-SB-IMMOBILE+" "+SLS-SB-CARDS+"
            "+SLS-SB-LOG+" "+SLS-SB-HASH+" "SLS-INITIAL-HEADER" "SLS-PAGE-LBA"
            "+SLS-RESUME-SECTOR+" "+SLS-RESUME-MAGIC+" "+SLS-IMAGE-LBA+" "+SLS-IMAGE-SECTORS+"
-           "+SLS-PACKED-LENGTH-OFFSET+" "+SLS-CODEC-OFFSET+" "+SLS-LZ-CODEC+" "+SLS-IMAGE-LIMIT+"
+           "+SLS-PACKED-LENGTH-OFFSET+" "+SLS-CODEC-OFFSET+" "+SLS-LZ-CODEC+" "+SLS-RAW-CODEC+" "+SLS-ATTEMPT-SECTOR+" "+SLS-ATTEMPT-MAGIC+" "+SLS-IMAGE-LIMIT+"
            "+SLS-BANK-BYTES+" "+SLS-EXPANDED-LENGTH-OFFSET+" "+SLS-VERSION-TAG+" "+SLS-PAGE-START+"
            "+THREAD-BLOCK-BYTES+" "+THREAD-HEADER-BYTES+"
            "+TCB-PSEUDO-ATOMIC-DEPTH-OFFSET+" "+TCB-INTERRUPT-PENDING-OFFSET+"
@@ -51,7 +52,7 @@
            "CARD-INDEX" "BIASED-CARD-TABLE-BASE"
            ;; the layouts the kernel, the compilers and the runtime share
            "*STATIC-FIELDS*" "STATIC-OFFSET" "STATIC-ADDRESS" "*STATIC-ROOTS*" "STATIC-ROOT" "STATIC-ROOT-ADDRESS"
-           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "+CELL-WIDTH+" "+CELL-HEIGHT+" "+CELL-BYTES+" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
+           "*CONSOLE-FIELDS*" "CONSOLE-OFFSET" "+CELL-WIDTH+" "+CELL-HEIGHT+" "+CELL-BYTES+" "+UART-LINE-BYTES+" "*KEYBOARD-LAYOUTS*" "KEYMAP-BYTES" "KEYMAP-OCTETS" "*INTERRUPT-FIELDS*" "INTERRUPT-OFFSET"
            "*BOOT-PHASES*" "BOOT-STAMP-ADDRESS"
            "*CPU-FIELDS*" "CPU-OFFSET" "*THREAD-FIELDS*" "THREAD-OFFSET" "*FRAME-FIELDS*" "FRAME-OFFSET"
            "*UNWIND-FIELDS*" "UNWIND-OFFSET" "+UNWIND-BYTES+" "+UNWIND-WORDS+" "UNWIND-KIND"
@@ -189,9 +190,15 @@ D144's \"V1\" disks keep mapped pages where bank A now lies, so neither EFI nor 
 (defconstant +sls-image-lba+ (* 320 2048) "Bank A's first sector; bank B follows it directly.")
 (defconstant +sls-image-sectors+ (/ +sls-bank-bytes+ 512) "One bank in 512-byte sectors (8388608).")
 (defconstant +sls-expanded-length-offset+ 32 "u64: the original image's byte count.")
-(defconstant +sls-packed-length-offset+ 40 "u64: the compressed byte count, always positive.")
-(defconstant +sls-codec-offset+ 24 "u32: the packed checkpoint codec; D168 accepts only +SLS-LZ-CODEC+.")
-(defconstant +sls-lz-codec+ 1 "D145 literal runs and backward copies.")
+(defconstant +sls-packed-length-offset+ 40 "u64: the byte count in the bank, always positive.")
+(defconstant +sls-codec-offset+ 24 "u32: how the bank holds the image, +SLS-RAW-CODEC+ or +SLS-LZ-CODEC+.")
+(defconstant +sls-lz-codec+ 1 "D145 literal runs and backward copies, which nothing writes any more (D238).")
+(defconstant +sls-raw-codec+ 2 "D238: the image as it is.")
+(defconstant +sls-attempt-sector+ 9
+  "D238: the sector where the UEFI stage notes the checkpoint it resumes without having checked it.  The runtime clears
+it once it has checked the bank, or when the system ends properly; a checkpoint still noted there is checked before it is
+resumed.")
+(defconstant +sls-attempt-magic+ #x31595254534F4A44 "DJOSTRY1, then the CRC-32 of the checkpoint's descriptor.")
 (defconstant +sls-image-limit+ +sls-bank-bytes+ "Maximum expanded listener image staged by EFI.")
 (defconstant +sls-page-start+ (* 9 1024 1024 1024)
   "The lowest SLS window address of a mapped page, GiB-aligned: its sector (SLS-PAGE-LBA) lies
@@ -394,6 +401,13 @@ field."
 (defconstant +image-header-bytes+ (+ (* 4 +word-bytes+) +snapshot-header-bytes+)
   "The size of an image's header: four words, then the snapshot's header.")
 (defconstant +image-member-bytes+ (* 4 +word-bytes+) "Saved code, size, CRC and relocated code.")
+(defconstant +image-in-place-version+ 4
+  "D238: a checkpoint's image, whose heap halves and code lie at their own addresses modulo 2 MiB, so that the pages they
+are read to can be mapped where they were saved from.  Its frames: header, conses, padding, vectors, padding, code, the
+first-object table's words for the vectors, the units, the kernel.")
+(defconstant +image-unit-frame+ 3 "The first unit's frame in an image of version 2 or 3.")
+(defconstant +image-in-place-code-frame+ 5 "The linked code's frame in an image of version 4.")
+(defconstant +image-in-place-unit-frame+ 7 "The first unit's frame in an image of version 4.")
 (defconstant +boot-member-bytes+ (* 2 +word-bytes+) "Object and text addresses in :MEMBER-TABLE.")
 (defconstant +unit-record-bytes+ (* 4 +word-bytes+) "Code, size, object and length in :UNIT-TABLE.")
 (defconstant +initial-unit-table-bytes+ (* 64 1024) "The first record holds count and capacity.")
@@ -444,10 +458,13 @@ field."
 (defconstant +cell-bytes+ (* 2 +cell-height+)
   "The bytes of a cell of the console's font: two a row, bit 7 of the first leftmost.")
 
+(defconstant +uart-line-bytes+ 64 "The size of the console block's field :UART-LINE.")
+
 (defparameter *console-fields*
   '(:flags 0                             ; UART 1, framebuffer 2, keyboard 4, text console 8
     :fb-base 8 :stride 16 :cols 24 :rows 32 :col 40 :row 48 :shadow 56 :width 64 :height 72
     :last-output 112                     ; last byte sent to the UART (for LF -> CRLF)
+    :uart-line 256                       ; +UART-LINE-BYTES+ bytes on their way to the UART (D238)
     :runtime 128                         ; EFI_RUNTIME_SERVICES, for ResetSystem
     :foreground 144 :background 152
     :guard 160                           ; the unmapped 2 MiB page below the Lisp stack (or 0)
@@ -461,7 +478,7 @@ field."
     ;; format, the state shown (#xFF none), and how often each state 0-4 was painted
     :runlight-on 2048 :runlight-address 2056 :runlight-stride 2064 :runlight-format 2072
     :runlight-state 2080 :runlight-counts 2088)
-  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136 and 256-1279
+  "Byte offsets of the console block's fields.  The gaps at 80-104, 120, 136 and 320-1279
 held the kernel's line discipline and keyboard state, which the runtime keeps since D97 (streams.lisp).")
 
 (defun console-offset (field)
@@ -579,9 +596,9 @@ per layout."
   (field-offset *interrupt-fields* field "interrupt"))
 
 (defparameter *boot-phases*
-  '(:entry :firmware-setup :stage-initrd :find-file-image :find-checkpoint :read-checkpoint
-    :check-checkpoint :exit-boot-services :boot-info :bundle-crc :image-crc :memory-and-tables :kernel-startup :genesis
-    :verify-image-crc :check-staged-image :check-bundle :initrd-modules :find-boot-volume :volume-modules
+  '(:entry :firmware-setup :find-file-image :find-checkpoint :check-checkpoint
+    :read-checkpoint :stage-initrd :exit-boot-services :boot-info :bundle-crc :memory-and-tables :kernel-startup :genesis
+    :check-bundle :initrd-modules :find-boot-volume :volume-modules
     :check-image-frames :relink-units :install-heap :reset-boot-state
     :listener-start :hypervisor :vmbus :console :mount-disks :mount-stores :quicklisp :listener-ready :restore-stack)
   "Ordered boot milestones. Zero samples denote skipped stages. The first eight start on the EFI stack.")
