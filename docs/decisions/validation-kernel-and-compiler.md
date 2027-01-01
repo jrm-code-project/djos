@@ -5,6 +5,15 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The specification checks, then milestones M0-M4: the kernel, the cross-compiler and its prelude, the
 on-target GC and its simulators, heap objects, and the OS session's reader, printer and evaluator.
 
+- A page fault keeps the vector registers (D242, 2027-01-01).
+  - New test `page-fault-registers`: four threads at once take 32 page faults each with all of XMM0-15, then YMM0-15, then ZMM0-31 and
+    K0-7 loaded, and a word in the values buffer. The handler zeroes the registers, collects and returns three values. Half of the registers' words are
+    addresses of young objects, which the collections move and must leave alone in the registers. Also on a CPU without AVX (`qemu64`).
+  - On the kernel before, not one of the 32 faults kept them, in any thread and for any of the three.
+  - A fault on a zeroed page takes 2.2 microseconds instead of 1.7 (WHPX, 15 rounds of 8,192 pages, twice).
+  - Passed besides: CLC-SMOKE, the source rules, `page-faults`, `memory-regions`, `memory-regions-smp`, `mapped-files`, `single-level-store`,
+    `raw-arrays`, `model-disk`, the four AVX tests and `stepper`. The full suite was still running, without a failure, when this was
+    committed. Not run: Hyper-V, real hardware.
 - AVX-512 is on where the CPU has it (D228, 2026-12-27).
   - `avx-512-state-preserved`: two ring-3 programs keep ZMM0-31 and K0-7 over 20,000 system calls each, fork, and signals whose
     handler checks the frame's standard format and zeroes the registers, beside one that uses AVX alone; four Lisp threads keep

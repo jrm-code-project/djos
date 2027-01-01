@@ -424,27 +424,31 @@ it, with or without global pages; neither WHPX nor TCG offers the guest PCID.")
 
 ;;; the AVX and AVX-512 state (D226, D228)
 
-(defun ymm-moves (load? address)
-  "Instructions that load YMM0-15 from the 512 bytes at ADDRESS, or with LOAD? false store them there."
-  (mapcar (lambda (n)
-            (let ((register (numbered-register "YMM" n)) (place `(@ ,(+ address (* 32 n)))))
-              (if load? `(vmovdqu ,register ,place) `(vmovdqu ,place ,register))))
-          (integer-range 0 16)))
-
 (defun numbered-register (prefix n)
   "The register PREFIX N, as :ZMM31."
   (intern (format nil "~A~D" prefix n) "KEYWORD"))
 
+(defun register-moves (load? address instruction prefix count bytes &optional (start 0))
+  "INSTRUCTIONs that load the registers PREFIX 0 to COUNT - 1, BYTES each, from ADDRESS + START on, or with LOAD? false
+store them there.  ADDRESS is a number or a register."
+  (mapcar (lambda (n)
+            (let* ((register (numbered-register prefix n)) (offset (+ start (* bytes n)))
+                   (place `(@ ,(if (integerp address) (+ address offset) `(+ ,address ,offset)))))
+              (if load? `(,instruction ,register ,place) `(,instruction ,place ,register))))
+          (integer-range 0 count)))
+
+(defun xmm-moves (load? address)
+  "REGISTER-MOVES for XMM0-15: 256 bytes."
+  (register-moves load? address 'movdqu "XMM" 16 16))
+
+(defun ymm-moves (load? address)
+  "REGISTER-MOVES for YMM0-15: 512 bytes."
+  (register-moves load? address 'vmovdqu "YMM" 16 32))
+
 (defun zmm-moves (load? address)
-  "As YMM-MOVES, for ZMM0-31 and then the low 16 bits of K0-7: 2,064 bytes."
-  (append (mapcar (lambda (n)
-                    (let ((register (numbered-register "ZMM" n)) (place `(@ ,(+ address (* 64 n)))))
-                      (if load? `(vmovdqu64 ,register ,place) `(vmovdqu64 ,place ,register))))
-                  (integer-range 0 32))
-          (mapcar (lambda (n)
-                    (let ((register (numbered-register "K" n)) (place `(@ ,(+ address 2048 (* 2 n)))))
-                      (if load? `(kmovw ,register ,place) `(kmovw ,place ,register))))
-                  (integer-range 0 8))))
+  "REGISTER-MOVES for ZMM0-31 and then the low 16 bits of K0-7: 2,064 bytes."
+  (append (register-moves load? address 'vmovdqu64 "ZMM" 32 64)
+          (register-moves load? address 'kmovw "K" 8 2 2048)))
 
 (defun zmm-clear ()
   "Instructions that zero ZMM0-31 and K0-7."
@@ -687,6 +691,69 @@ AVX-STATE-PRESERVED, beside a program that uses only AVX.  A signal frame that d
                             '((format t "~&AVX-ON ~S~%" (djos-system::avx?))
                               (format t "~&AVX-PROGRAM ~S~%" (djos-system::run-program "/bin/avx"))))))
     (has output "AVX-ON NIL" "AVX-PROGRAM 43")))
+
+(defun fault-register-forms (name available bytes moves clear)
+  "Guest forms that print NAME and, if the form AVAILABLE is true, what four threads at once found: T if the registers of
+MOVES (XMM-MOVES...), BYTES in all, and a word of the values buffer were the same after each of 32 page faults,
+whose handler runs CLEAR, collects and returns three values.  Every other word of the registers is a young
+object's address, which the collection must not take for a reference."
+  (let ((touch (intern (format nil "~A-TOUCH" name) "DJOS-CL-USER"))
+        (check (intern (format nil "~A-CHECK" name) "DJOS-CL-USER"))
+        (second-value `(@ (+ :r13 ,(+ djos-constants:+values-offset+ 8)))))
+    `((defun ,touch (address from to)
+        (djos-system::%lap ((:rdi address :raw) (:rsi from :raw) (:rcx to :raw)) (:rax :raw :pa nil)
+          ,@(funcall moves t :rsi)
+          (mov :qword ,second-value 2468)
+          (mov :al (@ :rdi))            ; the page fault
+          (mov :rax ,second-value)
+          ,@(funcall moves nil :rcx)))
+      (defun ,check (k)
+        (let* ((from (djos-system::%dma-allocate 4096)) (to (djos-system::%dma-allocate 4096)) (good 0)
+               (region (djos-system::make-memory-region
+                        (* 32 4096)
+                        :fill (lambda (region offset address)
+                                (declare (ignore region offset address))
+                                (djos-system::%lap () nil ,@clear)
+                                (djos-system::%gc 0)
+                                (values 1 2 3)))))
+          (dotimes (page 32)
+            (let ((object (list k page)))
+              (dotimes (i ,(floor bytes 8))
+                (let ((word (if (evenp i)
+                                (djos-system::%lap ((:rax object)) (:rax :raw))
+                                (* (+ 1 i (* 977 page) (* 31 k)) #x9E3779B1))))
+                  (djos-system::%mem-set32 (+ from (* 8 i)) (ldb (byte 32 0) word))
+                  (djos-system::%mem-set32 (+ from (* 8 i) 4) (ldb (byte 32 32) word))))
+              (when (and (= 2468 (,touch (+ (djos-system::memory-region/address region) (* page 4096)) from to))
+                         (dotimes (i ,(floor bytes 4) t)
+                           (unless (= (djos-system::%mem-ref32 (+ from (* 4 i))) (djos-system::%mem-ref32 (+ to (* 4 i))))
+                             (return nil)))
+                         (equal object (list k page)))
+                (incf good))))
+          (djos-system::destroy-memory-region region)
+          (or (= good 32) good)))
+      (format t "~&~A ~S~%" ,name
+              (if ,available
+                  (mapcar #'djos-system::join-thread
+                          (mapcar (lambda (k) (djos-system::make-thread (lambda () (,check k)))) '(1 2 3 4)))
+                  :absent)))))
+
+(test page-fault-registers
+  "D242: code that a page fault interrupts keeps its XMM, YMM, ZMM and opmask registers and its multiple values, whatever the
+handler does with them, on this PC's CPU and on one without AVX."
+  (flet ((output (cpu)
+           (boot-split `((in-package "DJOS-CL-USER")
+                         (djos-system::load-warm-modules :verbose nil)
+                         ,@(fault-register-forms "XMM-KEPT" t 256 #'xmm-moves
+                                                 (mapcar (lambda (n) (let ((r (numbered-register "XMM" n))) `(pxor ,r ,r)))
+                                                         (integer-range 0 16)))
+                         ,@(fault-register-forms "YMM-KEPT" '(djos-system::avx?) 512 #'ymm-moves '((vzeroall)))
+                         ,@(fault-register-forms "ZMM-KEPT" '(djos-system::avx-512?) 2064 #'zmm-moves (zmm-clear)))
+                       :qemu-arguments (list "-smp" "4" "-cpu" cpu) :timeout 300)))
+    (let ((output (output "max")))
+      (has output "XMM-KEPT (T T T T)" "YMM-KEPT (T T T T)")
+      (is (or (search "ZMM-KEPT (T T T T)" output) (search "ZMM-KEPT :ABSENT" output)) "~A" (text-tail output 1000)))
+    (has (output "qemu64") "XMM-KEPT (T T T T)" "YMM-KEPT :ABSENT" "ZMM-KEPT :ABSENT")))
 
 (defun cost-elf ()
   "A static executable that times, with RDTSC, 100,000 getpid calls, and then 20,000 rounds of a

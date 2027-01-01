@@ -1282,9 +1282,8 @@ with `GGUF`, maps it and makes `djos-system:*active-model*` from its header. Ano
 - *Evicting the piece used longest ago* needs the page tables' accessed bits. A pass over the weights reads them in order, which defeats that as well.
 
 **Limits.**
-- **The fault path does not save vector registers.** Code that holds a value in an XMM or YMM register while it reads the window can find it
-  changed after a page came in. Compiled Lisp does not do that, but an AVX kernel that is given `array-raw-address` would. It must touch the pages
-  first, and the model must fit under the limit so that they stay; or `:region-fault-entry` must learn to save the registers.
+- An AVX kernel that is given `array-raw-address` may keep sums in vector registers while pages come in (D242), but no address inside a heap
+  object, since a collection may move that meanwhile.
 - A tensor kept in a checkpoint is an address. After a restore with another model disk it shows that disk's bytes.
 - Code that holds a disk controller's lock must not read the window. Under Hyper-V all disks share one, so `block-write` of an array over the
   window fails with `mutex-self-deadlock`; copy the bytes first.

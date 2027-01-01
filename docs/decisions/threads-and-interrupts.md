@@ -570,8 +570,9 @@ written back whole, with no way to tell which pages had changed.
     scans a preempted thread's saved context.
   - The accesses that fault (`%mem-ref8`... and `%mem-set8`..., `%call-unit-entry`) hold only an
     untagged address in the window, which is not a heap address, and tagged values. They hold no
-    interior heap pointer and no float in XMM; XMM is not saved.
-  - Code that touches region memory must keep to that rule.
+    interior heap pointer.
+  - Code that touches region memory must keep to that rule. It may hold floats in vector registers, which
+    the entry saves since D242.
   - A deferred preemption (pseudo-atomic bit 1) is kept and honoured when the section ends.
 - **The kernel's protect routine** skips pages no region maps instead of stopping at the first
   one, so a protection can cover a partly populated region.
@@ -617,7 +618,6 @@ written back whole, with no way to tell which pages had changed.
 **Limitations.**
 - Only region-window faults are resumed. A fault in kernel text panics as before, for example
   `%kernel-crc32` over a page not mapped yet.
-- XMM registers are not saved across the handler.
 - No eviction under memory pressure: pages go back only through `release-memory-region-pages` or
   when the region is destroyed.
 - A mapped file's bytes are still read whole when it is mapped (volumes read files whole, D50),
@@ -4500,3 +4500,22 @@ current `XCR0` stays at 576 bytes, whatever `XCR0` holds; DJOS does not use it. 
 - *XSAVE in the standard format:* no conversion for signals, but 2,688 bytes, two layouts for the kernel, and every component written.
 - *XSAVEOPT:* it also skips a component unchanged since the last XRSTOR from the same address. Save areas lie on stacks, where
   something else may have been written there since.
+
+## D242. A page fault keeps the vector registers (D73, D226, D228, D241)
+
+**Problem.** A page fault in a region or in the model disk's addresses calls Lisp in the middle of the faulting code and then runs the
+instruction again (D73), but only the general registers were put back. Compiled Lisp holds no float over such an access. A matrix kernel
+in AVX2 that reads weights as they come from the disk (D241) holds its sums in YMM registers, and would have gone on with wrong ones, without an error.
+
+**Decision.** `:region-fault-entry` does what `interrupt-thread`'s entry does (D135): `save-lisp-state` before the call and `restore-lisp-state`
+after it. So the faulting code keeps its x87, XMM, YMM, ZMM and opmask registers, MXCSR, and the values buffer, which the handler's own
+multiple values overwrote before.
+
+**Cost.** 0.5 microseconds a fault under WHPX: 2.2 instead of 1.7 for a zeroed page, the cheapest. A fault on the model disk takes some
+590. About 7 KB more of the thread's stack during a fault; the limits of D115 leave at least 32.
+
+**Limits.** The general registers come back as they were, but a collection during the fault moves objects. So code that reads such memory must
+still hold no address inside a heap object: a matrix kernel's own vectors belong outside the heap (`%dma-allocate`, or a populated memory region), or
+it must take their addresses again after each access that can fault.
+
+**Alternative.** *Saving only what the faulting code uses:* the kernel cannot know that, and XSAVEC already leaves out unused components.

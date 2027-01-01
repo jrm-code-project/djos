@@ -613,14 +613,13 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (:label :tlb-shootdown-message) (:data :asciz ,(crlf "DJOS: a CPU did not answer a TLB shootdown"))
     ;; REGION-FAULT-ENTRY (D73): where REGION-FAULT-CHECK sends a thread, its registers as at the
     ;; fault, with [RSP] = the error code, [RSP+8] = the address, then the fault's interrupt frame.
-    ;; Saves every general register and the thread's pseudo-atomic word, leaves pseudo-atomic, and
-    ;; calls the function in static root slot 14 with the address, the error code and the RIP as
-    ;; fixnums, pushed in that order as CLC's calls pass arguments.  The collector scans this frame
-    ;; ambiguously, as a preempted thread's registers.  Should the function return, everything is
-    ;; put back and IRETQ runs the faulting instruction again; it may instead signal an error, which
-    ;; unwinds past this frame.  XMM registers are not saved: Lisp code keeps no float in them across
-    ;; a region access, which is a pseudo-atomic section of its own.  A fault taken holding the kernel
-    ;; lock stops the system (D189): the function takes mutexes and may read a disk.
+    ;; Saves every general register, the thread's pseudo-atomic word, its values buffer and its vector
+    ;; registers (D242), leaves pseudo-atomic, and calls the function in static root slot 14 with the
+    ;; address, the error code and the RIP as fixnums, pushed in that order as CLC's calls pass arguments.
+    ;; The collector scans this frame ambiguously, as a preempted thread's registers.  Should the function
+    ;; return, everything is put back and IRETQ runs the faulting instruction again; it may instead signal
+    ;; an error, which unwinds past this frame.  A fault taken holding the kernel lock stops the system
+    ;; (D189): the function takes mutexes and may read a disk.
     (:label :region-fault-entry)
     ,@(save-frame-registers *fault-saved-registers*)
     (cmp :qword ,(interrupt-field :scheduler) 0)
@@ -630,8 +629,8 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (mov :rax ,(thread-field :pseudo-atomic-depth))
     (push :rax)
     (mov :qword ,(thread-field :pseudo-atomic-depth) 0)
-    (cld)
     (mov :rbp :rsp)
+    ,@(save-lisp-state "REGION-FAULT")
     ,@(mappend (lambda (offset)
                  `((mov :rdx (@ (+ :rbp ,(+ 8 (* 8 (length *fault-saved-registers*)) offset))))
                    (shl :rdx 1)
@@ -640,6 +639,7 @@ window continues at.  The exports may clobber every register but RBP, RSP and R1
     (mov :rax (@ ,*region-fault-slot*))
     (mov :ecx 6)                         ; three arguments
     (call (@ (+ :rax 5)))
+    ,@(restore-lisp-state "REGION-FAULT" 0)
     (mov :rsp :rbp)
     (pop :rax)
     (mov ,(thread-field :pseudo-atomic-depth) :rax)
