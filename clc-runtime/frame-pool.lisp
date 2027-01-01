@@ -47,6 +47,20 @@
                 (%word-set (+ entry #.djos-constants:+region-next+) end)
                 start))))))
 
+(defun %unclaimed-frame-bytes ()
+  "Under the kernel lock, the memory %FRAME-CHUNK can still claim. Pages given back to the pool are not counted."
+  (let next ((entry (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-regions)))
+             (left (interrupt-field #.(djos-constants:interrupt-offset :high-count)))
+             (bytes (- (interrupt-field #.(djos-constants:interrupt-offset :heap-limit))
+                       (interrupt-field #.(djos-constants:interrupt-offset :heap-next)))))
+    (if (zerop left)
+        bytes
+        (next (+ entry #.djos-constants:+region-entry-bytes+) (1- left)
+              (+ bytes (- (%word (+ entry #.djos-constants:+region-end+))
+                          (%word (if (zerop (%word (+ entry #.djos-constants:+region-counts+)))
+                                     entry
+                                     (+ entry #.djos-constants:+region-next+)))))))))
+
 (defun %frame-count-address (frame)
   "Address of FRAME's 32-bit count under the kernel lock. Frames are page aligned."
   (let scan ((entry (+ (interrupt-state-address) #.(djos-constants:interrupt-offset :high-regions)))

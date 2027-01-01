@@ -930,7 +930,7 @@ interactive debugger (debug.lisp, D81), whose ABORT restart returns here.  Sets 
     (*console-redirected*) (*console-changed*) (*w-desktop*)
     (*console-cursor-waits*) (*console-utf-8-code* . 0) (*console-utf-8-left* . 0) (*console-pen* . 0) (*console-escape*) (*listener-colored*)
     (*keyboard-owner*) (*console-monitor*) (*uart-buffer*) (*uart-head* . 0) (*uart-tail* . 0)
-    (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*pci-functions* . :unknown) (*bank-check*) (*volume-bundle*) (*fw-cfg-buffer* . 0) (*intx-vectors*)
+    (*vkbd-ring* . 0) (*vkbd-mask* . 0) (*usb-input-poll*) (*xhci*) (*usbip-devices*) (*iommu*) (*pci-functions* . :unknown) (*bank-check*) (*model-window*) (*active-model*) (*volume-bundle*) (*fw-cfg-buffer* . 0) (*intx-vectors*)
     (*interface*) (*netvsc-nic*) (*block-devices* . :unknown) (*volumes*) (*lfs-mounts*) (*ntfs-mounts*) (*mounts*) (*environment*)
     (*wake-words*) (*regions*) (*region-next* . :unknown) (*region-free*) (*mapped-files*) (*store-base*) (*store*) (*sls*) (*framebuffer*) (*processes*) (*open-files*) (*code-names*)
     (*console-tty*) (*page-cache*) (*page-cache-count* . 0) (*page-cache-hits* . 0) (*fill-space*)

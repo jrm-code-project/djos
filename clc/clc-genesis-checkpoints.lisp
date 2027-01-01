@@ -304,3 +304,46 @@ leaves the previous one in place (D207)."
                   "RESUMED" "INTACT T 11" "CHURNED 11 0" "EXHAUSTED" "The heap is too full for a checkpoint:")
            (has-lines (session 45985 '("(format t \"~&STILL ~D~%\" (quarters))" "(cl-user::quit)")) "RESUMED" "STILL 11"))
       (delete-file-patiently file))))
+
+(test model-disk-swap
+  "One listener disk, started with a model disk that is overwritten between the boots (D241): each time the model that is there
+becomes the active one, also in a checkpoint saved with another.  A disk DJOS cannot use costs only the model."
+  (let* ((directory (merge-pathnames "djos-model-swap/" (uiop:temporary-directory)))
+         (listener (build-genesis-disk! directory))
+         (gguf (temporary-path "model" "gguf" directory)) (model (temporary-path "model" "vhdx" directory))
+         (store (temporary-path "store" "vhdx" directory))
+         (show "(format t \"ACTIVE ~S~%\" djos-system:*active-model*)")
+         (port 45981))
+    (write-sls-disk store (ash 10 30))
+    (flet ((session (octets lines &rest drives)
+             (when octets
+               (write-octets-file gguf octets)
+               (djos-disk-image:write-model-disk model gguf))
+             (prog1 (listener-session listener (append lines '("(quit)"))
+                                      :port (djos-kernel::qemu-port port) :memory 4096
+                                      :qemu-arguments (append (and octets (virtio-disk-arguments model :id "model" :format "vhdx,readonly=on"))
+                                                              (reduce #'append drives)))
+               (incf port 2)))
+           (damaged (octets) (fill octets 255 :start 24 :end 32)))      ; the length of the first key
+      (unwind-protect
+           (let ((store (virtio-disk-arguments store :id "store" :format "vhdx")))
+             (has (session (test-model "gemma4" "First")
+                           '("(defvar *first* (djos-system:model-tensor djos-system:*active-model* \"output_norm.weight\"))"
+                             "(format t \"~A ~S~%\" (if (checkpoint!) \"RESUMED\" \"SAVED\") djos-system:*active-model*)")
+                           store)
+                  "DJOS: model: #<GEMMA4-MODEL " "SAVED #<GEMMA4-MODEL \"First\", 3 tensors at #x3000000")
+             (let ((log (session (test-model "llama" "Second" :without "rope_freqs.weight") (list show "*first*") store)))
+               (has log "DJOS: checkpoint restored" "DJOS: model: #<LLAMA-MODEL " "RESUMED #<LLAMA-MODEL \"Second\", 2 tensors at "
+                    "ACTIVE #<LLAMA-MODEL \"Second\"" "#<TENSOR output_norm.weight F32 (64) at #x300000")
+               (lacks log "GEMMA4"))
+             (has (session (test-model "qwen2" "Third") (list show)) "ACTIVE #<QWEN2-MODEL \"Third\", 3 tensors at ")
+             (has (session (test-model "mamba" "Fourth") (list show))
+                  "DJOS: the model disk: DJOS has no architecture \"mamba\", only gemma4, llama, qwen2" "ACTIVE NIL")
+             (has (session (test-model "gemma4" "Fifth" :without "rope_freqs.weight") (list show))
+                  "The gemma4 model has no rope_freqs.weight" "ACTIVE NIL")
+             (has (session (damaged (test-model "llama" "Sixth")) (list show))
+                  "Damaged GGUF file: 18446744073709551615 bytes at byte 32 are not on the disk" "ACTIVE NIL")
+             (let ((log (session nil (list show))))
+               (has log "ACTIVE NIL")
+               (lacks log "model disk" "DJOS: model:")))
+        (mapc #'delete-file-patiently (list gguf model store))))))

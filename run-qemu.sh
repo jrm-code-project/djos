@@ -20,6 +20,10 @@
 #   ./run-qemu.sh --no-data-disk    without the data disk and the memory disk
 #   ./run-qemu.sh --memory-disk PATH  use PATH as the memory disk, mounted at /memory/ (default
 #                                   data/djos-memory.vhdx when it exists; make-memory-disk.lisp writes it)
+#   ./run-qemu.sh --model-disk PATH  use PATH as the model disk, a GGUF file as a disk, which DJOS
+#                                   cannot write to (default data/djos-model.vhdx when it exists;
+#                                   make-model-disk.lisp writes it)
+#   ./run-qemu.sh --no-model-disk   without it
 #   ./run-qemu.sh --config-directory PATH  the host directory whose files DJOS sees, read-only, at
 #                                   /config/, with XDG_CONFIG_HOME set to it; '' for none.  They are
 #                                   copied at each start.  The default is %LOCALAPPDATA%\config on
@@ -48,6 +52,7 @@ image_only=no
 display=""
 data="$here/data/djos-data.vhdx"
 memory="$here/data/djos-memory.vhdx"
+model="$here/data/djos-model.vhdx"
 netdev="user,id=net0"
 config=""
 # a release has no make-config-disk.lisp, nor SBCL
@@ -66,10 +71,13 @@ while [ $# -gt 0 ]; do
         --no-data-disk) data="" ;;
         --memory-disk) shift; memory="$1"
                        if [ ! -f "$memory" ]; then echo "not found: $memory" >&2; exit 1; fi ;;
+        --model-disk) shift; model="$1"
+                      if [ ! -f "$model" ]; then echo "not found: $model" >&2; exit 1; fi ;;
+        --no-model-disk) model="" ;;
         --config-directory) shift; config="$1"
                             if [ -n "$config" ] && [ ! -d "$config" ]; then echo "not found: $config" >&2; exit 1; fi ;;
         --http-port) shift; netdev="user,id=net0,hostfwd=tcp:127.0.0.1:$1-:80" ;;
-        *) echo "usage: $0 [--build] [--headless] [--fast-boot] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--memory-disk PATH] [--config-directory PATH] [--http-port PORT]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--build] [--headless] [--fast-boot] [--quicklisp | --image] [--data-disk PATH | --no-data-disk] [--memory-disk PATH] [--model-disk PATH | --no-model-disk] [--config-directory PATH] [--http-port PORT]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -137,6 +145,11 @@ if [ -n "$data" ]; then
         set -- "$@" -drive "file=$memory,format=vhdx,if=none,id=memory" \
             -device virtio-blk-pci,drive=memory,disable-legacy=on
     fi
+fi
+
+if [ -f "$model" ]; then
+    set -- "$@" -drive "file=$model,format=vhdx,if=none,id=model,readonly=on" \
+        -device virtio-blk-pci,drive=model,disable-legacy=on
 fi
 
 if [ -n "$config" ]; then

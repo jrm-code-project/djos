@@ -510,6 +510,9 @@ parked directly under the thread-list lock. NMI is never used for IPIs.
   thread's stack, and the access runs again when it returns (D73): regions
   can be populated on demand, by a pager; an unanswered fault is a
   `memory-fault-error`.
+- **Model window** (D241): a fault from `0x30_0000_0000` (192 GiB) to the end
+  of slot zero goes to Lisp as one in the region window does. The model disk's
+  bytes are there, in hidden frames until they are read, then read-only.
 - **Code** (D107, D108, D143): static space and the dynamic arena are NX.
   Runtime code executes read-only in slot 32, backed by pages removed from
   the DMA pool. Its writable NX alias is at the execution address plus

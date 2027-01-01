@@ -449,7 +449,8 @@ then given that protection."
 slot 14; D73): returns when the fault is answered, and the access runs again; else signals the
 MEMORY-FAULT-ERROR.  CODE is the page fault's error code.  Another thread may have mapped, released or
 opened the page since the fault, so the page tables decide, not the fault (D175)."
-  (when (and (< address (region-window-base)) (handle-sls-page-fault address code))
+  (when (and (< address (region-window-base))
+             (or (handle-sls-page-fault address code) (handle-model-page-fault address code)))
     (return-from %region-fault nil))
   (when (and *store-base* (>= address *store-base*) (store-fault address code))
     (return-from %region-fault nil))

@@ -154,15 +154,17 @@ lfs-mount.lisp, NTFS volumes to ntfs-mount.lisp."
 
 (defun mount-disks ()
   "Mounts the first FAT32, LFS or NTFS volume of each block device that has one, at its place in
-*NAMED-MOUNT-POINTS* unless something is mounted there; the mount points."
-  (mapcan
-   (lambda (d)
-     (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
-       (when (and p (not (volume-mounted? d (partition/first p))))
-         (let ((point (cdr (assoc (partition/name p) *named-mount-points* :test #'equal))))
-           (list (mount d :partition p
-                          :at (and (not (assoc point *mounts* :test #'equalp)) point)))))))
-   (block-devices)))
+*NAMED-MOUNT-POINTS* unless something is mounted there; the mount points.  A model disk, which has no volume, becomes
+*ACTIVE-MODEL* (D241)."
+  (prog1 (mapcan
+          (lambda (d)
+            (let ((p (find-if #'discover-volume-kind (discover-partitions d))))
+              (when (and p (not (volume-mounted? d (partition/first p))))
+                (let ((point (cdr (assoc (partition/name p) *named-mount-points* :test #'equal))))
+                  (list (mount d :partition p
+                                 :at (and (not (assoc point *mounts* :test #'equalp)) point)))))))
+          (block-devices))
+    (boot-step "the model disk" 'discover-model-disk)))
 
 (defun delete-directory (pathspec)
   "Deletes the empty directory PATHSPEC, on a mounted volume or on the volume in memory; T."

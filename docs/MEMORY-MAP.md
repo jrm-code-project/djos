@@ -33,10 +33,11 @@ FFFFFF80_00000000  slot 511  ENTRY AREA, shared with every ring-3 process
   +3_00000000   single-level store segments, the upper 500 GiB (D137)
 00000080_00000000  slot 1    orthogonal store mounts, when a store is mounted
 00000000_00000000  slot 0    IDENTITY MAP (section 2)
+  +30_00000000   the model disk, its first byte first, read-only and read on demand (320 GiB at most, D241)
 ```
 
 Sources: `constants.lisp`; `kernel/kernel-cpu.lisp` (entry area); `kernel/kernel-boot.lisp` `map-lisp-heap`;
-`clc-runtime/store.lisp`.
+`clc-runtime/store.lisp`; `clc-runtime/model-loader.lisp`.
 
 ## 2. Low memory
 

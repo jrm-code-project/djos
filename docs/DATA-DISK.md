@@ -115,6 +115,13 @@ and serial number are its own, so Windows can mount both disks at once.
 
 The volume has 1 GiB, or twice the size of the files if that is more. An existing disk is never overwritten.
 
+### 2.6 The model disk
+`make-model-disk.lisp` writes `data/djos-model.vhdx`, a language model for DJOS (DECISIONS.md D241). It has no partitions and no
+volume: byte N of the disk is byte N of a GGUF file, and zeros fill the last 1 MiB block. So the disk begins with `GGUF`, by which
+`discover-model-disk` finds it, and Windows sees a disk without a partition table. Do not let Windows initialize it.
+
+An existing model disk is replaced, once the new one is complete. A file that is no model disk is not.
+
 ---
 
 ## 3. Sharing with Windows

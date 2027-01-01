@@ -1250,3 +1250,42 @@ devices and boot options that DJOS does not need.
 - The memory map is not OVMF's, so a checkpoint saved under one is copied and relocated under the other (some 3 s). Saving it again under
   the one in use makes it fast.
 - Real hardware and Hyper-V have their own firmware; nothing changes there.
+
+## D241. A model disk, mapped at a fixed address (D70, D73, D137, D240)
+
+**Problem.** Inference in DJOS needs gigabytes of weights. As a file on the data disk they would have to be read into memory first, and
+a model built into a program or an image could only be changed by building again.
+
+**Decision.** A model is a disk of its own, which holds a GGUF file from the first sector on, without partitions or a file system.
+`make-model-disk.lisp` writes it, `data/djos-model.vhdx`, and the run scripts attach it. At the end of `mount-disks`, and so at
+each boot and each restore of a checkpoint, `discover-model-disk` (`clc-runtime/model-loader.lisp`) looks for the disk that begins
+with `GGUF`, maps it and makes `djos-system:*active-model*` from its header. Another model takes another disk and a boot.
+
+- *Byte N of the disk has the address `+model-window-base+` + N*, `#x3000000000` (192 GiB). That is in PML4 slot 0, above the RAM and the
+  devices that are identity-mapped there; the window goes to the slot's end, 320 GiB. Where a machine has either so high, mapping the disk is refused.
+  The kernel sends a fault in the window to Lisp, as it does for regions (D73); everything else in slot 0 still stops the system.
+- *Pages come in on demand*, 64 KiB a fault, into frames nobody can see until they are filled. They are read-only, and a store is a
+  `memory-fault-error`. Past a limit, three quarters of the memory not yet claimed when the disk is mapped, each piece takes the
+  place of the one read longest ago. If the frames run out before that, older pieces go too.
+- *The header is read in place.* Every length, count and offset is checked against the end of the disk. Metadata are found at boot but
+  decoded when asked for, since a vocabulary has hundreds of thousands of strings.
+- *A tensor's data is an array over its bytes* (D240). Its dimensions are GGUF's in reverse. Quantized types have no Lisp element type, so their
+  arrays have octets, with the bytes of a row as the last dimension; 16-bit floats are read as their bits.
+- *Each architecture is a type*: `gemma4-model`, `llama-model` and `qwen2-model` include `gguf-model`, for methods that run them. The
+  table `*model-architectures*` names the parameters and tensors each must have; a model without one is refused at boot, not in the first matrix product.
+- *A bad disk costs only the model*: the error is printed and the listener starts.
+- *Under Hyper-V the VM gets a differencing disk* over the model disk, made anew at each start, since Hyper-V cannot attach a disk read-only.
+
+**Alternatives.**
+- *`map-file` on the data disk* reads the whole file when it is mapped, and its region's address differs from boot to boot.
+- *Reading pieces larger than 64 KiB* would save requests, but one request takes no more (`+block-buffer+`).
+- *Evicting the piece used longest ago* needs the page tables' accessed bits. A pass over the weights reads them in order, which defeats that as well.
+
+**Limits.**
+- **The fault path does not save vector registers.** Code that holds a value in an XMM or YMM register while it reads the window can find it
+  changed after a page came in. Compiled Lisp does not do that, but an AVX kernel that is given `array-raw-address` would. It must touch the pages
+  first, and the model must fit under the limit so that they stay; or `:region-fault-entry` must learn to save the registers.
+- A tensor kept in a checkpoint is an address. After a restore with another model disk it shows that disk's bytes.
+- Code that holds a disk controller's lock must not read the window. Under Hyper-V all disks share one, so `block-write` of an array over the
+  window fails with `mutex-self-deadlock`; copy the bytes first.
+- One model disk at a time: with two, neither is used.

@@ -562,3 +562,163 @@ with the target's sectors."
              (is (equal (map 'string #'code-char (or (djos-disk-image:read-disk-file disk "from-ahci.txt") #()))
                         (format nil "written over AHCI~%")))))
       (ignore-errors (delete-file file)))))
+
+;;; ---- the model disk (D241): a GGUF file as a disk
+
+(defun gguf-octets (metadata tensors &key (version 3))
+  "The octets of a GGUF file, filled up to a whole sector.  METADATA has (key type value) for each pair, TYPE being GGUF's
+number, and an array's value (element type . values); TENSORS has (name type extents octets), TYPE being GGML's number."
+  (let ((out (make-array 65536 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (labels ((octets (octets) (map nil (lambda (octet) (vector-push-extend octet out)) octets))
+             (integer-of (bytes n) (dotimes (i bytes) (vector-push-extend (ldb (byte 8 (* 8 i)) n) out)))
+             (text (string)
+               (let ((utf-8 (sb-ext:string-to-octets string :external-format :utf-8)))
+                 (integer-of 8 (length utf-8))
+                 (octets utf-8)))
+             (fill-up (multiple) (integer-of (mod (- (length out)) multiple) 0))
+             (value (type value)
+               (ecase type
+                 ((0 1) (integer-of 1 value))
+                 ((2 3) (integer-of 2 value))
+                 ((4 5) (integer-of 4 value))
+                 (6 (integer-of 4 (sb-kernel:single-float-bits value)))
+                 (7 (integer-of 1 (if value 1 0)))
+                 (8 (text value))
+                 (9 (destructuring-bind (type &rest values) value
+                      (integer-of 4 type)
+                      (integer-of 8 (length values))
+                      (dolist (element values) (value type element))))
+                 ((10 11) (integer-of 8 value))
+                 (12 (integer-of 4 (sb-kernel:double-float-low-bits value))
+                     (integer-of 4 (sb-kernel:double-float-high-bits value))))))
+      (octets (map 'vector #'char-code "GGUF"))
+      (integer-of 4 version)
+      (integer-of 8 (length tensors))
+      (integer-of 8 (length metadata))
+      (dolist (pair metadata)
+        (destructuring-bind (key type value) pair (text key) (integer-of 4 type) (value type value)))
+      (fold-left (lambda (offset tensor)
+                   (destructuring-bind (name type extents data) tensor
+                     (text name)
+                     (integer-of 4 (length extents))
+                     (dolist (extent extents) (integer-of 8 extent))
+                     (integer-of 4 type)
+                     (integer-of 8 offset)
+                     (* 32 (ceiling (+ offset (length data)) 32))))
+                 0 tensors)
+      (dolist (tensor tensors) (fill-up 32) (octets (fourth tensor)))
+      (fill-up 512)
+      (coerce out '(simple-array (unsigned-byte 8) (*))))))
+
+(defun single-float-octets (count function)
+  "The octets of COUNT single floats, FUNCTION of 0, 1 and so on."
+  (let ((octets (make-array (* 4 count) :element-type '(unsigned-byte 8))))
+    (dotimes (i count octets)
+      (let ((bits (sb-kernel:single-float-bits (funcall function i))))
+        (dotimes (k 4) (setf (aref octets (+ (* 4 i) k)) (ldb (byte 8 (* 8 k)) bits)))))))
+
+(defun test-model (architecture name &key metadata tensors without)
+  "GGUF-OCTETS of a small model NAME that has all an ARCHITECTURE of DJOS needs but for the key or tensor WITHOUT, and also
+METADATA and TENSORS."
+  (gguf-octets
+   (remove without
+           (append `(("general.architecture" 8 ,architecture) ("general.name" 8 ,name))
+                   (mapcar (lambda (parameter) (cons (format nil "~A.~A" architecture (first parameter)) (rest parameter)))
+                           '(("block_count" 4 2) ("embedding_length" 4 64) ("feed_forward_length" 9 (5 128 256))
+                             ("attention.head_count" 4 4) ("attention.head_count_kv" 4 2)
+                             ("attention.layer_norm_rms_epsilon" 6 0.5) ("rope.freq_base" 6 10000.0)
+                             ("rope.dimension_count" 4 16) ("rope.freq_base_swa" 6 10000.0) ("rope.dimension_count_swa" 4 16)
+                             ("attention.sliding_window" 4 512)))
+                   metadata)
+           :key #'first :test #'equal)
+   (remove without
+           (append `(("token_embd.weight" 12 (256 300) ,(let ((octets (make-array (* 144 300) :element-type '(unsigned-byte 8))))
+                                                          (dotimes (i (length octets) octets) (setf (aref octets i) (mod i 251)))))
+                     ("output_norm.weight" 0 (64) ,(single-float-octets 64 (lambda (i) (/ i 4.0))))
+                     ("rope_freqs.weight" 0 (8) ,(single-float-octets 8 #'float)))
+                   tensors)
+           :key #'first :test #'equal)))
+
+(test model-disk
+  "The target maps a model disk: metadata of every type, tensors of several, more bytes than it keeps in memory, read by
+four threads at once; it cannot be written, and ends where the disk does."
+  (let ((file (temporary-path "djos-model" "img")) (rows 1000) (columns 1024))
+    (write-octets-file file
+      (test-model "gemma4" "Tiny Gemma λ"
+                  :metadata `(("u8" 0 200) ("i8" 1 -5) ("u16" 2 60000) ("i16" 3 -300) ("u32" 4 4000000000) ("i32" 5 -70000)
+                              ("f32" 6 1.5) ("yes" 7 t) ("no" 7 nil) ("u64" 10 ,(1+ (ash 1 63))) ("i64" 11 ,(- (ash 1 40)))
+                              ("f64" 12 2.5d0) ("words" 9 (8 "a" "" "λx")) ("floats" 9 (6 0.25 -8.0)) ("none" 9 (8))
+                              ("bytes" 9 (1 -1 2)))
+                  :tensors `(("bits" 1 (3 2) ,(coerce '(0 60 0 64 0 66 1 0 2 0 255 255) '(vector (unsigned-byte 8))))
+                             ("long" 27 (1) ,(coerce '(1 2 0 0 0 0 0 0) '(vector (unsigned-byte 8))))
+                             ("big" 0 (,columns ,rows) ,(single-float-octets (* rows columns) (lambda (i) (float (mod i 4093))))))))
+    (unwind-protect
+         (let ((output
+                 (boot-split
+                  `((in-package "DJOS-CL-USER")
+                    (defun model-disk-sum (data)
+                      (let ((sum 0))
+                        (dotimes (row ,rows sum)
+                          (dotimes (column ,columns) (incf sum (truncate (aref data row column)))))))
+                    (defun model-disk-float-sum (data)       ; a sum kept unboxed while the pages come in
+                      (declare (type (array single-float (* *)) data) (optimize speed))
+                      (let ((sum 0d0))
+                        (declare (type double-float sum))
+                        (dotimes (row ,rows sum)
+                          (dotimes (column ,columns)
+                            (setq sum (+ sum (* 0.5d0 (coerce (aref data row column) 'double-float))))))))
+                    (defun model-disk-fault (thunk)
+                      (handler-case (funcall thunk) (djos-system::memory-fault-error () :fault)))
+                    (let* ((frames (djos-system::interrupt-field ,(djos-constants:interrupt-offset :region-frames)))
+                           (model (djos-system::discover-model-disk (* 4 65536)))
+                           (window djos-system::*model-window*)
+                           (big (djos-system::model-tensor model "big")) (data (djos-system::tensor/data big)))
+                      (format t "~&ACTIVE ~S ~S~%" (eq model djos-system::*active-model*) (eq model (djos-system::discover-model-disk)))
+                      (format t "~&SPECIFIC ~S ~S~%" (typep model 'djos-system::gemma4-model) (typep model 'djos-system::llama-model))
+                      (format t "~&PARAMETERS ~S~%"
+                              (mapcar (lambda (name) (djos-system::model-parameter model name))
+                                      '("block_count" "feed_forward_length" "attention.layer_norm_rms_epsilon" "missing")))
+                      (format t "~&NUMBERS ~S~%"
+                              (mapcar (lambda (key) (djos-system::model-metadata model key))
+                                      '("u8" "i8" "u16" "i16" "u32" "i32" "f32" "yes" "no" "u64" "i64" "f64")))
+                      (format t "~&ARRAYS ~S~%"
+                              (equalp (mapcar (lambda (key) (djos-system::model-metadata model key)) '("words" "floats" "none" "bytes"))
+                                      (list (vector "a" "" (coerce (list (code-char 955) #\x) 'string)) #(0.25 -8.0) #() #(-1 2))))
+                      (dolist (tensor (djos-system::model/tensors model)) (format t "~&~S~%" tensor))
+                      (format t "~&SHAPES ~S~%"
+                              (mapcar (lambda (tensor) (array-dimensions (djos-system::tensor/data tensor))) (djos-system::model/tensors model)))
+                      (format t "~&ELEMENTS ~S ~S ~S ~S ~S~%"
+                              (aref (djos-system::tensor/data (djos-system::model-tensor model "token_embd.weight")) 299 143)
+                              (aref (djos-system::tensor/data (djos-system::model-tensor model "output_norm.weight")) 63)
+                              (aref (djos-system::tensor/data (djos-system::model-tensor model "bits")) 1 2)
+                              (aref (djos-system::tensor/data (djos-system::model-tensor model "long")) 0)
+                              (aref data 999 1023))
+                      (format t "~&SUM ~D~%" (model-disk-sum data))
+                      (format t "~&FLOATS ~S~%" (= ,(/ (let ((sum 0d0)) (dotimes (i (* rows columns) sum) (incf sum (mod i 4093)))) 2)
+                                                   (model-disk-float-sum data)))
+                      (format t "~&THREADS ~S~%"
+                              (mapcar #'djos-system::join-thread
+                                      (mapcar (lambda (k) (declare (ignore k)) (djos-system::make-thread (lambda () (model-disk-sum data))))
+                                              '(1 2 3 4))))
+                      (format t "~&STORES ~S ~S~%" (model-disk-fault (lambda () (setf (aref data 0 0) 1.0)))
+                              (model-disk-fault (lambda () (setf (aref data 999 1023) 1.0))))
+                      (format t "~&BORDER ~S~%"
+                              (= (djos-system::%word (+ djos-system::+model-window-base+ 65532))
+                                 (logior (djos-system::%mem-ref32 (+ djos-system::+model-window-base+ 65532))
+                                         (ash (djos-system::%mem-ref32 (+ djos-system::+model-window-base+ 65536)) 32))))
+                      (format t "~&END ~S ~S~%"
+                              (model-disk-fault (lambda () (djos-system::%mem-ref8 (1- (djos-system::model-window/end window)))))
+                              (model-disk-fault (lambda () (djos-system::%mem-ref8 (djos-system::model-window/end window)))))
+                      (format t "~&RESIDENT ~D READS ~S FRAMES ~S~%" (djos-system::model-window/count window)
+                              (> (djos-system::model-window/reads window) 128)
+                              (<= (- (djos-system::interrupt-field ,(djos-constants:interrupt-offset :region-frames)) frames) 64))))
+                  :timeout 300 :qemu-arguments (list* "-smp" "4" (virtio-disk-arguments file :format "raw,readonly=on"))))
+               (sum (let ((sum 0)) (dotimes (i (* rows columns) sum) (incf sum (mod i 4093))))))
+           (has output "DJOS: model: #<GEMMA4-MODEL \"Tiny Gemma λ\", 6 tensors at #x3000000" "ACTIVE T T" "SPECIFIC T NIL" "PARAMETERS (2 #(128 256) 0.5 NIL)"
+                "NUMBERS (200 -5 60000 -300 4000000000 -70000 1.5 T NIL 9223372036854775809 -1099511627776 2.5d0)" "ARRAYS T"
+                "token_embd.weight Q4-K (300 256) at #x3000000" "output_norm.weight F32 (64) at #x300000" "big F32 (1000 1024) at #x300000"
+                "SHAPES ((300 144) (64) (8) (2 3) (1) (1000 1024))"
+                (format nil "ELEMENTS ~D 15.75 65535 513 ~,1F" (mod (1- (* 300 144)) 251) (mod (1- (* rows columns)) 4093))
+                (format nil "SUM ~D~%" sum) (format nil "THREADS (~D ~:*~D ~:*~D ~:*~D)" sum) "FLOATS T"
+                "STORES :FAULT :FAULT" "BORDER T" "END 0 :FAULT" "RESIDENT 4 READS T FRAMES T" "DJOS: compiled code returned"))
+      (delete-file-patiently file))))

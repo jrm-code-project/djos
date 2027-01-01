@@ -374,7 +374,7 @@ CR2; the region stub has already saved RAX, RCX and RDX."
     (:label :heap-fault-other)))
 
 (defun region-fault-check ()
-  "The start of the page-fault stub (D70, D73): a fault at an address in the region window, taken in
+  "The start of the page-fault stub (D70, D73): a fault at an address in the region window or the model disk's, taken in
 Lisp code (not kernel text) while static root slot 14 holds a function, goes to that function, and
 the faulting instruction runs again if it returns.  The stub leaves the IST stack: it writes the
 error code, the address and the fault's interrupt frame (RIP, CS, RFLAGS, RSP, SS) below the
@@ -453,6 +453,13 @@ Windows driver (thread field :FOREIGN-SP not 0, D120), which D79 then treats as 
     (cmp :rax ,(interrupt-field :sls-start))
     (jae :isr-14-pageable)
     (:label :isr-14-region-check)
+    ;; the model disk's addresses (D241), which are below the regions'
+    (mov :rcx ,djos-constants:+model-window-base+)
+    (cmp :rax :rcx)
+    (jb :isr-14-not-region)
+    (mov :rcx ,(+ djos-constants:+model-window-base+ djos-constants:+model-window-bytes+))
+    (cmp :rax :rcx)
+    (jb :isr-14-pageable)
     (mov :rcx ,djos-constants:+region-base+)
     (cmp :rax :rcx)
     (jb :isr-14-not-region)

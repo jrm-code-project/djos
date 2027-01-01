@@ -302,3 +302,34 @@ sound index, the kernel's glyphs for ASCII, known glyphs, and nothing where ther
                              "personas/V/config.lisp" "personas/V/Diary/1.txt"))
                (is (equalp (octets name) (djos-disk-image:read-disk-file raw name)) "~A" name))))
       (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore))))
+
+(test model-disk
+  ;; the file's bytes are the disk's from the first on; a model disk is replaced, and no other file is
+  (let* ((home (uiop:ensure-directory-pathname
+                (merge-pathnames (format nil "djos-model-~36R" (random (expt 36 8) (make-random-state t)))
+                                 (uiop:temporary-directory))))
+         (gguf (merge-pathnames (uiop:parse-native-namestring "a model [1].gguf") home)) (disk (merge-pathnames "model.vhdx" home)))
+    (flet ((write-model (size)
+             (let ((octets (make-array size :element-type '(unsigned-byte 8))))
+               (dotimes (i size) (setf (aref octets i) (mod (* i 7) 251)))
+               (replace octets (octets "GGUF"))
+               (djos-disk-image::write-octets gguf octets)
+               (is (= size (nth-value 1 (djos-disk-image:write-model-disk disk gguf))))
+               (let ((raw (djos-disk-image:read-vhdx (djos-disk-image::file-octets disk))))
+                 (is (= (* 1048576 (ceiling size 1048576)) (length raw)))
+                 (is (null (mismatch octets raw :end2 size)))
+                 (is (every #'zerop (subseq raw size)))))))
+      (unwind-protect
+           (progn
+             (write-model 2500000)
+             (write-model 1048576)
+             (is (equal (list disk) (directory (merge-pathnames "model.*" home))) "nothing is left beside the disk")
+             (let ((before (djos-disk-image::file-octets disk)))
+               (djos-disk-image::write-octets gguf (octets "GGML file"))
+               (signals error (djos-disk-image:write-model-disk disk gguf))
+               (is (equalp before (djos-disk-image::file-octets disk)) "a refused source leaves the disk as it was"))
+             (djos-disk-image::write-octets gguf (octets "GGUF file"))
+             (djos-disk-image::write-octets disk (octets "something of the user's"))
+             (signals error (djos-disk-image:write-model-disk disk gguf))
+             (is (equalp (octets "something of the user's") (djos-disk-image::file-octets disk))))
+        (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore)))))

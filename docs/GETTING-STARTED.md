@@ -117,6 +117,42 @@ finds personas in `/memory/personas/` first and in `/data/.Personas/` second.
 - With `-ReadOnlyMemory` (QEMU) DJOS cannot write to the disk. Searching works, but the chatbot saves its state after each
   turn, which then fails.
 
+### The model disk
+
+A fourth, optional disk holds a language model, a GGUF file:
+
+```powershell
+sbcl --non-interactive --load make-model-disk.lisp --eval '(defparameter cl-user::*gguf-source* "D:/Models/model.gguf")'
+```
+
+This writes `data/djos-model.vhdx`, or the file that a second `--eval` gives for `cl-user::*model-disk*`. When the disk exists, the
+run scripts attach it, and DJOS finds the model while it starts:
+
+```
+DJOS: model: #<GEMMA4-MODEL "Gemma 4 E2B", 601 tensors at #x3000F156E0> on virtio-blk at 0:5.0
+```
+
+To change the model, quit DJOS, write the disk again with another file and boot. Nothing else is built again. DJOS knows the
+architectures `gemma4`, `llama` and `qwen2`; with any other, or a damaged file, it says what is wrong and starts without a model.
+
+```lisp
+djos-system:*active-model*                                              ; NIL without a model disk
+(djos-system:model-parameter djos-system:*active-model* "block_count")  ; gemma4.block_count, llama.block_count, ...
+(djos-system:model-metadata djos-system:*active-model* "general.name")
+(djos-system:model-tensor djos-system:*active-model* "token_embd.weight")
+(djos-system:tensor-address *)                                          ; where its bytes are
+```
+
+- **Nothing is copied.** The disk's bytes have addresses from `#x3000000000` on, and `tensor/data` is an array over a tensor's. They are
+  read from the disk when they are first used, and DJOS cannot write to them.
+- **Shapes** are in Lisp's order, the dimension that varies fastest last. A quantized tensor's array has octets, and its last dimension
+  counts the bytes of a row; `tensor/dimensions` has the shape the tensor stands for.
+- **Memory.** At most three quarters of what the heap leaves hold parts of the model: 3.2 GiB with 16 GiB of RAM. A larger model works, but what
+  it used longest ago is read again. Use `-MemoryMB` to give the machine more.
+- **Checkpoints.** `(checkpoint!)` keeps no part of the model. After it is restored, `*active-model*` is the model that is on the disk then.
+  A checkpoint saved by a DJOS without this feature stays without it.
+- The disk DJOS boots from must have been built since this feature was added; `build.lisp` does that once.
+
 ## 4. Booting under QEMU
 
 ### 4.1 Running DJOS
@@ -259,6 +295,8 @@ Options of `run-qemu.ps1`:
 | `-DataDisk PATH` | Attach another data disk (`.vhdx` or raw) |
 | `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
 | `-ReadOnlyMemory` | Attach the memory disk read-only |
+| `-ModelDisk PATH` | Attach another model disk, which DJOS cannot write to (default: `data\djos-model.vhdx`, if it exists; section 3) |
+| `-NoModelDisk` | Without the model disk |
 | `-StoreDisk PATH` | Attach an existing single-level store VHDX (default: `djos-store.vhdx` beside the script, else `E:\djos-store.vhdx`, else none) |
 | `-LinuxDisk PATH` | Attach a separate read-only Linux library VHDX at `/linux/` for [Dexador HTTPS](CFFI.md#dexador-https) |
 | `-ConfigDirectory PATH` | Show DJOS the files of this host directory, read-only, at `/config/` (default: `%LOCALAPPDATA%\config`, if it exists; `''` for none). They are copied at each start: a later change on the host shows after the next one. The listener sets `XDG_CONFIG_HOME` to `/config`, so `uiop:xdg-config-pathname` looks there first and in `/data/.config/` second. Any program in DJOS can read them, API keys included |
@@ -275,7 +313,8 @@ Options of `run-qemu.ps1`:
 `-Genesis` is still accepted and changes nothing: the listener disk is the default.
 
 `run-qemu.sh` takes `--build`, `--headless`, `--fast-boot`, `--quicklisp`, `--data-disk PATH`,
-`--no-data-disk`, `--memory-disk PATH`, `--http-port N` and `--config-directory
+`--no-data-disk`, `--memory-disk PATH`, `--model-disk PATH`, `--no-model-disk`,
+`--http-port N` and `--config-directory
 PATH` (as `-ConfigDirectory`, but without a default on Linux and macOS, where
 `~/.config` can be large and hold more than keys). Set `CPUS=N` for more than
 six processors, `MEMORY=MiB` for more or less than 16384 MiB, `OVMF=` (and
@@ -898,6 +937,8 @@ Options of `run-hyperv.ps1`:
 | `-LendUsb VVVV:PPPP,...` | Share these USB devices, so that DJOS can borrow them with `-Network` (section 4.8) |
 | `-NoDataDisk`, `-DataDisk PATH` | Without the data disk, or with another one |
 | `-MemoryDisk PATH` | Attach another memory disk, for `/memory/` (default: `data\djos-memory.vhdx`, if it exists; section 3) |
+| `-ModelDisk PATH` | Attach another model disk. The VM gets a differencing disk over it, `build\hyperv\NAME-model.vhdx`, so the file is not written (default: `data\djos-model.vhdx`, if it exists; section 3) |
+| `-NoModelDisk` | Without the model disk |
 | `-LinuxDisk PATH` | Attach a separate Linux library disk at `/linux/` |
 | `-ConfigDirectory PATH` | Show DJOS the files of this host directory, read-only, at `/config/`, as `run-qemu.ps1` does (section 4.1; the same default) |
 | `-StoreDisk PATH` | Attach an existing single-level store in SCSI slot 1 (the same default as `run-qemu.ps1`) |

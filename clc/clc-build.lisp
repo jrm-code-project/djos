@@ -15,7 +15,7 @@
     "pci" "virtio" "virtio-net" "net" "net-udp" "net-tcp" "net-tcp-connections" "net-http" "net6"
     "graphics" "block" "nvme" "ahci" "storvsc" "netvsc" "e1000" "xhci" "usbip" "camera" "iommu" "mouse" "hv-util" "hypervisor" "hyperv" "hypervisor-qemu"
     "partitions" "fat" "fat-directories" "fat-files" "mounts" "boot-volume" "boot-disks"
-    "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "sha256" "store" "object-files" "elf" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program"
+    "lfs" "lfs-mount" "ntfs" "ntfs-write" "ntfs-mount" "mapped-files" "sha256" "store" "model-loader" "object-files" "elf" "processes" "process-memory" "process-files" "syscalls" "process-signals" "process-fork" "process-terminal" "process-epoll" "run-program"
     "cffi-elf" "cffi-linux" "cffi" "zlib" "crypto" "x509" "tls"
     "pe" "nt" "win32" "win32-files" "win32-printf" "win32-libc" "win32-functions" "win32-run"
     "win32-gui" "win32-screen" "win32-painting" "win32-focus" "win32-dcs" "win32-resources"

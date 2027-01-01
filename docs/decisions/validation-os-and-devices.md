@@ -5,6 +5,22 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 The bootable OS and its console, Hyper-V, the data disk and its drivers, library FASLs and images,
 the cold and warm loads, and the synthetic keyboard and mouse.
 
+- A model disk (D241) (2027-01-01).
+  - The bytes of Gemma 4 E2B (Q4_K_M, 3.4 GB) and Llama 3.1 8B (Q4_K_S, 4.7 GB), read through the window in QEMU, have the
+    checksum of the host's files: Gemma with 16 GB of RAM; Llama with 8 GB, where at most 1877 MiB of it stay in memory, and again with a limit
+    so high that the frames ran out first. The VHDX files hold the same bytes by a reader of their own in Python.
+  - On Hyper-V one genesis disk, its hash unchanged, started Gemma and, after `make-model-disk.lisp` had replaced the disk, Llama.
+    All of Gemma and the first GiB of Llama had the host's checksum. A sector DJOS wrote went to the differencing disk; the model disk's hash stayed.
+  - Parsing the header takes 0.02 s (Llama) and 0.08 to 0.16 s (Gemma, 777,000 strings) once the header is in memory; `MOUNT-DISKS` was
+    0.15 and 0.29 s in all. Reading all of a model on demand: 90 to 120 MB/s in QEMU and 67 on Hyper-V, checksum included. Of some 590 us
+    a fault in QEMU, 120 to 160 are the disk's and 360 the first use of 16 pages of the guest's memory.
+  - New tests: DISK `model-disk`; CLC-QEMU `model-disk` (metadata and tensors of every kind, four threads, stores, eviction, the disk's
+    end, a sum of floats while pages come in) and `model-disk-swap` (one listener disk and seven boots: three architectures, a checkpoint
+    resumed with another model, an unknown architecture, a missing tensor, a damaged header, no disk).
+  - By hand: `run-qemu.ps1`, with `-FastBoot` too, `run-qemu.sh`, and a model disk that does not exist.
+  - Passed besides: the source rules, CLC-SMOKE, the constants, SYSRAW and disk suites, `memory-regions`, `page-faults`, `mapped-files`,
+    `single-level-store`, `sls-listener-checkpoint`, `direct-loader`, `kernel-probes` and all of CLC-SELFHOST. The full suite was still running,
+    without a failure, when this was committed.
 - COM1 on Hyper-V gets its characters back (D238) (2027-01-01).
   - Since D238 it lost the last of each 16 characters, so `run-hyperv.ps1` took `genesis: initrd of` for a failure and
     turned the VM off when the output paused. D238 had been tried in QEMU only. Now 15 characters go after one look at an empty transmitter.

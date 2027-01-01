@@ -37,7 +37,8 @@
            "+ARENA-BASE+" "+STATIC-BASE+" "+NIL-ADDRESS+" "+NIL-DESCRIPTOR+" "+T-ADDRESS+" "+T-DESCRIPTOR+" "+STATIC-SIZE+" "+IMMOBILE-SIZE+" "+PHYS-MAP-BASE+"
            "+IMMOBILE-SPACE-START+" "+IMMOBILE-SPACE-SIZE+" "+DYNAMIC-SPACE-START+"
            "+DYNAMIC-SPACE-SIZE+" "+CARD-TABLE-BASE+" "+FIRST-OBJECT-BASE+"
-           "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
+           "+REGION-BASE+" "+CODE-ALIAS-BASE+" "+REGION-WINDOW-BYTES+"
+           "+MODEL-WINDOW-BASE+" "+MODEL-WINDOW-BYTES+" "+ENTRY-AREA-BASE+"
            "+SLS-BASE+" "+SLS-TOTAL-BYTES+" "+SLS-SUPERBLOCK-BYTES+" "+SLS-TRACKED+"
            "+SLS-SB-MAGIC+" "+SLS-SB-GEN+" "+SLS-SB-PAGES+" "+SLS-SB-RSP+"
            "+SLS-SB-CR3+" "+SLS-SB-STATIC+" "+SLS-SB-IMMOBILE+" "+SLS-SB-CARDS+"
@@ -256,6 +257,10 @@ above bank B's end.  D144 used 1 GiB.")
   "The address of the table of the first object on each card, after the largest card table.")
 (defconstant +region-window-bytes+ (- (ash 1 +pml4-shift+) +immobile-space-size+)
   "The size of the memory regions' window: the rest of immobile space's PML4 slot.")
+(defconstant +model-window-base+ #x3000000000
+  "The address of the model disk's first byte (D241): 192 GiB, above the RAM and devices that PML4 slot 0 identity-maps.")
+(defconstant +model-window-bytes+ (- (ash 1 +pml4-shift+) +model-window-base+)
+  "The largest model disk: 320 GiB, the rest of PML4 slot 0.")
 ;;; D85 (STRATEGY.md M11 step 1): the entry area, PML4 slot 511 (canonical #xFFFFFF8000000000), which
 ;;; every address space will share: the per-CPU blocks and the IDT.  Negative, so it is a fixnum.
 (defconstant +entry-area-base+ (- (expt 2 39))

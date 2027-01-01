@@ -73,18 +73,14 @@ blocks."
        (and (position-if #'plusp disk :start start :end (+ start +vhdx-block-bytes+))
             (subseq disk start (+ start +vhdx-block-bytes+)))))))
 
-(defun make-vhdx-from-blocks (size block)
-  "The octets of a dynamic VHDX of a SIZE-byte virtual disk (a whole number of 1 MiB blocks) whose
-block B holds (FUNCALL BLOCK B): its 1 MiB of octets, or NIL for a block of zeros.  The disk itself
-need not exist as one vector, so this also writes disks larger than the Lisp heap."
+(defun vhdx-head (size present)
+  "The octets of a dynamic VHDX of a SIZE-byte virtual disk (a whole number of 1 MiB blocks) up to +VHDX-PAYLOAD+, where its
+payload blocks begin.  PRESENT has an element for each block of the disk, NIL for one of zeros, which is not in the file."
   (unless (and (plusp size) (zerop (mod size +vhdx-block-bytes+)))
     (error "A ~D-byte disk is not a whole number of ~D-byte blocks." size +vhdx-block-bytes+))
-  (let* ((blocks (/ size +vhdx-block-bytes+))
-         (contents (let ((collected '()))
-                     (dotimes (b blocks (nreverse collected)) (push (funcall block b) collected))))
-         (chunk-ratio (vhdx-chunk-ratio +sector-bytes+ +vhdx-block-bytes+))
-         (file (make-octets (+ +vhdx-payload+ (* +vhdx-block-bytes+ (count-if #'identity contents))))))
-    (when (> (* 8 (vhdx-bat-index blocks chunk-ratio)) +mib+)
+  (let ((chunk-ratio (vhdx-chunk-ratio +sector-bytes+ +vhdx-block-bytes+))
+        (file (make-octets +vhdx-payload+)))
+    (when (> (* 8 (vhdx-bat-index (/ size +vhdx-block-bytes+) chunk-ratio)) +mib+)
       (error "A ~D-byte disk needs a BAT larger than 1 MiB." size))
     ;; file type identifier: signature and a UTF-16 creator string
     (put-ascii file 0 "vhdxfile")
@@ -136,27 +132,52 @@ need not exist as one vector, so this also writes disks larger than the Lisp hea
           (if (integerp value)
               (put-integer file (+ +vhdx-metadata+ item) value value-bytes)
               (put-octets file (+ +vhdx-metadata+ item) value)))))
-    ;; BAT and payload; sector-bitmap entries (only in differencing disks) stay NOT_PRESENT
-    (let ((next +vhdx-payload+))
-      (do ((b 0 (1+ b))
-           (tail contents (cdr tail)))
-          ((or (>= b blocks) (endp tail)))
-        (let ((octets (car tail)))
-          (when octets
-            (replace file octets :start1 next)
-            (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
-                         (logior 6 (ash (/ next +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
-            (incf next +vhdx-block-bytes+)))))
+    ;; the BAT; sector-bitmap entries (only in differencing disks) stay NOT_PRESENT
+    (let next ((present present) (b 0) (at +vhdx-payload+))
+      (cond ((endp present) file)
+            ((first present)
+             (put-integer file (+ +vhdx-bat+ (* 8 (vhdx-bat-index b chunk-ratio)))
+                          (logior 6 (ash (/ at +mib+) 20)) 8) ; PAYLOAD_BLOCK_FULLY_PRESENT
+             (next (rest present) (1+ b) (+ at +vhdx-block-bytes+)))
+            (t (next (rest present) (1+ b) at))))))
+
+(defun make-vhdx-from-blocks (size block)
+  "The octets of a dynamic VHDX of a SIZE-byte virtual disk (a whole number of 1 MiB blocks) whose
+block B holds (FUNCALL BLOCK B): its 1 MiB of octets, or NIL for a block of zeros.  The disk itself
+need not exist as one vector, so this also writes disks larger than the Lisp heap."
+  (let* ((contents (let next ((b (1- (ceiling size +vhdx-block-bytes+))) (contents '()))
+                     (if (minusp b) contents (next (1- b) (cons (funcall block b) contents)))))
+         (head (vhdx-head size contents))
+         (present (remove nil contents))
+         (file (make-octets (+ +vhdx-payload+ (* +vhdx-block-bytes+ (length present))))))
+    (replace file head)
+    (fold-left (lambda (next octets)
+                 (replace file octets :start1 next)
+                 (+ next +vhdx-block-bytes+))
+               +vhdx-payload+ present)
     file))
+
+(defun write-vhdx-of-file (pathname source)
+  "WRITE-VHDX of the file SOURCE, which is never in memory as a whole."
+  (ensure-directories-exist pathname)
+  (with-open-file (in source :element-type '(unsigned-byte 8))
+    (let ((blocks (ceiling (file-length in) +vhdx-block-bytes+)) (octets (make-octets +vhdx-block-bytes+)))
+      (with-open-file (out pathname :direction :output :if-exists :supersede :element-type '(unsigned-byte 8))
+        (write-sequence (vhdx-head (* blocks +vhdx-block-bytes+) (make-list blocks :initial-element t)) out)
+        (dotimes (b blocks pathname)
+          (fill octets 0 :start (read-sequence octets in))
+          (write-sequence octets out))))))
 
 (defun write-vhdx (pathname disk)
   "Writes MAKE-VHDX of the raw DISK octets to PATHNAME; returns PATHNAME.  DISK may also be a
-SPARSE-DISK (DATA-DISK.LISP's MAKE-DATA-DISK)."
-  (write-octets pathname
-                (if (sparse-disk? disk)
-                    (make-vhdx-from-blocks (sparse-disk/size disk)
-                                           (lambda (b) (gethash b (sparse-disk/blocks disk))))
-                    (make-vhdx disk))))
+SPARSE-DISK (DATA-DISK.LISP's MAKE-DATA-DISK), or the pathname of a file of any size, whose bytes the disk has from sector 0
+on, with zeros up to a whole 1 MiB block."
+  (cond ((pathnamep disk) (write-vhdx-of-file pathname disk))
+        (t (write-octets pathname
+                         (if (sparse-disk? disk)
+                             (make-vhdx-from-blocks (sparse-disk/size disk)
+                                                    (lambda (b) (gethash b (sparse-disk/blocks disk))))
+                             (make-vhdx disk))))))
 
 (defun read-vhdx (file)
   "The raw virtual disk held by the dynamic VHDX octets FILE.  Signals an error if the identifier,

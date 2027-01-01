@@ -16,6 +16,10 @@
 #   .\run-qemu.ps1 -ReadOnlyMemory  attach the memory disk (data\djos-memory.vhdx or -MemoryDisk PATH, when
 #                               it exists; make-memory-disk.lisp writes it) so that DJOS cannot write to
 #                               it; the chatbot can then search its memory, but add nothing (D229)
+#   .\run-qemu.ps1 -ModelDisk PATH  the model disk, a GGUF file as a disk (default data\djos-model.vhdx, when it exists;
+#                               make-model-disk.lisp writes it).  DJOS cannot write to it; the model on it becomes
+#                               djos-system:*active-model* (D241)
+#   .\run-qemu.ps1 -NoModelDisk  without it
 #   .\run-qemu.ps1 -LinuxDisk .\data\djos-linux.vhdx  attach OpenSSL alongside /data/
 #   .\run-qemu.ps1 -ConfigDirectory PATH  the host directory whose files DJOS sees, read-only, at /config/ (the
 #                               default is %LOCALAPPDATA%\config, if it exists; '' for none).  They are copied
@@ -65,6 +69,8 @@ param(
     [switch]$NoDataDisk,
     [string]$MemoryDisk = (Join-Path $PSScriptRoot 'data\djos-memory.vhdx'),
     [switch]$ReadOnlyMemory,
+    [string]$ModelDisk = (Join-Path $PSScriptRoot 'data\djos-model.vhdx'),
+    [switch]$NoModelDisk,
     # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
     [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
@@ -177,6 +183,12 @@ if ($StoreDisk) {
 # without its boot ROM, which the firmware would only load
 $netdev = if ($HttpPort -gt 0) { "user,id=net0,hostfwd=tcp:127.0.0.1:$HttpPort-:80" } else { 'user,id=net0' }
 $arguments += @('-netdev', $netdev, '-device', 'virtio-net-pci,netdev=net0,disable-legacy=on,romfile=')
+if (-not $NoModelDisk -and (Test-Path -LiteralPath $ModelDisk)) {
+    $ModelDisk = (Get-Item -LiteralPath $ModelDisk).FullName
+    Assert-Detached $ModelDisk
+    $arguments += @('-drive', "file=$($ModelDisk.Replace(',', ',,')),format=vhdx,if=none,id=model,readonly=on",
+                    '-device', 'virtio-blk-pci,drive=model,disable-legacy=on')
+} elseif ($PSBoundParameters.ContainsKey('ModelDisk') -and -not $NoModelDisk) { throw "not found: $ModelDisk" }
 # the listener attaches the devices this setting names, from the host (10.0.2.2) (D211, D213)
 $usb = @(if ($Facecam) { '0fd9:0094' }; if ($CaptureCard) { '0fd9:009b' })
 if ($usb) {

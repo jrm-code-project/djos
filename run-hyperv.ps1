@@ -49,6 +49,11 @@
 # it at once.  -NoDataDisk starts the VM without it.
 # The memory disk (D229), data\djos-memory.vhdx unless -MemoryDisk names another, is attached with it when it
 # exists, and mounted at /memory/; make-memory-disk.lisp writes it.
+# The model disk (D241), data\djos-model.vhdx unless -ModelDisk names another, is attached when it exists: a GGUF file as a
+# disk, which make-model-disk.lisp writes.  The model on it becomes djos-system:*active-model*; replace the disk between two
+# boots and the next one has the new model.  Hyper-V has no read-only disks, so the VM gets a differencing disk over it
+# (build\hyperv\<Name>-model.vhdx, made anew at each start), and the model disk itself is never written.  -NoModelDisk
+# starts the VM without it.
 #
 # Type into this terminal or into the VM window.  The terminal is COM1, which Hyper-V connects to the
 # named pipe \\.\pipe\<Name>-com1.  The VM window (-Window) shows the framebuffer console and takes
@@ -84,6 +89,8 @@ param(
     [string]$DataDisk = (Join-Path $PSScriptRoot 'data\djos-data.vhdx'),
     [switch]$NoDataDisk,
     [string]$MemoryDisk = (Join-Path $PSScriptRoot 'data\djos-memory.vhdx'),
+    [string]$ModelDisk = (Join-Path $PSScriptRoot 'data\djos-model.vhdx'),
+    [switch]$NoModelDisk,
     # the store beside this script (a release has one), else E:\djos-store.vhdx, else none
     [string]$StoreDisk = ((Join-Path $PSScriptRoot 'djos-store.vhdx'), 'E:\djos-store.vhdx' |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1),
@@ -121,6 +128,13 @@ $useMemory = $useData -and (Test-Path -LiteralPath $MemoryDisk)
 if ($useData -and -not $useMemory -and $PSBoundParameters.ContainsKey('MemoryDisk')) { throw "not found: $MemoryDisk" }
 $dataOnly = $MountData -or $DismountData -or $ResetDataDisk
 $savedState = $Suspend -or $Resume
+$ModelDisk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ModelDisk)
+$modelOverlay = Join-Path $vmDirectory "$Name-model.vhdx"
+$useModel = -not ($NoModelDisk -or $SelfHost -or $Attach -or $Remove -or $dataOnly -or $savedState)
+if ($useModel -and -not (Test-Path -LiteralPath $ModelDisk)) {
+    if ($PSBoundParameters.ContainsKey('ModelDisk')) { throw "not found: $ModelDisk" }
+    $useModel = $false
+}
 if ($savedState) {
     $allowed = if ($Suspend) { 'Name','Suspend' } else { 'Name','Resume','Window','NoWindow','NoConsole' }
     foreach ($key in $PSBoundParameters.Keys) {
@@ -437,7 +451,7 @@ if ($vm -and $vm.State -ne 'Off') { Stop-VM -Name $Name -TurnOff -Force }
 if ($Remove) {
     Remove-ConfigDisk
     if ($vm) { Remove-VM -Name $Name -Force }
-    Remove-Item $disk -ErrorAction SilentlyContinue
+    Remove-Item $disk, $modelOverlay -ErrorAction SilentlyContinue
     Write-Host "Removed VM $Name."
     return
 }
@@ -488,6 +502,12 @@ if ($LinuxDisk) {
     if ($linux.Attached) { throw "$LinuxDisk is already in use" }
     Add-VMHardDiskDrive -VMName $Name -Path $linux.Path -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3
 }
+if (Test-Path -LiteralPath $modelOverlay) { Remove-Item -LiteralPath $modelOverlay }     # of the disk as it was at the last start
+if ($useModel) {
+    if ((Get-VHD -Path $ModelDisk).Attached) { throw "$ModelDisk is already in use" }
+    $null = New-VHD -Path $modelOverlay -ParentPath $ModelDisk -Differencing
+    Add-VMHardDiskDrive -VMName $Name -Path $modelOverlay -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 6
+}
 if ($ConfigImage) {
     Add-VMHardDiskDrive -VMName $Name -Path $ConfigImage -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 5
 }
@@ -506,7 +526,7 @@ foreach ($id in $LendUsb) {
 }
 $bootTimer = [Diagnostics.Stopwatch]::StartNew()
 Start-VM -Name $Name
-Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($useMemory) { ", memory disk $MemoryDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
+Write-Host "Started VM $Name ($MemoryMB MiB) from $disk$(if ($useData) { ", data disk $DataDisk" })$(if ($useMemory) { ", memory disk $MemoryDisk" })$(if ($useModel) { ", model disk $ModelDisk" })$(if ($Network) { ", network adapter on '$Switch'" })"
 if ($usb -and $NoConsole) { Write-Host "For the USB devices, type at the listener: $attachUsb" }
 Connect-Listener -BootTimer $bootTimer -FirstLine $attachUsb
 if ($ConfigImage -or $usb -or $LendUsb) {
