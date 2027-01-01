@@ -15,7 +15,7 @@ on-target GC and its simulators, heap objects, and the OS session's reader, prin
     `raw-arrays`, `model-disk`, the four AVX tests and `stepper`. On Hyper-V this kernel read all of Gemma through the window with the
     host's checksum. Not run: `page-fault-registers` on Hyper-V, real hardware.
   - The full suite with CLC-SELFHOST: 5,964 of 5,965 checks. `model-disk-swap` failed, as QEMU found a port in use: RUN-TESTS.LISP kept the ports of
-    its parallel children 100 apart, but those of one child span 131. They are 200 apart now, and the test passes alone.
+    its parallel children 100 apart, but those of one child span 131. They are 200 apart now, and the full suite passes (5,967 checks).
 - AVX-512 is on where the CPU has it (D228, 2026-12-27).
   - `avx-512-state-preserved`: two ring-3 programs keep ZMM0-31 and K0-7 over 20,000 system calls each, fork, and signals whose
     handler checks the frame's standard format and zeroes the registers, beside one that uses AVX alone; four Lisp threads keep
