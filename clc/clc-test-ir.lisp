@@ -283,6 +283,48 @@ SBCL (a million steps through a tail call), and CLC compiles both of its forms e
                                             ((< i 1) integers)))))
   (is (equal "DJOS-SYSTEM" (djos-clc::target-package-name 'fold-left))))
 
+(defvar *seen-while-compiling* nil "What the forms of NOTED-CONSTANTS saw while they were compiled.")
+
+(test noted-constants
+  "Code evaluated while compiling sees the constants of its unit, which only CLC knows, where it reads the variable: the
+same symbol can also be defined again, or name a function, a slot, a key of CASE or a macro's argument."
+  (split-runtime)                       ; defines CASE and the rest for the compiler
+  (let ((djos-clc::*constants* (make-hash-table :test #'eq))
+        (*seen-while-compiling* '()))
+    (flet ((noted (&rest forms)
+             "What FORMS, evaluated while compiling after the constants, push on *SEEN-WHILE-COMPILING*, and the warnings."
+             (setf *seen-while-compiling* '())
+             (let ((warnings '()))
+               (handler-bind ((warning (lambda (warning) (push (princ-to-string warning) warnings) (muffle-warning warning))))
+                 (djos-clc::unit-object-bytes
+                  `((djos-system::compile-mode :normal :dump-macros t)
+                    (in-package "DJOS-CLC-TEST")
+                    (defconstant noted-two 2)
+                    (defconstant noted-list '(a b))
+                    (defmacro noted-key (x) (case x ((noted-list noted-two) noted-two) (t `(quote (,x ,noted-two ,@noted-list)))))
+                    (eval-when (:compile-toplevel :load-toplevel :execute) ,@forms))
+                  :name "NOTED"))
+               (values (reverse *seen-while-compiling*) warnings))))
+      (is (equalp '((3 (2 a b) #(2 4)))
+                 (noted '(push (list (1+ noted-two) `(,noted-two ,@noted-list) `#(,noted-two ,(* 2 noted-two))) *seen-while-compiling*))))
+      (is (equal '(:yes 7)
+                 (noted '(defun noted-case (x) (case x ((noted-list noted-two) :yes) (t :no)))
+                        '(defstruct noted-slots noted-two)
+                        '(push (noted-case 'noted-two) *seen-while-compiling*)
+                        '(push (noted-slots-noted-two (make-noted-slots :noted-two 7)) *seen-while-compiling*))))
+      (is (equal '((2 (z 2 a b)))
+                 (noted '(push (list (djos-clc::clc-macroexpand-1 '(noted-key noted-two))
+                                     (second (djos-clc::clc-macroexpand-1 '(noted-key z))))
+                               *seen-while-compiling*))))
+      (multiple-value-bind (seen warnings)
+          (noted '(declaim (inline noted-two))
+                 '(defun noted-two (x) (list x noted-two))
+                 '(push (noted-two 1) *seen-while-compiling*)
+                 '(defconstant noted-two 2)
+                 '(push noted-two *seen-while-compiling*))
+        (is (equal '((1 2) 2) seen))
+        (is (null warnings) "~S" warnings)))))
+
 (test optimizer-integer-bounds
   "Proven results need neither overflow branches nor generic arithmetic. Unknowns retain both."
   (flet ((code (decls optimize)

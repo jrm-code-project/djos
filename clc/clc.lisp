@@ -398,7 +398,13 @@ macros are visible to the expander (CLHS MACROLET)."
              (bindings `(,@(when (and whole (symbolp whole)) `((,whole ,form)))
                          ,@(when environment `((,environment ,env)))))
              (source `(lambda (,form ,env) (declare (ignorable ,form ,env)) (let ,bindings ,inner)))
-             (expander (compile nil `(lambda (,form ,env) (declare (ignorable ,form ,env)) (let ,bindings ,(host-form inner))))))
+             ;; the constants are looked up now, outside the expander: when it runs, the host may have defined
+             ;; them, and then refuses them as symbol macros
+             (expander (funcall (compile nil `(lambda ()
+                                                ,(with-noted-constants
+                                                   `(function (lambda (,form ,env)
+                                                      (declare (ignorable ,form ,env))
+                                                      (let ,bindings ,(host-form inner))))))))))
         ;; the target can have this expander too, should it become a literal (MACRO-FUNCTION of a
         ;; local macro, quoted into code): its source and the local macros it may use
         (setf (gethash expander *expander-sources*)
@@ -479,7 +485,7 @@ unit assembles its executable body.")
 (defun host-eval (form)
   "Evaluate a compile-time form after adapting its constants and environment-sensitive calls to
 the compiler's host representation."
-  (eval (host-form form)))
+  (eval (with-noted-constants (host-form form))))
 
 (defun host-get-setf-expansion (place &optional env)
   "Ask the runtime's place expander for the five SETF expansion values using the compiler's
@@ -527,16 +533,10 @@ since the environments it receives are CLC's.")
 (defun host-form (form)
   "FORM as the host evaluates it: calls of the CL functions that take a lexical environment (the
 head of a call, or #'NAME) go to CLC's versions, since the environments the code receives are
-CLC's.  A constant the unit defined, which the host does not have, is replaced by its value (the
-host compiling a file defines its constants only for CLC, in *CONSTANTS*; a later DEFCONSTANT's
-value form may use them).  Quoted data and backquote templates are left alone, except the
-expressions under commas."
+CLC's.  Quoted data and backquote templates are left alone, except the expressions under commas."
   (labels ((rename (symbol) (or (cdr (assoc symbol *host-environment-functions*)) symbol))
            (code (x)
-             (cond ((and x (symbolp x) (not (keywordp x)) (not (boundp x)))
-                    (multiple-value-bind (value found) (gethash x *constants*)
-                      (if found (list 'quote value) x)))
-                   ((atom x) (if (comma? x) (template x) x))
+             (cond ((atom x) (if (comma? x) (template x) x))
                    ((eq (car x) 'quote) x)
                    ;; (FUNCTION name): only a list of two, since the walker also passes through
                    ;; lambda lists, where FUNCTION may be a parameter's name
@@ -555,6 +555,26 @@ expressions under commas."
                    ((simple-vector-p x) (map 'vector #'template x))
                    (t x))))
     (code form)))
+
+(defun with-noted-constants (form)
+  "FORM, for the host to evaluate, with the values of the constants that the host does not have: compiling a file defines
+its constants only for CLC, in *CONSTANTS*, and a later DEFCONSTANT's value form may use them.  Only references to the
+variable are replaced, since the same symbol can also name a function, a slot or a key of CASE, or be the constant that
+FORM defines again."
+  (let ((names '()))
+    (labels ((collect (x)
+               (cond ((comma? x) (collect (comma-expr x)))
+                     ((simple-vector-p x) (map nil #'collect x))
+                     ((consp x)
+                      (unless (eq (car x) 'quote)
+                        (do ((tail x (cdr tail))) ((atom tail) (collect tail)) (collect (car tail)))))
+                     ((and x (symbolp x) (not (keywordp x)) (not (boundp x)) (nth-value 1 (gethash x *constants*)))
+                      (pushnew x names)))))
+      (collect form))
+    (if names
+        ;; the PROGN: SBCL takes a DECLAIM right after the definitions for a mistyped DECLARE
+        `(symbol-macrolet ,(mapcar (lambda (name) `(,name ',(gethash name *constants*))) names) (progn ,form))
+        form)))
 
 (defvar *toplevel-mode* :normal
   "How PROCESS-TOPLEVEL treats forms.  :NORMAL compiles them with their compile-time effects.

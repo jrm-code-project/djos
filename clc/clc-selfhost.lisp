@@ -687,6 +687,18 @@ and that no label of the compiled file stays behind as a keyword."
 (defun swap32 (x) (djos-system::%lap ((:rax x :raw)) (:rax :raw) (bswap :eax)))\" s))
 (compile-file \"/tmp/small.lisp\" :output-file \"/tmp/small.fasl\")
 (format t \"~&KEPT-LABELS ~D~%\" (let ((n 0)) (do-symbols (s \"KEYWORD\" n) (when (eql 0 (search \"SMALL-\" (symbol-name s))) (incf n)))))
+(dolist (file '((\"/tmp/first.lisp\" \"(defconstant +twice+ 2)\")
+                (\"/tmp/second.lisp\" \"(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defconstant +twice+ 2)
+  (defun twice-key (x) (case x ((+other+ +twice+) +twice+))))
+(defmacro twice-more (x) (list '* x +twice+))
+(defun four () (twice-more +twice+))\")))
+  (destructuring-bind (name text) file
+    (with-open-file (s name :direction :output) (write-string text s))
+    (compile-file name)))
+(format t \"~&CONSTANT-KNOWN ~S ~S~%\" +twice+ (twice-key '+twice+))
+(fasload \"/tmp/second.fasl\")
+(format t \"~&CONSTANT-LOADED ~S ~S ~S~%\" +twice+ (four) (djos-clc::clc-macroexpand-1 '(twice-more 3)))
 (remhash 'saved-super djos-clc::*symbol-macros*)
 (remhash 'saved-place djos-clc::*symbol-macros*)
 (fasload \"/tmp/small.fasl\")
@@ -715,7 +727,9 @@ and that no label of the compiled file stays behind as a keyword."
     (is (search "RESTRICTED 88 T" output) "~A" (text-tail output 1500))
     (is (search "LOAD-FORM (QUOTE NAMESPACE) T T" output) "~A" (text-tail output 1500))
     (has output "WIDE-NAMES T NIL T" "SYMBOL-MACROS (NIL T) 42" "EMPTY-OPTIONS 42 43"
-                "INHERITED-SLOTS (A . 42) T :JSON" "COMPILER-LET 42 NIL" "OFFSETS 2 11 11")
+                "INHERITED-SLOTS (A . 42) T :JSON" "COMPILER-LET 42 NIL" "OFFSETS 2 11 11"
+                ;; +TWICE+ was a constant of a file compiled but not loaded
+                "CONSTANT-KNOWN 2 2" "CONSTANT-LOADED 2 4 (* 3 2)")
     (is (search "LAP-SWAP 78563412" output))
     (is (search "LAP-STORES (11 . 22)" output))
     (is (search "RESULTS 144 2 7 (0 1 4 9 16) 2" output) "~A" (text-tail output))))

@@ -4,6 +4,13 @@ Part of the decision log; [DECISIONS.md](../DECISIONS.md) is the index and state
 
 CLC and its runtime, the ANSI test suite runs, self-hosting, and the genesis disks.
 
+- Constants that only the compiler knows, in code evaluated while compiling (2027-01-01).
+  - After a file with a DEFCONSTANT was compiled but not loaded, compiling the same DEFCONSTANT inside an EVAL-WHEN failed with "(QUOTE 2)
+    cannot be defined as a constant": `host-form` put the value in place of the symbol wherever it stood. A function or a slot of that name
+    broke too, and a key of CASE silently stopped matching. `with-noted-constants` uses a SYMBOL-MACROLET, which replaces references only.
+  - New host test `noted-constants`, and the two files in CLC-QEMU `native-compile-file`; both fail with the compiler before. The runtime's
+    185 units keep their bytes.
+  - The default run, CLC-SELFHOST and CLC-ANSI pass: 6,080 checks, no failures; 19,776 ANSI tests (ansi-test 941290a).
 - Arrays displaced to an address (D240) (2027-01-01).
   - New CLC-QEMU test `raw-arrays`, over a memory region: each element type's bytes and extreme values, offsets, shapes, types and
     declarations, refused indices, values, element types and addresses, views, fill pointers, `adjust-array`, a collection, and memory

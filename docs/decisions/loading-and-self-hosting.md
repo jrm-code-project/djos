@@ -271,10 +271,11 @@ must come out of the target's compiler with the same bytes.
   (constants.lisp is part of the compiler), runs `kernel-program` with the
   self-host boot's arguments, and `asm-pe-bytes` gives the EFI image of the
   kernel it booted (219,136 bytes). For that, CLC's compile-time evaluation
-  (`host-form`) replaces a constant the unit defined, which the evaluating
-  Lisp lacks, with its value. The host passed only because SBCL had
-  kernel.lisp's constants loaded; the target had them only in CLC's
-  `*constants*`.
+  gives a reference to a constant the unit defined, which the evaluating
+  Lisp lacks, its value (`with-noted-constants`, a SYMBOL-MACROLET: the
+  symbol can also name a function, a slot or a CASE key, or be defined
+  again). The host passed only because SBCL had kernel.lisp's constants
+  loaded; the target had them only in CLC's `*constants*`.
 **Rejected.**
 - Comparing after normalising the backquote forms: the FASLs themselves
   must match for the image to rebuild exactly.
