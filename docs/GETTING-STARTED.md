@@ -153,6 +153,29 @@ djos-system:*active-model*                                              ; NIL wi
   A checkpoint saved by a DJOS without this feature stays without it.
 - The disk DJOS boots from must have been built since this feature was added; `build.lisp` does that once.
 
+### Chatting with the model on the disk
+
+The library `llambda` runs the model inside DJOS, and the chatbot can use it instead of a service on the network. Put `llambda` in
+`/data/quicklisp/local-projects/llambda/`; `(ql:quickload "chatbot")` then loads it too. The first time, Quicklisp downloads
+`dual-numbers`, which needs the network. In `/data/.djosrc`, or at the listener:
+
+```lisp
+(ql:quickload "chatbot")
+(setf (chatbot::current-default-conversation)
+      (chatbot:new-chat :backend :llambda
+                        :model (djos-system::model/name djos-system:*active-model*)
+                        :system-instruction "You are DJ, the assistant built into DJOS.  Answer briefly."))
+```
+
+After that, plain text at the prompt goes to the model.
+
+- **The first answer** after a boot takes about half a minute, while the weights are read from the disk. Later short answers of Gemma 4
+  E2B take a few seconds. A checkpoint keeps the conversation, but the weights are read again after it.
+- **Keep the system instruction short.** The model reads some 15 tokens a second, so a persona of 3,000 tokens takes minutes.
+- **Ctrl-C** ends an answer, and the next question works as usual.
+- Without the chatbot: `(llambda:generate-gguf-response "Gemma 4 E2B" :prompt "...")`. The name must be that of the model on the disk.
+- Only Gemma 4 E2B has been tried on DJOS.
+
 ## 4. Booting under QEMU
 
 ### 4.1 Running DJOS
